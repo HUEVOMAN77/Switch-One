@@ -1,202 +1,240 @@
 <div align="center">
 
-<img src="docs/images/logo-badge.svg" height="140" alt="nx2Arm">
+<img src="docs/images/switch-one-logo.svg" height="140" alt="Switch One">
 
-<h1>nx2Arm</h1>
+<h1>Switch One</h1>
 
-**Your Switch games, running natively on Android and ARM Linux.**
+**NATIVE**
 
-Not an emulator. Porting, building and running all happen on the device — no computer.
+**Tus juegos de Switch, corriendo nativos en Android.**
 
-[![Stars](https://img.shields.io/github/stars/zFitness/nx2Arm?style=social)](https://github.com/zFitness/nx2Arm/stargazers)
-[![Forks](https://img.shields.io/github/forks/zFitness/nx2Arm?style=social)](https://github.com/zFitness/nx2Arm/network/members)
-[![Issues](https://img.shields.io/github/issues/zFitness/nx2Arm?style=flat)](https://github.com/zFitness/nx2Arm/issues)
-[![License](https://img.shields.io/github/license/zFitness/nx2Arm?style=flat&label=license)](LICENSE)
+No es un emulador. Portear, compilar y jugar pasa todo en el teléfono, sin computadora.
 
-[![中文](https://img.shields.io/badge/🇨🇳_中文-available-blue)](README.zh.md)
-[![English](https://img.shields.io/badge/🇺🇸_English-current-green)](README.md)
+[![Stars](https://img.shields.io/github/stars/HUEVOMAN77/nx2androidX?style=social)](https://github.com/HUEVOMAN77/nx2androidX/stargazers)
+[![Forks](https://img.shields.io/github/forks/HUEVOMAN77/nx2androidX?style=social)](https://github.com/HUEVOMAN77/nx2androidX/network/members)
+[![Issues](https://img.shields.io/github/issues/HUEVOMAN77/nx2androidX?style=flat)](https://github.com/HUEVOMAN77/nx2androidX/issues)
+[![License](https://img.shields.io/github/license/HUEVOMAN77/nx2androidX?style=flat&label=license)](LICENSE)
 
-| 🎮 **Games** | 📱 **Android + ARM Linux** | 🤖 **Built-in agent** | 📚 **Porting cases & docs** |
+| 🎮 **Juegos** | 📱 **Android + ARM Linux** | 🤖 **Asistente integrado** | 📚 **Guías y documentos** |
 |:---:|:---:|:---:|:---:|
-| **[<!-- count:ported -->98 / 205<!-- /count --> profiles](docs/PORT_CHECKLIST.md)**<br>every game can be tried | The phone APK and the ARM64 Linux launcher (AppImage)<br>one porting pipeline, built on the device itself | Runs in the device's own Linux environment<br>an offline case knowledge base that reads the logs itself | [Porting guide](docs/PORTING_GUIDE.md) · [Full checklist](docs/PORT_CHECKLIST.md)<br>[Getting started](docs/GETTING_STARTED.md) |
+| **[<!-- count:ported -->98 / 205<!-- /count --> perfiles](docs/PORT_CHECKLIST.md)**<br>cada juego se puede probar | La APK del teléfono y el lanzador ARM64 Linux (AppImage)<br>una sola cadena de porteo, hecha en el mismo dispositivo | Corre en el entorno Linux del propio dispositivo<br>una base de casos sin conexión que lee los registros sola | [Guía de porteo](docs/PORTING_GUIDE.md) · [Lista completa](docs/PORT_CHECKLIST.md)<br>[Primeros pasos](docs/GETTING_STARTED.md) |
 
 </div>
 
-Port your own Switch games to Android, natively: the game's own arm64 code runs on the device, with the Switch's system services stood in for by a host and NVN graphics replayed on Vulkan. Pick the game's file, click **Port**, and get the game's data pack, which the nx2Arm app on the phone runs. Bring your own game files and keys; this repository holds no game content and no keys.
+## Créditos: de quién es este proyecto
 
-This repository is nx2Arm, built on nx2android — the PC tool that ports a Switch game and packages the APK. nx2Arm moves that to the phone: give it the game's files and it compiles and runs them on the device itself, with no computer in the loop.
+**Switch One no es un proyecto creado desde cero.** Es un fork, o sea una copia para modificar, de un trabajo que ya existe y que hicieron otras personas:
 
-The app is the whole tool on the phone: it ports the game on the device and plays the pack it makes. The game files it shows are the player's own.
+- **El proyecto original es [nx2android](https://github.com/shirai91/nx2android), de shirai91 (Tung Pham).** Él creó la herramienta que portea un juego de Switch en la PC y arma la APK. Sin su trabajo, nada de esto existiría.
+- **La línea para el teléfono es [nx2Arm](https://github.com/zFitness/nx2androidX), de zFitness.** Él llevó esa herramienta al teléfono: la app que portea y juega en el mismo dispositivo, con el motor nxnative de [seedds/nxnative](https://github.com/seedds/nxnative) por debajo.
+- **Switch One es el fork de [HUEVOMAN77](https://github.com/HUEVOMAN77).** Nosotros solo tomamos ese trabajo y lo modificamos: lo pasamos todo a español latino, le cambiamos el nombre y el icono, le dimos una interfaz propia en azul noche, menta y dorado, y escribimos este README. **La creación del porteo es de ellos, no nuestra.**
 
-**This repository's releases hold the phone app itself** (the APK, its file named after the version). The PC tool is released upstream, by nx2android; both routes are in [For players](#for-players-port-a-game-without-programming).
+Si querés ver el proyecto original en inglés, está en [zFitness/nx2androidX](https://github.com/zFitness/nx2androidX). Este README está en español latino, que es el idioma de Switch One.
 
-## The same game on four screens
+## Qué es Switch One y cómo funciona
 
-### Android phone
+Switch One portea tus propios juegos de Switch a Android, de forma nativa: el código arm64 del juego corre en el teléfono, tal cual, con un host que reemplaza los servicios de la consola y los gráficos NVN reproducidos sobre Vulkan. Elegís el archivo del juego, tocás **Portear**, y te queda el paquete de datos del juego, que la app del teléfono corre.
 
-| Game library | Build page |
+La app es toda la herramienta en el teléfono: portea el juego en el dispositivo y juega el paquete que ella misma hace. Los archivos de juegos que muestra son los tuyos.
+
+**En este fork todavía no hay releases publicados con la APK:** la APK se compila en Android Studio desde la rama `es-latino` de este repositorio. Las APK del proyecto original están en sus [Releases](https://github.com/zFitness/nx2androidX/releases/latest). La herramienta para PC se publica en el proyecto original, en nx2android; las dos rutas están en [Cómo se usa](#cómo-se-usa-paso-a-paso).
+
+Traé tus propios archivos de juego y tus `prod.keys`; este repositorio no trae juegos ni claves.
+
+## El mismo juego en cuatro pantallas
+
+### Teléfono Android
+
+| Biblioteca | Página de compilación |
 |:---:|:---:|
-| <img src="docs/images/android-4.jpg" width="100%" alt="Game library"> | <img src="docs/images/android-3.jpg" width="100%" alt="Build page"> |
-| Built-in agent | Game page |
-| <img src="docs/images/android-2.jpg" width="100%" alt="Built-in agent"> | <img src="docs/images/android-1.jpg" width="100%" alt="Game page"> |
+| <img src="docs/images/android-4.jpg" width="100%" alt="Biblioteca"> | <img src="docs/images/android-3.jpg" width="100%" alt="Página de compilación"> |
+| Asistente integrado | Página del juego |
+| <img src="docs/images/android-2.jpg" width="100%" alt="Asistente integrado"> | <img src="docs/images/android-1.jpg" width="100%" alt="Página del juego"> |
 
-### DroidDeck (ARM64 tablet)
+### DroidDeck (tableta ARM64)
 
-| Add an app | Build a game on the desktop |
+| Agregar una app | Compilar un juego en el escritorio |
 |:---:|:---:|
-| <img src="docs/images/droiddeck-1.jpg" width="100%" alt="Add an app"> | <img src="docs/images/droiddeck-2.jpg" width="100%" alt="Build a game on the desktop"> |
-| Add to the Steam library | Run the game |
-| <img src="docs/images/droiddeck-4.jpg" width="100%" alt="Add to the Steam library"> | <img src="docs/images/droiddeck-3.jpg" width="100%" alt="Run the game"> |
+| <img src="docs/images/droiddeck-1.jpg" width="100%" alt="Agregar una app"> | <img src="docs/images/droiddeck-2.jpg" width="100%" alt="Compilar un juego en el escritorio"> |
+| Agregar a la biblioteca de Steam | Jugar |
+| <img src="docs/images/droiddeck-4.jpg" width="100%" alt="Agregar a la biblioteca de Steam"> | <img src="docs/images/droiddeck-3.jpg" width="100%" alt="Jugar"> |
 
-*DroidDeck on-device screenshots.*
+*Capturas en el dispositivo, en DroidDeck.*
 
-### Droidspaces (Ubuntu 26.04 container)
+### Droidspaces (contenedor Ubuntu 26.04)
 
-| Build a game in the desktop launcher | Run the game (L3+R2 brings up the menu) |
+| Compilar un juego en el lanzador de escritorio | Jugar (L3+R2 abre el menú) |
 |:---:|:---:|
-| <img src="docs/images/droidspaces-1.png" width="100%" alt="Build a game in the desktop launcher"> | <img src="docs/images/droidspaces-2.png" width="100%" alt="Run the game (L3+R2 brings up the menu)"> |
+| <img src="docs/images/droidspaces-1.png" width="100%" alt="Compilar un juego en el lanzador de escritorio"> | <img src="docs/images/droidspaces-2.png" width="100%" alt="Jugar (L3+R2 abre el menú)"> |
 
-*Droidspaces container on-device screenshots.*
+*Capturas en el dispositivo, en el contenedor Droidspaces.*
 
-### Armada OS (a SteamOS-style ARM64 handheld OS)
+### Armada OS (un sistema estilo SteamOS para portátiles ARM64)
 
-<img src="docs/images/platforms/armadaos.svg" width="100%" alt="Armada OS placeholder: the launcher's library page on the left, the Steam library on the right">
+<img src="docs/images/platforms/armadaos.svg" width="100%" alt="Armada OS: la biblioteca del lanzador a la izquierda y la biblioteca de Steam a la derecha">
 
-*Left: the launcher's library page; right: the Steam library. A placeholder, to be replaced with on-device screenshots.*
+*A la izquierda, la biblioteca del lanzador; a la derecha, la biblioteca de Steam. Es un marcador, se reemplaza con capturas reales.*
 
 ---
 
-## What changed on this Android branch
+## Qué cambió en esta rama de Android
 
-This branch closed the loop on "playing it on the phone": the app went from a player to the whole porting tool.
+Esta rama cerró el círculo de "jugarlo en el teléfono": la app pasó de ser solo un reproductor a ser toda la herramienta de porteo.
 
-### The app is now the whole tool
+**La app ahora es toda la herramienta.** Antes el porteo se hacía en la computadora: instalar las herramientas, elegir el archivo, portear, copiar el paquete de datos al teléfono. Ahora el teléfono empieza el porteo solo: elegís un archivo en la pestaña **Compilaciones**, tocás **Iniciar porteo**, el porteo corre en segundo plano (la barra de notificaciones muestra el progreso), el paquete de datos cae en la carpeta de la app y el juego se puede jugar desde la Biblioteca.
 
-Porting used to happen on the computer: install the tools, pick the file, click Port, copy the data pack back to the phone. Now the phone starts the port itself — pick a game file on the **Builds** tab, tap **Start a port**, the port runs in the background (the notification bar shows "Port progress"), the data pack lands in the app's own folder, and the game is playable from the library.
+La Biblioteca también se simplificó: antes pedía una carpeta para ser la biblioteca y el escaneo era recursivo, una sola carpeta raíz dejaba todo congelado un buen rato. Ahora **la Biblioteca solo tiene los juegos registrados en Compilaciones**, se acabó el escaneo de carpetas, y si está vacía muestra una línea de ayuda en vez de botones.
 
-The library got simpler too: it used to take a folder to be the library, and the scan behind it was recursive — one root directory was a long freeze. Now **the library only holds the games registered on the Builds tab**, the whole folder scan is gone, and an empty library shows one line of guidance instead of buttons.
+Lo que trajo la versión actual, en resumen: porteo en el teléfono; un rootfs glibc propio, con las herramientas Linux corriendo en el dispositivo mismo, sin proot, sin root y sin capa de compatibilidad en el medio; la configuración inicial se puede terminar y no se pierde el progreso, y las claves elegidas en el paso tres son las que usa el porteo; el juego es una página de la app; el idioma de la app es chino e inglés en el original, y **español latino en Switch One** (el idioma de cada juego se elige en su página de detalle, uno por uno); guardados que se pueden compartir; el menú propio del juego; manejo de drivers Vulkan (se pueden descargar las compilaciones de Turnip, importar desde un archivo o quitar, en Ajustes); revisión de actualizaciones al iniciar; registros que se pueden compartir; y la APK bajó de 460 MB a unos 272 MB.
 
-### What the current release added
+### Configuración inicial
 
-<details>
-<summary>The features this release added</summary>
+El primer arranque camina cuatro pasos: acceso al almacenamiento → entorno → claves → listo. El entorno (rootfs, herramientas de compilación y el runtime de .NET, unos 700 MB) se descomprime una sola vez; las actualizaciones de la app solo traen las herramientas nuevas pequeñas, y ese paso no se repite. Los pasos salteados no son fatales: se pueden completar en Ajustes en cualquier momento, y la Biblioteca dice qué falta.
 
-| Feature | What it is |
-|---|---|
-| **Porting on the phone** | Pick a file on the Builds tab and the port starts; it runs in the background and the game is playable when it is done — no computer in the loop |
-| **A glibc rootfs** | The app carries a glibc rootfs of its own, and the porting tools are Linux binaries that execute on the device itself: no proot, no root, no compatibility layer in between |
-| **Renamed nx2Arm** | The project carries the new name; the phone app's releases live in `zFitness/nx2androidX` (the `nx2Arm` repo name in README.zh.md's badges is the in-progress rename — the release links still point at the nx2androidX repo until that lands) |
-| **Onboarding fixed** | It can be finished now, the progress is not lost, and the keys picked in step three are the ones the port uses |
-| **The game is a page of the app** | Ending the game falls back to the library instead of the home screen, and the recents hold one entry |
-| **The app's own language** | Chinese and English, switchable at any time (the game's own language is picked in the game detail page, one game at a time) |
-| **Saves you can share** | An export becomes a package handed to the system share sheet; an import takes one in from anywhere; the save it replaces is backed up first |
-| **The game's own menu** | The ☰ button (or the Back key) opens it: the gamepad, the game, the counter and the style, drawn by the host over the picture |
-| **Frame generation is gone** | The port no longer carries it — the port is the one frame the game draws |
-| **One controller, one player** | The multi-player mapping is gone, and with it the gamepad center: a controller's face buttons are one choice for all of them |
-| **Vulkan driver management** | Download (Turnip builds), import from a file or remove, in the Settings tab; one Turnip build ships inside the app |
-| **Update check on start** | The release page is checked quietly; a newer version says so on the home page, and the Settings tab can check again on demand |
-| **Shareable logs** | The game detail page shares the game's runtime log; the Settings tab clears it |
-| **APK 460 MB → 272 MB** | The .NET on the phone went from the SDK to the runtime: the two C# tools are pre-built, so the phone only runs them, never builds them |
+### Guardados que se pueden compartir
 
-</details>
+Exportar un guardado lo escribe como paquete en la carpeta de descargas y lo entrega a la hoja de compartir del sistema; importar uno lo toma de cualquier parte, de otro teléfono, de una nube o de las herramientas de guardado de una consola. Al importar se reemplaza el guardado que tiene el juego, así que la app primero exporta ese (una carpeta que termina en `-before-import`), y el panel lista cada paquete y respaldo para restaurar, compartir o borrar.
 
-### Onboarding
+Un paquete que trae el title ID de otro juego se rechaza, una ruta que apunta fuera de la carpeta se rechaza y el tamaño descomprimido tiene un tope.
 
-The first launch walks four steps: storage access → environment → keys → done. The environment (rootfs, the build tools and the .NET runtime, about 700 MB) is unpacked once; later updates of the app only carry the new small tools, and that step does not repeat. Skipped steps are not fatal either: they can be made up in the Settings at any time, and the library's entry says what is missing.
+### Drivers Vulkan en el teléfono
 
-### Saves you can share
+Los drivers son del jugador, no del paquete: la sección **Driver Vulkan** de Ajustes puede descargarlos (las compilaciones Turnip de Mesa, desde sus propias direcciones), importar uno desde un archivo y quitar uno. Una compilación de Turnip, la de Adreno 8xx, viene dentro de la app: se descomprime sola en la carpeta de la app al arrancar (sin red, sin tocar nada) y queda marcada como la integrada, así que no es para quitarla.
 
-The save actions in the library panel became a backup-and-share affair: an export writes the save as a package into the downloads folder and hands it to the system share sheet; an import takes a package in from anywhere — another phone, a cloud drive, a console's save tools. An import replaces the save the game has, so the app exports that one first (a folder ending `-before-import`), and the panel lists every package and backup, to restore, share or delete.
-
-An import is not taken on trust: a package carrying another game's title ID is refused, a path pointing out of the folder is refused, and the unpacked size is capped.
-
-### Vulkan drivers on the phone
-
-The drivers are the player's, not the pack's: the **Vulkan driver** section of the Settings tab can download them (Mesa's Turnip builds, from their own addresses), import one from a file, and remove one. One Turnip build — the Adreno 8xx one — ships inside the app: it unpacks itself into the app's own folder when the app starts (no network, no click) and is marked as the built-in one, so it is not the player's to remove.
-
-The driver a game runs with is picked in the game detail page's run options (**Vulkan driver**), the device's own driver first. The choice is kept in the data pack's `env.txt`, so it lasts, and it takes effect the next time the game starts.
+El driver con el que corre un juego se elige en las opciones de ejecución de su página de detalle (**Driver Vulkan**), primero el propio del dispositivo. La elección queda guardada en el `env.txt` del paquete, así que dura, y se aplica la próxima vez que el juego arranca.
 
 ---
 
-## The ARM Linux line (early, test delivery)
-
-Beside the phone app there is a second front of this same repository: a desktop launcher
-for ARM64 Linux machines (a Qt app shipped as an AppImage) whose **Library** runs the
-ported games natively — the same host, built as a Linux ELF — and whose **Build** tab
-runs the same port pipeline on the machine itself. This line is real but young: the
-runtime has been proven on a Droidspaces container with two games (Mario vs. Donkey Kong,
-13 Sentinels: Aegis Rim, both 60 fps); the rest of the catalogue, the shared in-game menu's
-finishing work and the packaging migration are in progress. Its entry points are
-[launcher/README.md](launcher/README.md), [launcher/SPEC.md](launcher/SPEC.md) and
-[packaging/arm-linux/README.md](packaging/arm-linux/README.md). Since v0.4.1-alpha03 the AppImage
-rides the same release tag as the APK (the APK remains the formal artifact; the AppImage's build is
-allowed to fail without blocking it).
-
-### Building a game on the ARM64 launcher
-
-The **Build** tab runs the port pipeline on the machine itself. The AppImage carries what a
-player should not have to install — clang, glslc, the .NET runtime, the C# tools and the
-pipeline's Python modules — and the tab's first card lists only what the machine must still
-provide, with the command that installs it (**Copy the install command**).
-
-| Piece | What it is for | Debian / Ubuntu | Fedora | Arch |
-|---|---|---|---|---|
-| SDL3 development headers | the Linux host compiles against `SDL3/SDL.h` | `libsdl3-dev` | `SDL3-devel` | `sdl3` |
-| SDL3 runtime | the game window and input (`libSDL3.so.0`) | `libsdl3-0` (pulled by `libsdl3-dev`) | `SDL3` | `sdl3` |
-| Vulkan loader and driver | the game picture | `libvulkan1` + the GPU's driver (`mesa-vulkan-drivers`, or the vendor's) | `vulkan-loader` + `mesa-vulkan-drivers` | `vulkan-icd-loader` + `vulkan-radeon` / `vulkan-intel` / the vendor's |
-| FFmpeg development libraries (optional) | cutscene movies; without them the game runs and its movies do not | `libavcodec-dev libavutil-dev libswscale-dev pkg-config` | `ffmpeg-devel` | `ffmpeg` |
-
-```sh
-# Debian / Ubuntu: everything the Build tab can ask a package run for
-sudo apt-get install -y libsdl3-dev libvulkan1 mesa-vulkan-drivers \
-    libavcodec-dev libavutil-dev libswscale-dev pkg-config
-```
-
-A thin package (an AppImage shape without the toolchain) is the exception: its card also
-asks for a compiler (`clang` or `gcc`) and `glslc`, because there the machine is the
-toolchain. A missing required piece stops the build at its host stage; a missing optional
-one only drops a feature (FFmpeg: no cutscene movies). The card re-checks on demand and
-never blocks **Start a build** — the pipeline stays the authority and says why in the log.
-
----
-
-## Requirements
+## Requisitos
 
 ### Android
 
-- **Android 8.0 (API 26) or newer**.
-- **1.5 GB of free space to start**: the APK is about 272 MB, the environment unpacked on the first launch about 700 MB, on top of your own game files and the data packs.
-- **A GPU that reads BC-compressed textures**: the app is developed and tested on Qualcomm **Adreno** (Snapdragon) — the tested device is a Lenovo Legion Y700 (Snapdragon 8 Elite, Adreno 830). Xclipse (Exynos 2200 and later) should read BC textures too, but no Xclipse device has been tested.
-- **Other GPUs (Mali/Immortalis on Dimensity, PowerVR)**: untested. They do not read BC textures, so the runtime decodes them on the CPU — slower, and more memory. The desktop tool's install step still refuses them by name; the phone route does not. Your own experiment: if a game runs, tell us the device.
+- **Android 8.0 (API 26) o más nuevo.**
+- **1,5 GB libres para empezar:** la APK pesa unos 272 MB, el entorno descomprimido en el primer arranque unos 700 MB, más tus archivos de juego y los paquetes de datos.
+- **Una GPU que lea texturas comprimidas BC:** la app se desarrolla y se prueba en Qualcomm **Adreno** (Snapdragon); el dispositivo de prueba es un Lenovo Legion Y700 (Snapdragon 8 Elite, Adreno 830). Xclipse (Exynos 2200 en adelante) también debería leer texturas BC, pero no se probó ningún dispositivo Xclipse.
+- **Otras GPU (Mali/Immortalis en Dimensity, PowerVR):** sin probar. No leen texturas BC, así que el runtime las decodifica en el CPU: más lento y con más memoria. La herramienta de escritorio todavía las rechaza por nombre al instalar; la ruta del teléfono no. Probalo vos: si un juego corre, contanos en qué dispositivo.
 
 ### ARM Linux
 
-**ubuntu/debian:** run this first:
+**Ubuntu/Debian:** corré esto primero:
 
 ```sh
 sudo apt-get install -y -qq \
   libsdl3-dev libavcodec-dev libswscale-dev libavutil-dev pkg-config
 ```
 
-**arch:** run this first:
+**Arch:** corré esto primero:
 
 ```sh
 sudo pacman -S --needed --noconfirm \
   sdl3 ffmpeg pkgconf
 ```
 
-- **A full ARM64 Linux machine** (for example a Droidspaces container on a DroidDeck tablet) — not the rootfs the APK carries.
-- The system provides **glibc, python3, a desktop session (X11/Wayland)** and a **Vulkan driver** (the game needs it; the launcher does not). The UI dependencies are the ones in [launcher/README.md](launcher/README.md) and [packaging/arm-linux/README.md](packaging/arm-linux/README.md): a thin package carries only the code, a thick one (`--with-toolchain`) carries the Qt wheels, the clang toolchain and the .NET runtime.
-- On a machine without FUSE, run it extracted: `APPIMAGE_EXTRACT_AND_RUN=1 ./nx2Arm-arm64.AppImage`.
-- The player flow needs neither ADB nor root; ADB is a development/testing channel only. Profiles come from the release's profiles package import, or from a thick package that carries them.
+- **Una máquina ARM64 Linux completa** (por ejemplo un contenedor Droidspaces en una tableta DroidDeck), no el rootfs que trae la APK.
+- El sistema aporta **glibc, python3, una sesión de escritorio (X11/Wayland)** y un **driver Vulkan** (el juego lo necesita; el lanzador no). Las dependencias de la interfaz están en [launcher/README.md](launcher/README.md) y [packaging/arm-linux/README.md](packaging/arm-linux/README.md): un paquete delgado trae solo el código, uno grueso (`--with-toolchain`) trae las ruedas de Qt, la cadena de clang y el runtime de .NET.
+- En una máquina sin FUSE, corréelo extraído: `APPIMAGE_EXTRACT_AND_RUN=1 ./nx2Arm-arm64.AppImage`.
+- El flujo del jugador no necesita ADB ni root; ADB es solo un canal de desarrollo y pruebas. Los perfiles vienen del paquete de perfiles del release, o de un paquete grueso que los trae.
 
-### In common
+### En común
 
-- **Your own game files and `prod.keys`**, dumped from your own Switch: the tool never downloads either, and this project provides no method or link to obtain keys.
+- **Tus propios archivos de juego y tus `prod.keys`**, volcados de tu propia Switch: la herramienta nunca descarga ninguno de los dos, y este proyecto no da ningún método ni enlace para conseguir claves.
 
-## Games
+## La línea ARM Linux (temprana, entrega de prueba)
 
-The porter carries **<!-- count:ported -->98 / 205<!-- /count -->** profiles, and every game can be tried. The state, version, tested device and credit of each game are in [docs/PORT_CHECKLIST.md](docs/PORT_CHECKLIST.md). The 70 games marked `playable` there are listed in full below, in Spanish, for Switch One.
+Al lado de la app del teléfono hay un segundo frente de este mismo repositorio: un lanzador de escritorio para máquinas ARM64 Linux (una app Qt que se entrega como AppImage), cuya pestaña **Biblioteca** corre los juegos porteados de forma nativa, el mismo host compilado como ELF de Linux, y cuya pestaña **Compilación** corre la misma cadena de porteo en la máquina misma. Esta línea es real pero joven: el runtime se probó en un contenedor Droidspaces con dos juegos (Mario vs. Donkey Kong y 13 Sentinels: Aegis Rim, los dos a 60 fps); el resto del catálogo, el acabado del menú dentro del juego y la migración del empaquetado siguen en progreso. Sus puntos de entrada son [launcher/README.md](launcher/README.md), [launcher/SPEC.md](launcher/SPEC.md) y [packaging/arm-linux/README.md](packaging/arm-linux/README.md). Desde v0.4.1-alpha03 la AppImage va en el mismo tag de release que la APK (la APK sigue siendo el artefacto formal; si la compilación de la AppImage falla, no bloquea la APK).
+
+### Compilar un juego en el lanzador ARM64
+
+La pestaña **Compilación** corre la cadena de porteo en la máquina misma. La AppImage trae lo que el jugador no debería tener que instalar: clang, glslc, el runtime de .NET, las herramientas C# y los módulos Python de la cadena, y la primera tarjeta de la pestaña lista solo lo que la máquina todavía tiene que aportar, con el comando que lo instala (**Copiar el comando de instalación**).
+
+| Pieza | Para qué es | Debian / Ubuntu | Fedora | Arch |
+|---|---|---|---|---|
+| Encabezados de desarrollo SDL3 | el host de Linux compila contra `SDL3/SDL.h` | `libsdl3-dev` | `SDL3-devel` | `sdl3` |
+| Runtime SDL3 | la ventana del juego y la entrada (`libSDL3.so.0`) | `libsdl3-0` (lo trae `libsdl3-dev`) | `SDL3` | `sdl3` |
+| Cargador y driver Vulkan | la imagen del juego | `libvulkan1` + el driver de tu GPU (`mesa-vulkan-drivers`, o el del fabricante) | `vulkan-loader` + `mesa-vulkan-drivers` | `vulkan-icd-loader` + `vulkan-radeon` / `vulkan-intel` / el del fabricante |
+| Bibliotecas de desarrollo FFmpeg (opcional) | las películas de las escenas; sin ellas el juego corre y sus películas no | `libavcodec-dev libavutil-dev libswscale-dev pkg-config` | `ffmpeg-devel` | `ffmpeg` |
+
+```sh
+# Debian / Ubuntu: todo lo que la pestaña Compilación puede pedir en una corrida de paquetes
+sudo apt-get install -y libsdl3-dev libvulkan1 mesa-vulkan-drivers \
+    libavcodec-dev libavutil-dev libswscale-dev pkg-config
+```
+
+Un paquete delgado (una forma AppImage sin la cadena de herramientas) es la excepción: su tarjeta también pide un compilador (`clang` o `gcc`) y `glslc`, porque ahí la máquina es la cadena de herramientas. Una pieza obligatoria que falte detiene la compilación en su etapa de host; una opcional que falte solo quita una función (FFmpeg: sin películas de escenas). La tarjeta vuelve a revisar cuando se lo pedís y nunca bloquea **Iniciar compilación**: la cadena sigue siendo la autoridad y dice por qué en el registro.
+
+---
+
+## Cómo se usa, paso a paso
+
+### Ruta uno: portear en el teléfono (la recomendada)
+
+1. **Instalá la app:** compilá la APK en Android Studio desde la rama `es-latino` de este repositorio, o descargá la APK de las [Releases](https://github.com/HUEVOMAN77/nx2androidX/releases) si hay una publicada, e instalala con el instalador del sistema.
+2. **Primer arranque:** caminá la configuración inicial (acceso al almacenamiento → entorno → claves → listo); el paso del entorno descarga y descomprime unos 700 MB.
+3. **Pestaña Compilaciones:** tocá **Elegir un archivo de juego**, elegí el juego base (las actualizaciones y el DLC que están junto a él se empaquetan solos), y tocá **Iniciar porteo**. El porteo corre en segundo plano; la barra de notificaciones muestra el progreso.
+4. **Pestaña Biblioteca:** cuando el porteo termina, el paquete de datos está en la Biblioteca; tocá **Ejecutar** y jugá.
+
+Las opciones del porteo están en Compilaciones también: **Juego táctil** (el mando en pantalla empieza oculto), **60 fps** y **Port experimental** (un juego que todavía no está adaptado).
+
+### Ruta dos: portear en una máquina ARM64 Linux (la AppImage)
+
+El paquete de escritorio de este repositorio, para la línea de tabletas DroidDeck y otras máquinas ARM64 Linux: descargá `nx2arm-<versión>-linux-arm64-with-profiles.AppImage` de las [Releases](https://github.com/zFitness/nx2androidX/releases/latest), dale permiso de ejecución y corrélo; la pestaña **Compilación** portea el juego en la máquina misma, y la **Biblioteca** lo corre. La máquina aporta SDL3, Vulkan y (opcional) FFmpeg; la primera tarjeta de la pestaña Compilación lista lo que falta, con el comando que lo instala (ver [la línea ARM Linux](#la-línea-arm-linux-temprana-entrega-de-prueba)).
+
+### Ruta tres: portear en una PC o una Mac
+
+La herramienta para PC se publica en el proyecto original, en nx2android; las releases de este repositorio traen la APK, el paquete de perfiles y la AppImage ARM64.
+
+1. Descargá `nx2android-<versión>-windows-x64.zip` (Windows), `nx2android-<versión>-macos-arm64.zip` (Mac con Apple silicon), `nx2android-<versión>-linux-x64.zip` (Linux en PC) o `nx2android-<versión>-linux-arm64.zip` (Linux en ARM) de los [Releases de nx2android](https://github.com/shirai91/nx2android/releases/latest), descomprimilo y arrancá **nx2android** (en Mac, mirá primero [packaging/INSTALL.md](packaging/INSTALL.md#1-start-the-app)).
+2. Pestaña **Setup**: tocá **Download missing tools** (el NDK de Android, el SDK de .NET y las platform-tools, cerca de 1 GB, de Google y Microsoft), y poné tus **prod.keys**. Cada línea se pone en verde.
+3. Pestaña **Port**: elegí la carpeta con los archivos NSP, XCI, NSZ o XCZ del juego (juego base, update, DLC) y tocá **Port**.
+4. El porteo deja el paquete de datos del juego (`<Juego>-data/`) en la carpeta del juego. La app del teléfono guarda sus propios paquetes en su carpeta privada y no lee ese: para jugar en el teléfono, porteá el juego en el teléfono (ruta uno).
+
+   No hace falta computadora para nada: la app portea el juego sola, mirá la ruta uno.
+
+### Opciones útiles
+
+- **Un juego que se juega con el tacto:** marcá **Juego táctil** en Compilaciones (teléfono) o en la pestaña Port (PC, `--touch`). El mando en pantalla empieza oculto y cada toque, menos uno en el botón del menú, va al juego; el menú de pausa vuelve a mostrar el mando.
+- **Un juego que se pone lento por sus llamadas de dibujo en escenas pesadas:** marcá **Multithread replay** en la pestaña Port (`--mt-replay`). Los comandos Vulkan del juego se graban entonces en un hilo propio. Queda activado hasta que porteés el juego otra vez sin esa opción.
+- **Generación de cuadros 2×, experimental:** traé tu propio `Lossless.dll` (un DLL de Lossless Scaling 3.2.2 o más nuevo, con los shaders LSFG 3.1 Performance). En el menú de pausa del juego, abrí la pestaña **Imagen** y elegí **Importar Lossless.dll**; el selector de documentos del sistema lo copia a la carpeta de archivos del juego. También lo podés poner ahí directamente. **Generación de cuadros** queda apagada hasta que la prendas, y no está disponible si el DLL falta o es incompatible. **FPS objetivo** ofrece **60 FPS** (lo normal) y **Sin límite**; el contador de cuadros muestra por separado los cuadros renderizados, mostrados y enviados. Si el DLL desaparece mientras jugás, vuelve la presentación normal y tu ajuste se guarda. La app no trae ningún DLL; el código de la integración tiene licencia MIT y su aviso viaja con la APK.
+- **Para acomodar los controles en pantalla:** abrí la pestaña **Mando** del menú de pausa y elegí **Editar diseño**: arrastrá un control para moverlo, pellizcá o usá **− / +** para cambiarle el tamaño. **Guardar** lo deja para la próxima vez y **Cancelar** descarta los cambios. **Ajustar a la cuadrícula** (apagado al principio, y se acuerda) muestra una cuadrícula y pega el centro de cada control a ella mientras arrastrás.
+- **El juego se abre desde la página de Biblioteca de la app:** muestra el juego, dónde están sus archivos, y el idioma y el driver Vulkan con los que corre. La acción principal arranca el juego, y las elecciones quedan en el `env.txt` del paquete, así que duran.
+- **Para correr un juego con un driver Vulkan que no es el del dispositivo** (Turnip de Mesa en GPU Adreno): poné **Carpeta del driver Vulkan** en la pestaña Port (`--vulkan-driver-dir`); el paquete los lleva todos y la app deja elegir uno, el del dispositivo primero. En el teléfono los drivers se manejan en la sección **Driver Vulkan** de la app, mirá [Drivers Vulkan en el teléfono](#drivers-vulkan-en-el-teléfono).
+- **Un juego que se cierra con "AllocateAddressRegion … refused (0x1803)" en su registro** necesita más espacio de direcciones: subí **Espacio de direcciones extra** en la pestaña Port (`--alias-headroom` en la línea de comandos), por ejemplo 16 GB, y después 24 GB. [packaging/INSTALL.md](packaging/INSTALL.md#when-something-goes-wrong) dice más.
+- **La app también busca una versión más nueva:** al arrancar revisa la página de releases en silencio, y si hay una versión más nueva abre una ventana que dice qué versión salió y qué cambió. **Más tarde** la guarda hasta el próximo arranque; la pestaña **Ajustes** tiene **Buscar actualizaciones** para revisar cuando quieras. La app no descarga nada sola: la ventana lleva a la página de releases, donde está la APK.
+- **Pokémon Legends: Arceus y Pokémon Legends: Z-A guardan sus shaders en archivos comprimidos con Oodle**, que solo el propio decodificador del juego puede abrir. En el teléfono el porteo los decodifica acá, el teléfono es la máquina ARM64 que corre el código del juego, así que no hace falta nada más. En la herramienta de escritorio esa misma decodificación corre en un dispositivo que conectes: tené las platform-tools (adb) de la pestaña Setup, y conectá el dispositivo con la depuración USB prendida antes de tocar **Port**.
+- **Texto en chino o coreano que sale como `???`** (la herramienta de PC): elegí una fuente TrueType con esos caracteres como **Fuente del sistema** en la pestaña Port (`--shared-font`, un solo `.ttf`, no un `.ttc`). Va en el paquete de datos; la herramienta no trae ninguna. La fuente también necesita las letras latinas, y una estática es lo más seguro: Super Mario Odyssey se cerraba al arrancar con una fuente variable solo de hangul de un teléfono. `devtools/make_shared_font.py` combina las fuentes que tengas en una sola, por ejemplo la Roboto y la fuente coreana de tu propio teléfono Android con `--adb` (`python devtools/make_shared_font.py --adb -o korean.ttf`).
+- **Un juego que lee datos del sistema desde el firmware de la consola** (`sysdata` en su perfil; Mario Kart 8 Deluxe arma las cabezas Mii desde MiiModel; un perfil que lista los títulos de fuente compartida 0100000000000811 y 0100000000000810 necesita la misma carpeta para su texto y sus iconos de botones): la herramienta de PC no puede traer el contenido propio del sistema de la consola. Copiá esos archivos (`.nca`) a una carpeta en la PC y pasala con `--firmware <carpeta>` (o `porter config firmware <carpeta>` una vez). Sin eso se usa el reemplazo vacío del host (las fuentes: la fuente propia de Android e iconos generados).
+- **El juego ya está en el dispositivo para un emulador** (la herramienta de PC): la app puede leer los archivos del juego (su RomFS, casi todo su tamaño) desde la carpeta de ese volcado, en vez de una segunda copia: escribí la carpeta RomFS del volcado en el campo **RomFS en el dispositivo** de la app (o pasala con `--romfs-at`) antes de instalar, y tiene que ser la misma versión del juego que el porteo.
+
+## Guardados
+
+**En el teléfono:** la página de Biblioteca → el juego → la página de detalle → **Guardados**. **Exportar los guardados** le pide al administrador de archivos del sistema dónde va el paquete y escribe el guardado ahí como un zip; **Importar los guardados…** toma un zip de cualquier parte que el administrador de archivos pueda ver.
+
+Una importación reemplaza el guardado que tiene el juego, así que la app pregunta antes de hacerlo: el nombre del paquete, y que el progreso que reemplaza no se puede recuperar. Un paquete que trae el title ID de otro juego se rechaza, y el tamaño descomprimido tiene un tope. Si desinstalás la app, se borran sus guardados: sacalos antes.
+
+**En una computadora** (la pestaña **Guardados** de la herramienta de escritorio): los guardados viajan entre el dispositivo y la PC por adb. Una exportación es una carpeta en `Android/data/<paquete>/files/saves/` del dispositivo, los archivos del guardado tal como los copian las herramientas de guardado de una consola, así que un guardado de una consola se importa igual.
+
+## Qué significa cada estado: playable, experimental, wip, boots
+
+En palabras simples, esto es lo que quiere decir cada palabra que vas a ver en la lista de juegos:
+
+- **`playable` — 100% funcional.** El juego se portó y se jugó de principio a fin en el teléfono donde se probó, y funcionó. Es la lista que está más abajo en este README.
+- **`experimental` — se intenta portear un juego que todavía no está adaptado.** La app copia el perfil al paquete, escribe un `android.tsv` experimental y trata de compilar. Puede fallar, y el registro dice por qué. Es lo que hace la casilla **Port experimental** en Compilaciones.
+- **`wip` — en progreso.** Se puede jugar, pero tiene fallos que todavía se están arreglando. Por ejemplo, Paper Mario: The Thousand-Year Door se puede jugar, pero la luz parpadea y las paredes se ponen negras por un cuadro después de una caída.
+- **`boots` — solo arranca.** El juego abre y llega a la pantalla principal, pero todavía no se probó jugarlo de verdad: ni guardar ni una batalla completa.
+
+> ⚠️ **Ojo con esto:** `playable` es en el teléfono potente donde se probó cada juego, casi siempre un teléfono con Adreno 740, 750 u 830 y driver Turnip Vulkan 1.3. No es garantía en todos los teléfonos. En un Huawei Nova 10 (Adreno 642L, Vulkan 1.1, 8 GB de RAM) muchos de estos juegos no arrancan o van lentos, aunque estén en la lista de abajo.
+
+## Cambios de Switch One
+
+Esto es lo que cambió este fork respecto al proyecto original. Todo lo demás, el motor, el porteo y los perfiles, es el trabajo original de shirai91 y zFitness:
+
+- **Nombre nuevo: Switch One, con el eslogan NATIVE** en letras pequeñas abajo, en dorado. El nombre de la app era `nx2arm`.
+- **Paquete nuevo: `com.huevoman77.switchone`.** La app se instala como una app aparte y no pisa la nx2Arm original. Ojo: arranca vacía, hay que hacer la configuración inicial y descomprimir el entorno de nuevo; los datos de la app vieja no se heredan.
+- **Traducción completa a español latino: 921 cadenas** de la app, más el lanzador. Nada de vosotros ni de vos: ustedes, neutro. El idioma de la app se cambia en Ajustes; el idioma de cada juego se elige en su página de detalle.
+- **Interfaz propia:** fondo azul negro `#04122E` con gradiente de azul noche `#042863` arriba a azul negro abajo, paneles en azul noche `#0A2A5E`, acentos en menta `#72F1AF` y dorado `#EECB6C`.
+- **Logo visible en la interfaz:** el "1" de Switch One mide 40dp en la cabecera principal y 56dp en la configuración inicial, junto a Switch One + NATIVE.
+- **Link de GitHub en la app:** [https://github.com/HUEVOMAN77](https://github.com/HUEVOMAN77) está en Ajustes > Acerca de, última fila, en la esquina inferior derecha. Al tocarlo se abre el perfil en el navegador.
+- **Este README:** todo en español latino, con la lista de juegos que funcionan, que está acá abajo.
 
 ## Juegos 100% funcionales (playable) — Switch One
 
@@ -283,93 +321,43 @@ Lista verificada el 2026-12-01 en el repositorio original zFitness/nx2androidX, 
 
 Fuente: [docs/PORT_CHECKLIST.md](docs/PORT_CHECKLIST.md) — ahí están también los juegos en `wip`, `experimental` y `boots`, y los 107 sin portar todavía. Esta lista se genera de ese archivo; si el original cambia, hay que actualizarla.
 
+## Para desarrolladores
 
-## For players: port a game without programming
+Empezá acá: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md): las herramientas para instalar, los dos ciclos de trabajo (la herramienta de escritorio y la app del teléfono), las pruebas y los pasos para publicar.
 
-### Route one: port on the phone (recommended)
+Correr desde el repositorio, la línea de comandos, el mapa del repositorio, compilar el paquete, las pruebas y los mensajes de commit: [docs/DEVELOPMENT_GUIDE.md](docs/DEVELOPMENT_GUIDE.md). Cómo está armado por dentro: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-1. **Install the app**: download `nx2arm-<version>.apk` from [Releases](https://github.com/zFitness/nx2androidX/releases/latest) and install it with the system's own installer.
-2. **First start**: walk the onboarding (storage access → environment → keys → done); the environment step downloads and unpacks about 700 MB.
-3. **Builds tab**: tap **Choose a game file**, pick the base game (the updates and the DLC next to it are taken along), then tap **Start a port**. The port runs in the background; the notification bar keeps the progress.
-4. **Library tab**: when the port is done the data pack is in the library — tap **Run** and play.
+## Cómo contribuir
 
-The port's own options sit on the Builds tab too: **Touch game** (the on-screen gamepad starts hidden), **60 fps** and **Experimental port** (a game that is not adapted yet).
+Las contribuciones son bienvenidas, y la primera no tiene que ser código.
 
-### Route two: port on an ARM64 Linux machine (the AppImage)
+- **¿Un juego corre en tu dispositivo?** Abrí un issue de **Game report**: el juego, tu dispositivo, la versión y los cuadros por segundo. Eso pone el juego en la lista, con tu nombre.
+- **¿Un juego todavía no corre?** Abrí un issue de **Port request**. Algunos juegos no se pueden portear para nada; el issue dice cuáles, para que la próxima persona no pierda una noche con eso.
+- **¿Un juego para portear?** [docs/PORTING_GUIDE.md](docs/PORTING_GUIDE.md): todo el flujo, en el teléfono o en una computadora, y no hace falta computadora para nada.
+- **¿Código, documentos o traducciones?** [CONTRIBUTING.md](CONTRIBUTING.md): las reglas, el mapa del repositorio, las pruebas y los mensajes de commit.
 
-This repository's own desktop package, for the DroidDeck tablet line and other ARM64 Linux machines: download `nx2arm-<version>-linux-arm64-with-profiles.AppImage` from [Releases](https://github.com/zFitness/nx2androidX/releases/latest), make it executable and run it — the **Build** tab ports the game on the machine itself, the **Library** runs it. The machine provides SDL3, Vulkan and (optionally) FFmpeg; the Build tab's first card lists what is missing, with the command that installs it ([the ARM Linux line](#the-arm-linux-line-early-test-delivery)).
+Todavía en la lista de pendientes, contribuciones de la comunidad bienvenidas:
 
-### Route three: port on a PC or a Mac
+- [ ] **Decodificación por hardware en Linux**
+- [ ] **Trucos y mods**
+- [ ] **Más juegos**
+- [ ] **Tasa de éxito de las compilaciones**
 
-The PC tool is released upstream, by nx2android; this repository's releases hold the APK, the profiles package and the ARM64 AppImage.
+Una pregunta que no encaje en ninguna plantilla también es bienvenida: el formulario **Question** es el camino. Un juego que corre pasa por el formulario **Game report**, uno que no corre por el formulario **Port request**.
 
-1. Download `nx2android-<version>-windows-x64.zip` (Windows), `nx2android-<version>-macos-arm64.zip` (Mac with Apple silicon), `nx2android-<version>-linux-x64.zip` (Linux on a PC) or `nx2android-<version>-linux-arm64.zip` (Linux on ARM) from the upstream [nx2android Releases](https://github.com/shirai91/nx2android/releases/latest), unzip it and start **nx2android** (on a Mac, see [packaging/INSTALL.md](packaging/INSTALL.md#1-start-the-app) first).
-2. **Setup** tab: click **Download missing tools** (the Android NDK, the .NET SDK and platform-tools, about 1 GB, from Google and Microsoft), then set your **prod.keys**. Every line turns green.
-3. **Port** tab: choose the folder with the game's NSP, XCI, NSZ or XCZ files (base game, update, DLC) and click **Port**.
-4. The port leaves the game's data pack (`<Game>-data/`) in the game folder. The phone app keeps its own data packs in its own private folder and does not read that one — to play on the phone, port the game on the phone (route one).
+Cada issue empieza desde un formulario: un issue vacío lo cierra un bot, y el comentario en él apunta de vuelta a los formularios.
 
-   A computer is not needed at all: the app ports the game itself, see route one.
+## Claves y archivos del juego
 
-### Common switches
+Leer tus archivos de juego mientras los portea necesita tus `prod.keys`, las claves que usa tu propia consola. Este repositorio y sus releases no tienen claves, ni archivos de juego, ni firmware, ni nada extraído de ellos; la herramienta nunca descarga ninguno de ellos, y este proyecto no da ningún método ni enlace para conseguir claves. Volcá los dos desde tu propia Switch, y no compartas ni las claves ni los paquetes de datos que se armen con ellas.
 
-- **A game played by touch**: tick **Touch game** on the Builds tab (phone) or the Port tab (PC, `--touch`). The on-screen gamepad then starts hidden and every touch but one on the menu button goes to the game; the pause menu shows the gamepad again.
-- **A game slowed by its draw calls in busy scenes**: tick **Multithread replay** on the Port tab (`--mt-replay`). The game's Vulkan commands are then recorded on a thread of their own. It stays on until you port the game again without it.
-- **Experimental 2× frame generation**: supply your own `Lossless.dll` (a Lossless Scaling 3.2.2 or newer DLL with the LSFG 3.1 Performance shaders). In the game's pause menu, open the **Picture** tab and choose **Import Lossless.dll**; the app's document picker copies it into the game's own files folder. You can also place the DLL there directly. **Frame generation** stays off until you turn it on, and is unavailable when the DLL is missing or incompatible. **Target FPS** offers **60 FPS** (the default) and **No limit**; the frame counter reports render, display and submitted frame rates separately. If the DLL disappears during play the ordinary presentation resumes and your switch setting is kept. The app ships no DLL; the integration code is MIT-licensed and its notice travels with the APK.
-- **To arrange the on-screen controls**: open the pause menu's **Gamepad** tab and choose **Edit layout**: drag a control to move it, pinch or use **− / +** to resize it. **Save** keeps the layout for the next launch and **Cancel** discards your edits. **Snap to grid** (off at first, and remembered) shows a square grid and snaps each control's center to it as you drag.
-- **The game opens from the app's library page**: it shows the game, where its files are, and the language and the Vulkan driver to run it with. The main action starts the game, and the choices are kept in the data pack's `env.txt`, so they last.
-- **To run a game with a Vulkan driver the device's own does not** (Mesa's Turnip on Adreno GPUs): set **Vulkan driver folder** on the Port tab (`--vulkan-driver-dir`); the pack carries them all and the app lets the player pick one, the device's own driver being the first choice. On the phone the drivers are managed in the app's own **Vulkan driver** section — see [Vulkan drivers on the phone](#vulkan-drivers-on-the-phone) above.
-- **A game that crashes with "AllocateAddressRegion … refused (0x1803)" in its log** needs more address space: raise **Extra address space** on the Port tab (`--alias-headroom` on the command line), for example 16 GB, then 24 GB. [packaging/INSTALL.md](packaging/INSTALL.md#when-something-goes-wrong) says more.
-- **The app looks for a newer release too**: when it starts, it checks the release page quietly, and if there is a newer version it opens a popup that says which version is out and what changed in it. **Later** puts it away until the next start; the **Settings** tab has a **Check for updates** entry that checks again on demand. The app downloads nothing by itself — the popup leads to the release page, where the APK is.
-- **Pokémon Legends: Arceus and Pokémon Legends: Z-A keep their shaders in Oodle-compressed archives**, which only the game's own decoder can open. On the phone the port decodes them here — the phone is the ARM64 machine that runs the game's own code — so nothing else is needed. On the desktop tool the same decode runs on a device you plug in: have platform-tools (adb) from the Setup tab, and connect the device with USB debugging on before you click **Port**.
-- **Chinese or Korean text drawn as `???`** (the PC tool): choose a TrueType font with those characters as **System font** on the Port tab (`--shared-font`, a single `.ttf`, not a `.ttc`). It goes in the data pack; the tool ships none. The font needs Latin letters too, and a static one is safest: Super Mario Odyssey crashed at start with a phone's Hangul-only variable font. `devtools/make_shared_font.py` merges fonts you have into one such font, for example your Android phone's own Roboto and Korean font with `--adb` (`python devtools/make_shared_font.py --adb -o korean.ttf`).
-- **A game that reads system data from the console's firmware** (`sysdata` in its profile; Mario Kart 8 Deluxe builds its Mii heads from MiiModel; a profile that lists the shared font titles 0100000000000811 and 0100000000000810 needs the same folder for its text and button icons): the PC tool cannot ship the console's own system content files. Copy them (`.nca`) to a folder on the PC and give it with `--firmware <folder>` (or `porter config firmware <folder>` once). Without it the host's empty stand-in is used (the fonts: Android's own font and generated icons).
-- **The game is already on the device for an emulator** (the PC tool): the app can read the game's files (its RomFS, most of its size) from that dump's folder instead of a second copy: type the dump's RomFS folder in the app's **RomFS on the device** field (or give it to `--romfs-at`) before you install, which must be the same game version as the port.
+La herramienta es para correr respaldos personales de los juegos que tenés. Cómo conseguís los archivos del juego y las claves, y si eso es legal donde vivís, es cosa tuya y vos respondés por eso.
 
-## Saves
+Los perfiles de juegos en `nxnative/dm/games/` solo tienen metadatos de interoperación: los hashes que identifican los shaders de un juego, los offsets dentro de un módulo y pedacitos de parche de unos pocos bytes de código máquina que hacen correr una compilación de un juego en particular. Son la información que el host necesita para trabajar con un juego, no el juego mismo.
 
-**On the phone**: the library page → the game → the detail page → **Saves**. **Export the saves** asks the system file manager where the package goes and writes the save there as a zip; **Import the saves…** takes a zip from anywhere the file manager can see.
+## Contribuidores
 
-An import replaces the save the game has, so the app asks before it does it: the package's name, and the fact that the progress it replaces cannot be brought back. A package carrying another game's title ID is refused, and the unpacked size is capped. Uninstalling the app deletes its saves: copy them out first.
-
-**On a computer** (the desktop tool's **Saves** tab): the saves travel between the device and the PC over adb. An export is a folder in `Android/data/<package>/files/saves/` on the device, the save's files as a console's save tools copy them, so a save from a console imports the same way.
-
-## For developers
-
-Start here: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) — the tools to install, the two working loops (the desktop tool and the phone app), the tests and the release steps.
-
-Running from the repository, the command line, the repository layout, building the bundle, tests and commit messages: [docs/DEVELOPMENT_GUIDE.md](docs/DEVELOPMENT_GUIDE.md). How it is put together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-## Contributing
-
-Contributions are welcome, and the first one does not have to be code.
-
-- **A game runs on your device?** Open a **Game report** issue: the game, your device, the version and the frame rate. It puts the game on the list, with your name on it.
-- **A game does not run yet?** Open a **Port request** issue. Some games cannot be ported at all; the issue says which ones, so the next person does not lose an evening over it.
-- **A game to port?** [docs/PORTING_GUIDE.md](docs/PORTING_GUIDE.md) — the whole flow, on the phone or on a computer, and no computer is needed at all.
-- **Code, docs or translations?** [CONTRIBUTING.md](CONTRIBUTING.md) — the rules, the repository map, the tests and the commit messages.
-
-Still on the todo list — community contributions welcome:
-
-- [ ] **Hardware decoding on Linux**
-- [ ] **Cheats and mods**
-- [ ] **More games**
-- [ ] **Build success rate**
-
-A question that fits no template is welcome too: the **Question** form is the way in. A game that runs goes through the **Game report** form, a game that does not through the **Port request** form.
-
-Every issue starts from a form: an issue with nothing in it is closed by a bot, and the comment on it points back at the forms.
-
-## Keys and game files
-
-Reading your game files while it ports them needs your `prod.keys` — the keys your own console uses. This repository and its releases contain no keys, no game files, no firmware and nothing extracted from them; the tool never downloads any of them, and this project provides no method or link to obtain keys. Dump both from your own Switch, and don't share them or the data packs built from them.
-
-The tool is for running personal backups of the games you own. How you obtain the game files and the keys, and whether that is legal where you live, is for you to judge and to answer for.
-
-The game profiles under `nxnative/dm/games/` hold interoperation metadata only: the hashes that identify a game's shaders, the offsets inside a module, and patch stubs of a few bytes of machine code that make a particular game build run. They are the information the host needs to work with a game, not the game itself.
-
-## Contributors
-
-Everyone who is in this repository's history, and everyone who comes with a pull request: a game brought up, a device bug fixed, a document corrected. A report that a game runs counts too.
+Todos los que están en la historia de este repositorio, y todos los que vienen con un pull request: un juego que se levantó, un error de dispositivo arreglado, un documento corregido. Un reporte de que un juego corre también cuenta.
 
 <!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
 <!-- prettier-ignore-start -->
@@ -391,28 +379,28 @@ Everyone who is in this repository's history, and everyone who comes with a pull
 
 <!-- ALL-CONTRIBUTORS-LIST:END -->
 
-## License
+## Licencia
 
-The code this repository owns and maintains — the porter, the desktop app, the phone app, the packaging, the docs and the nxnative engine tree this fork maintains — is GPL-3.0-or-later: [LICENSE](LICENSE). [NOTICE.md](NOTICE.md) says what those terms cover, who holds the copyright on what, and which upstream code this repository continues. The third-party code in the tree keeps its own license; every component is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+El código que este repositorio posee y mantiene, el porteador, la app de escritorio, la app del teléfono, el empaquetado, los documentos y el árbol del motor nxnative que este fork mantiene, es GPL-3.0 o posterior: [LICENSE](LICENSE). [NOTICE.md](NOTICE.md) dice qué cubren esos términos, quién tiene el copyright de cada cosa y qué código original continúa este repositorio. El código de terceros en el árbol mantiene su propia licencia; cada componente está listado en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-The phone app carries no further copyleft component: the frame generation is not in this build. The third-party components it does use are permissive, and each one is listed with its license text in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). What that means for the app is in [android/NOTICE.md](android/NOTICE.md).
+La app del teléfono no trae ningún otro componente copyleft: la generación de cuadros no está en esta compilación. Los componentes de terceros que sí usa son permisivos, y cada uno está listado con el texto de su licencia en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Lo que eso significa para la app está en [android/NOTICE.md](android/NOTICE.md).
 
-## Acknowledgements
+## Agradecimientos
 
-This project is one branch of a family, and it stands on other people's work:
+Este proyecto es una rama de una familia, y se sostiene en el trabajo de otras personas:
 
-- **[nx2android](https://github.com/shirai91/nx2android)** — the project this repository is built on: it ports a game on the PC and packages the APK; this repository is its phone side. Its maintainers and contributors are where the assistant's knowledge base comes from: several hundred of their pull requests, distilled into a diagnosis that ships with the app.
-- **[seedds/nxnative](https://github.com/seedds/nxnative)** — the engine underneath it: the host that stands in for the console's services, the NVN-on-Vulkan replay, the shader translator, and the game profiles that many of these ports were brought up against. MIT licensed upstream; our fork of it, which lives in `nxnative/`, is GPL-3.0-or-later like the rest of this repository.
-- **The nxnative contributors** — for the engine, the tooling and the profiles.
-- **The maintainers of both upstreams** — for reviewing pull requests from strangers and keeping the door open for a branch like this one.
-- **[NX2Apple](https://github.com/LNPANDY/NX2Apple)** — the Apple route of the same engine: the macOS builder and the shared iPhone/iPad library. Thanks for keeping the line alive on Apple devices.
-- **[BananaNative](https://github.com/Raphix91/BananaNative)** — the branch that takes the engine to Android and runs a few Switch 2 games natively on a phone. Thanks for taking it further than we did.
-- **[Mesa](https://www.mesa3d.org/)** — for Turnip, the Vulkan driver the app can download for Adreno GPUs.
-- **Lossless Scaling** — for Lossless.dll, the frame generator the app can use; its resources are neither bundled here nor downloaded by us.
-- **Everyone who filed an issue, sent a patch, wrote a game profile or translated the docs** — this branch stands on their work too.
+- **[nx2android](https://github.com/shirai91/nx2android)**: el proyecto sobre el que está construido este repositorio: portea un juego en la PC y arma la APK; este repositorio es su lado del teléfono. Sus mantenedores y contribuidores son de donde viene la base de conocimiento del asistente: varios cientos de sus pull requests, destilados en un diagnóstico que viaja con la app.
+- **[seedds/nxnative](https://github.com/seedds/nxnative)**: el motor por debajo: el host que reemplaza los servicios de la consola, la reproducción NVN sobre Vulkan, el traductor de shaders y los perfiles de juegos contra los que se levantaron muchos de estos ports. Con licencia MIT en el proyecto original; nuestro fork de él, que vive en `nxnative/`, es GPL-3.0 o posterior como el resto de este repositorio.
+- **Los contribuidores de nxnative**: por el motor, las herramientas y los perfiles.
+- **Los mantenedores de ambos proyectos originales**: por revisar pull requests de desconocidos y mantener la puerta abierta para una rama como esta.
+- **[NX2Apple](https://github.com/LNPANDY/NX2Apple)**: la ruta de Apple del mismo motor: el constructor de macOS y la biblioteca compartida de iPhone y iPad. Gracias por mantener la línea viva en los dispositivos Apple.
+- **[BananaNative](https://github.com/Raphix91/BananaNative)**: la rama que lleva el motor a Android y corre algunos juegos de Switch 2 de forma nativa en un teléfono. Gracias por llevarlo más lejos que nosotros.
+- **[Mesa](https://www.mesa3d.org/)**: por Turnip, el driver Vulkan que la app puede descargar para GPU Adreno.
+- **Lossless Scaling**: por Lossless.dll, el generador de cuadros que la app puede usar; sus recursos no vienen acá ni los descargamos nosotros.
+- **Todos los que abrieron un issue, mandaron un parche, escribieron un perfil de juego o tradujeron los documentos**: esta rama también se sostiene en su trabajo.
 
-Everything shipped in the tree keeps its own license; the index is [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Todo lo que viene en el árbol mantiene su propia licencia; el índice es [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## Trademarks
+## Marcas
 
-Switch, NVN and the game names in this README are trademarks of Nintendo and of the respective publishers and developers; they are used here only to identify the games this tool is compatible with and to explain technical details. The screenshot is of the app itself, running the player's own game files. This project is not affiliated with, endorsed by or sponsored by them.
+Switch, NVN y los nombres de los juegos en este README son marcas de Nintendo y de sus respectivos editores y desarrolladores; se usan acá solo para identificar los juegos con los que esta herramienta es compatible y para explicar detalles técnicos. La captura es de la propia app, corriendo los archivos de juego del jugador. Este proyecto no está afiliado, respaldado ni patrocinado por ellos.
