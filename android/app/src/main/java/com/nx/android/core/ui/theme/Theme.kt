@@ -30,16 +30,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * The palette: the launcher's colors from the desktop (NX2Apple), the same six the ported games' launcher pages
- * wear — near-black ground, deep panels, cream for the main action, one color per status — plus the brand's
- * orange, the one the app's own icon carries.
+ * The palette: Switch One — near-black ground, deep panels, cream for the main action, one color per status —
+ * plus NightBlue / Mint / Gold from the Switch One icon (blue night, mint, gold); Brand is now Gold, not orange.
  */
 object NxPalette {
+    // Switch One: azul noche / menta / dorado (del icono elegido, Joy-Con 3)
+    val NightBlue = Color(0xFF042863)
+    val Mint = Color(0xFF72F1AF)
+    val Gold = Color(0xFFEECB6C)
     val Background = Color(0xFF0E0E0F)
     val Surface = Color(0xFF1A1A1C)
     val Cream = Color(0xFFFFF0D6)
-    val Brand = Color(0xFFFF8A00)
-    val Ready = Color(0xFF40D678)
+    val Brand = Color(0xFFEECB6C)
+    val Ready = Color(0xFF72F1AF)
     val Building = Color(0xFFFFC73D)
     val Unbuilt = Color(0xFF91949B)
     val Danger = Color(0xFFFF6B66)
