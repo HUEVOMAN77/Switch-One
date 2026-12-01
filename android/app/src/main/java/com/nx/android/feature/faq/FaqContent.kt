@@ -26,6 +26,9 @@ object FaqContent {
         when (mode) {
             AppLocale.Mode.ZH -> "nx2a/agent/workspace/knowledge/faq_zh.json"
             AppLocale.Mode.EN -> "nx2a/agent/workspace/knowledge/faq_en.json"
+            // The bundled FAQ data is currently available in Chinese and English;
+            // Spanish UI falls back to the English source until a Spanish FAQ pack is added.
+            AppLocale.Mode.ES -> "nx2a/agent/workspace/knowledge/faq_en.json"
             AppLocale.Mode.SYSTEM ->
                 if (deviceLanguage == "zh") "nx2a/agent/workspace/knowledge/faq_zh.json"
                 else "nx2a/agent/workspace/knowledge/faq_en.json"

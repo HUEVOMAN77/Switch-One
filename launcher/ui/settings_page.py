@@ -99,7 +99,7 @@ class SettingsPage(QWidget):
         grid = grid_of(face)
         # The language picker is a button opening a choice sheet (no QComboBox: its
         # dropdown is an xdg_popup, and gamescope's xdg_popup kills the process).
-        self._language = 'zh' if self.app.settings.get('language') == 'zh' else 'en'
+        self._language = self.app.settings.get('language') if self.app.settings.get('language') in ('zh', 'en', 'es') else 'en'
         self.language = FlatButton(self._language_text(), 'quiet')
         self.language.clicked.connect(self._pick_language)
         grid.addWidget(QLabel(self.words['set_language']), 0, 0)
@@ -127,14 +127,14 @@ class SettingsPage(QWidget):
         self.build()
 
     def _language_text(self) -> str:
-        return self.words['language_zh'] if self._language == 'zh' else self.words['language_en']
+        return self.words['language_zh'] if self._language == 'zh' else self.words['language_es'] if self._language == 'es' else self.words['language_en']
 
     def _pick_language(self) -> None:
         """The interface language, picked on a choice sheet (no popup: gamescope kills
         those). The pick sits on the button until 保存 writes it."""
         dialog = dialogs.ChoiceDialog(self, self.words['set_language'])
         ids = {}
-        for code, word in (('zh', self.words['language_zh']), ('en', self.words['language_en'])):
+        for code, word in (('zh', self.words['language_zh']), ('en', self.words['language_en']), ('es', self.words['language_es'])):
             ids[dialog.add_option(word, checkable=True, checked=(code == self._language))] = code
         picked = dialog.exec()
         if picked in ids:

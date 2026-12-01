@@ -53,6 +53,18 @@ fun openReleases(context: Context) {
     }
 }
 
+/** El perfil de GitHub de HUEVOMAN77 (Switch One): el enlace de la esquina en Ajustes > Acerca de. */
+const val GITHUB_PROFILE_URL = "https://github.com/HUEVOMAN77"
+
+/** El perfil de GitHub del autor: mismo patrón que openRepo (ACTION_VIEW, sin navegador no pasa nada). */
+fun openProfile(context: Context) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_PROFILE_URL)))
+    } catch (e: Exception) {
+        // 没有浏览器：App 里没有别的路可以走到那里，安静地过去
+    }
+}
+
 /**
  * 仓库主页：源码、issue 与 release 都在那里。设置页的版本号与开源声明都跳到这里。
  */

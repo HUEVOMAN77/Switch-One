@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
@@ -247,9 +248,10 @@ fun AppRoot(
                     && !prefs.bool(PrefsStore.OSS_NOTICE_SHOWN)
                 ) ossNotice = true
             }
+            // Switch One: fondo con gradiente azul noche -> azul negro, como el icono
             Box(Modifier
                 .fillMaxSize()
-                .background(NxPalette.Background)) {
+                .background(Brush.verticalGradient(listOf(NxPalette.NightBlue, NxPalette.Background)))) {
                 if (onboardingUiState.active) {
                     OnboardingScreen(onboardingViewModel, actions) { pickerReq = it }
                 } else {
@@ -864,23 +866,24 @@ private fun TopBar(
             .fillMaxWidth()
             .padding(horizontal = 24.dp, vertical = 14.dp),
     ) {
-        Image(painterResource(R.drawable.ic_launcher_mark), null, Modifier.size(32.dp))
-        // 品牌：名字只有 app_name 一处，末位的标记（X）单独用品牌色
-        val brand = stringResource(R.string.app_name)
-        Text(
-            buildAnnotatedString {
-                withStyle(SpanStyle(color = MaterialTheme.colorScheme.onBackground)) {
-                    append(
-                        brand.dropLast(
-                            1
-                        )
-                    )
-                }
-                withStyle(SpanStyle(color = NxPalette.Brand)) { append(brand.takeLast(1)) }
-            },
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+        Image(painterResource(R.drawable.ic_launcher_mark), null, Modifier.size(40.dp))
+        // Switch One: el nombre va entero en onBackground y el eslogan NATIVE
+        // va debajo, chiquito, con letras espaciadas, en dorado (NxPalette.Gold).
+        Column(
             modifier = Modifier.padding(start = 8.dp, end = 30.dp),
-        )
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                stringResource(R.string.app_name),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                stringResource(R.string.app_tagline),
+                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 4.sp),
+                color = NxPalette.Gold,
+            )
+        }
         Tab.entries.forEachIndexed { i, t ->
             Text(
                 stringResource(t.label),

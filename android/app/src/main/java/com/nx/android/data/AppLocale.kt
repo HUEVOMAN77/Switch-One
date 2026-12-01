@@ -18,8 +18,9 @@ import java.util.Locale
  * The app's own language: the one the player picked, or the phone's own when they picked nothing.
  *
  * The words live in the app's own resources — `res/values/strings.xml` (English, the default bundle) and
- * `res/values-zh/strings.xml` (Chinese) — and the phone picks the bundle: a phone set to Chinese gets the
- * Chinese one, every other phone the English one. A player who picks a language in the settings gets that
+ * `res/values-zh/strings.xml` (Chinese) and `res/values-es/strings.xml` (Spanish) — and the phone picks
+ * the bundle: a phone set to Chinese gets the Chinese one, a phone set to Spanish the Spanish one,
+ * every other phone the English one. A player who picks a language in the settings gets that
  * one instead, from then on.
  *
  * The screens read the words with `stringResource` (the resources are handed to the composition, see
@@ -29,9 +30,9 @@ import java.util.Locale
 @Singleton
 class AppLocale @Inject constructor(@ApplicationContext private val base: Context, private val prefs: PrefsStore) {
 
-    /** What the player picked: the phone's own setting, or one of the two languages */
+    /** What the player picked: the phone's own setting, or one of the three languages */
     enum class Mode(val code: String) {
-        SYSTEM(""), ZH("zh"), EN("en");
+        SYSTEM(""), ZH("zh"), EN("en"), ES("es");
 
         companion object {
             fun of(code: String): Mode = entries.firstOrNull { it.code == code } ?: SYSTEM
@@ -50,7 +51,7 @@ class AppLocale @Inject constructor(@ApplicationContext private val base: Contex
     /**
      * The locale the app shows in: null means the phone's own language.
      *
-     * Both languages are given a region, and that is not decoration. A locale without one (`en`) does not
+     * All three languages are given a region, and that is not decoration. A locale without one (`en`) does not
      * override the phone's own locale on Android 16: the configuration keeps the phone's (`zh_CN`), and the
      * words stay in the phone's language even though the player picked English. With a region (`en_US`,
      * `zh_CN`) the override takes. Measured on a Lenovo TB322FC, Android 16 — see the note in
@@ -60,6 +61,7 @@ class AppLocale @Inject constructor(@ApplicationContext private val base: Contex
         Mode.SYSTEM -> null
         Mode.ZH -> Locale.SIMPLIFIED_CHINESE
         Mode.EN -> Locale.US
+        Mode.ES -> Locale.Builder().setLanguage("es").setRegion("419").build()
     }
 
     /**

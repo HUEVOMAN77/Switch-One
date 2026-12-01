@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">nx2arm</string>
+    <string name="app_name" translatable="false">Switch One</string>
+    <string name="app_tagline" translatable="false">NATIVE</string>
     <string name="app_tab_library">Library</string>
     <string name="app_tab_builds">Builds</string>
     <string name="app_tab_settings">Settings</string>
@@ -175,6 +176,7 @@
     <string name="set_language_system">System default</string>
     <string name="set_language_zh">Chinese</string>
     <string name="set_language_en">English</string>
+    <string name="set_language_es">Español</string>
     <string name="set_language_note">The app\'s own language. The game\'s own language is in the library\'s drawer, one game at a time.</string>
     <string name="set_keys_not_set">Not set yet</string>
     <string name="set_section_storage">Storage</string>
@@ -182,13 +184,14 @@
     <string name="set_section_agent">Assistant</string>
     <string name="set_section_about">About</string>
     <string name="set_version">Version</string>
+    <string name="set_github_title">GitHub</string>
     <string name="set_file_provider_title">File manager access</string>
     <string name="set_file_provider_note">The app\'s own folders (the runtime, the saves, the logs) show up as one root in the system picker and in the file managers, so they can be looked at and fixed without a computer.</string>
     <string name="set_rerun_onboarding">Run the setup again</string>
     <string name="set_rerun_onboarding_hint">The parts that are done (the permission, the environment, the keys) are recognised and shown as done</string>
     <string name="set_run_onboarding">Run</string>
     <string name="oss_notice_title">Free and open source</string>
-    <string name="oss_notice_body">This app (nx2Arm) is free software under GPL-3.0-or-later, and its source is public on GitHub.\n\nAnyone may redistribute it under those terms, with its source; downloading it from the repository costs nothing.\n\nIf you paid for this app, please ask the seller for a refund.</string>
+    <string name="oss_notice_body">This app (Switch One) is free software under GPL-3.0-or-later, and its source is public on GitHub.\n\nAnyone may redistribute it under those terms, with its source; downloading it from the repository costs nothing.\n\nIf you paid for this app, please ask the seller for a refund.</string>
     <string name="oss_notice_ok">Got it</string>
     <string name="oss_notice_repo">View the repo</string>
     <string name="driver_section">Driver</string>
@@ -738,7 +741,7 @@
     <string name="faq_title">FAQ</string>
     <string name="faq_empty">This page\'s content did not load. Restart the app and try again.</string>
     <string name="app_faq">FAQ</string>
-    <string name="faq_github_name">nx2Arm · GitHub</string>
+    <string name="faq_github_name">Switch One · GitHub</string>
     <string name="faq_github_hint">The source repository. Open an issue when something does not work, and paste the log into it.</string>
     <string name="faq_github_action">Report an issue</string>
     <!-- The built-in AI assistant -->

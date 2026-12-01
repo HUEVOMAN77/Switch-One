@@ -72,6 +72,7 @@ import com.nx.android.core.ui.nav.NavKey
 import com.nx.android.core.ui.nav.OnNavKey
 import com.nx.android.core.ui.theme.NxPalette
 import com.nx.android.feature.updates.UpdateCheckRow
+import com.nx.android.feature.updates.openProfile
 import com.nx.android.feature.updates.openRepo
 import kotlinx.coroutines.launch
 import java.io.File
@@ -332,6 +333,15 @@ private fun AboutSection(ob: OnboardingState, update: UpdateViewModel, actions: 
         label = stringResource(R.string.set_run_onboarding),
         note = stringResource(R.string.set_rerun_onboarding_hint),
     ) { ob.open() }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    // Switch One: el perfil de GitHub del autor, en la esquina inferior derecha de
+    // Acerca de (el valor de la fila, a la derecha, subrayado como los demás enlaces).
+    // Al tocarlo se abre https://github.com/HUEVOMAN77 en el navegador.
+    InfoRow(
+        title = stringResource(R.string.set_github_title),
+        value = "github.com/HUEVOMAN77",
+        onClick = { openProfile(ctx) },
+    )
 }
 
 /** 语言那一行中间的值：当前是哪一档 */
@@ -340,4 +350,5 @@ private fun languageLabel(mode: AppLocale.Mode): String = when (mode) {
     AppLocale.Mode.SYSTEM -> stringResource(R.string.set_language_system)
     AppLocale.Mode.ZH -> stringResource(R.string.set_language_zh)
     AppLocale.Mode.EN -> stringResource(R.string.set_language_en)
+    AppLocale.Mode.ES -> stringResource(R.string.set_language_es)
 }

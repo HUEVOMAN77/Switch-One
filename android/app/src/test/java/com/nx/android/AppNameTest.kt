@@ -36,7 +36,12 @@ class AppNameTest {
 
     @Test
     fun theAppHasOneName() {
-        assertEquals("nx2arm", string(res("values/strings.xml"), "app_name"))
+        assertEquals("Switch One", string(res("values/strings.xml"), "app_name"))
+    }
+
+    @Test
+    fun theTaglineIsNative() {
+        assertEquals("NATIVE", string(res("values/strings.xml"), "app_tagline"))
     }
 
     @Test
