@@ -175,6 +175,7 @@
     <string name="set_language_system">System default</string>
     <string name="set_language_zh">Chinese</string>
     <string name="set_language_en">English</string>
+    <string name="set_language_es">Español</string>
     <string name="set_language_note">The app\'s own language. The game\'s own language is in the library\'s drawer, one game at a time.</string>
     <string name="set_keys_not_set">Not set yet</string>
     <string name="set_section_storage">Storage</string>
