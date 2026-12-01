@@ -137,6 +137,8 @@
     <string name="set_github_title">GitHub</string>
     <string name="set_file_provider_title">Acceso del administrador de archivos</string>
     <string name="set_file_provider_note">Las carpetas propias de la app (el runtime, los guardados, los registros) aparecen como una sola raíz en el selector del sistema y en los administradores de archivos, para poder revisarlas y corregirlas sin una computadora.</string>
+    <string name="set_show_fps_title">Mostrar los FPS jugando</string>
+    <string name="set_show_fps_note">Un contador de FPS pequeño y blanco en la esquina superior izquierda del juego, con los cuadros reales del juego. Se aplica la próxima vez que se inicie un juego.</string>
     <string name="set_rerun_onboarding">Volver a ejecutar la configuración</string>
     <string name="set_rerun_onboarding_hint">Las partes ya hechas (el permiso, el entorno, las claves) se reconocen y se muestran como hechas</string>
     <string name="set_run_onboarding">Ejecutar</string>

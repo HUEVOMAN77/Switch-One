@@ -300,6 +300,8 @@ private fun AboutSection(ob: OnboardingState, update: UpdateViewModel, actions: 
     val locale = LocalAppLocale.current
     // 文件管理器能不能看见 App 的私有目录（运行时、存档、日志）。这一份跟着设置走。
     var fileProviderOn by remember { mutableStateOf(actions.fileProvider()) }
+    // Switch One: el contador de FPS del juego (el del propio runtime). Prendido por defecto.
+    var showFpsOn by remember { mutableStateOf(actions.fpsCounter()) }
 
     // 版本号点一下去 GitHub 仓库
     InfoRow(title = stringResource(R.string.set_version), value = actions.version(), onClick = { openRepo(ctx) })
@@ -326,6 +328,18 @@ private fun AboutSection(ob: OnboardingState, update: UpdateViewModel, actions: 
         onChange = { on ->
             actions.onSetFileProvider(on)
             fileProviderOn = on
+        },
+    )
+    // Switch One: el contador de FPS mientras se juega (esquina superior izquierda,
+    // blanco, pequeño). Se aplica al arrancar el juego; apagarlo aquí no toca el juego
+    // que ya está corriendo.
+    SwitchRow(
+        title = stringResource(R.string.set_show_fps_title),
+        checked = showFpsOn,
+        note = stringResource(R.string.set_show_fps_note),
+        onChange = { on ->
+            actions.onSetFpsCounter(on)
+            showFpsOn = on
         },
     )
     ActionRow(

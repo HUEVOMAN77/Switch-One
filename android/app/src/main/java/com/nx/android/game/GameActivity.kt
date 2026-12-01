@@ -79,6 +79,7 @@ import com.nx.android.data.Gamespec
 import com.nx.android.data.ModStore
 import com.nx.android.data.MotionSettings
 import com.nx.android.data.PrefsStore
+import com.nx.android.data.FpsCounterSettings
 import com.nx.android.data.FpsPinSettings
 import com.nx.android.data.RuntimeCompiler
 import com.nx.android.data.RuntimeStorage
@@ -524,6 +525,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         val oldRateKey = FpsPinSettings.oldPrefsKey(titleId.orEmpty())
         FpsPinSettings.migrateFromPrefs(File(pack), prefs.str(oldRateKey))
         prefs.put(oldRateKey, null)
+        // Switch One: el contador de FPS del juego (el del propio runtime: esquina
+        // superior izquierda, blanco, pequeño). El ajuste de Ajustes manda al arrancar:
+        // la app escribe el estilo en settings.txt antes de Native.start, y el host
+        // lo lee al arrancar (settings_load) y lo dibuja en cada present.
+        FpsCounterSettings.apply(File(pack), prefs.bool(PrefsStore.FPS_COUNTER, true))
         val motion = MotionSettings(prefs, titleId.orEmpty()).load(hasGyroscope(this))
         // 模组：玩家在这个游戏上选中的 RomFS 模组，经 DM_ROMFS_OVERLAY 交给宿主（启动 env 行先进、
         // 包 env.txt 的行后读且赢——jni_android.c 的顺序如此——所以包自带 overlay 的包明确不套）。
