@@ -121,8 +121,8 @@ fun BuildsRoute(viewModel: BuildsViewModel, keys: String, envReady: Boolean,
             null -> Unit
         }
     }
-    BuildsScreen(viewModel.library, viewModel, uiState, keys, envReady, actions, onRequest, onLog,
-        caps = caps,
+    BuildsScreen(viewModel.library, viewModel, uiState, keys, envReady, actions,
+        caps = caps, onRequest = onRequest, onLog = onLog,
         onImportProfiles = onOpenProfiles, onOpenGameList = onOpenGameList,
         onOpenAgent = onOpenAgent, onOpenSettings = onOpenSettings, agentVisible = agentVisible)
 }

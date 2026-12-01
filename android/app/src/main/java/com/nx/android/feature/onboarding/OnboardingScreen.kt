@@ -187,13 +187,13 @@ internal fun OnboardingContent(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (uiState.step > ObStep.WELCOME || (isGuide && guidePage > 0)) {
-                QuietButton(stringResource(R.string.common_back)) {
+                QuietButton(stringResource(R.string.common_back), onClick = {
                     if (isGuide) onGuidePage(guidePage - 1) else actions.onBack()
-                }
+                })
             }
             Spacer(Modifier.weight(1f))
             if (isGuide && guidePage < guideLastPage) {
-                QuietButton(stringResource(R.string.onb_guide_skip)) { actions.onNext() }
+                QuietButton(stringResource(R.string.onb_guide_skip), onClick = { actions.onNext() })
             }
             CapsuleButton(
                 text = when {
