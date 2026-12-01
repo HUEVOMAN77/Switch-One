@@ -25,6 +25,8 @@ status	playable
 tested	v65536 Lenovo Legion Y700 TB322FC (Snapdragon 8 Elite, Adreno 830, Android 16)
 package	org.nx2a.finalfantasyresonance
 orientation	landscape
+requires	vulkan13
+vulkan_driver	turnip
 graphics	nvn
 readme_name	Final Fantasy Resonance
 readme_image	docs/images/final-fantasy-resonance.jpg

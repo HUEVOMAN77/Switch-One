@@ -4,6 +4,7 @@
 # Experimental: a new game was played through the opening house and the town of Kratus; battle, saving to a slot and the world map are not tested yet.
 status	experimental
 tested	v0 AYN Odin 2 (Snapdragon 8 Gen 2 QCS8550, Adreno 740, Android 13; Mesa Turnip KIMCHI v26.0.0_R8)
+requires	vulkan13
 package	org.nx2a.staroceanfirstdeparturer
 orientation	landscape
 vulkan_driver	turnip

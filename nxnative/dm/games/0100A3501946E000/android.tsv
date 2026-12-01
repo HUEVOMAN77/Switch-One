@@ -12,6 +12,8 @@ status	playable
 tested	v131072 Xiaomi 23117RK66C (Android 16, Adreno 750)
 package	org.nx2a.octopathtravelerii
 orientation	landscape
+requires	vulkan13
+vulkan_driver	turnip
 graphics	nvn
 pacing	game
 readme_image	docs/images/octopath-traveler-2.jpg

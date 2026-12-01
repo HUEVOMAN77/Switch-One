@@ -4,6 +4,7 @@
 # Bring-up log: the movie shaders' stray ';' after `void main() {...};` is a syntax error on Adreno (NVIDIA accepts it): DM_GL_STRAY_SEMI=1 (gl_android.c) removes it.
 status	experimental
 tested	v65536 AYN Odin 2 (Snapdragon 8 Gen 2 QCS8550, Adreno 740, Android 13; Mesa Turnip KIMCHI v26.0.0_R8)
+requires	vulkan13
 package	org.nx2a.yugiohlotdle
 orientation	landscape
 vulkan_driver	turnip

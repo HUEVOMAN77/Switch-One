@@ -15,7 +15,8 @@ status	experimental
 tested	4.0.0 RedMagic NX809J (Adreno 840, Android 16)
 package	org.nx2a.scarlet
 orientation	landscape
-requires	bcn
+requires	bcn vulkan13
+vulkan_driver	turnip
 graphics	nvn
 setting	docked=0
 setting	fps=1

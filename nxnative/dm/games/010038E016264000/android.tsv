@@ -34,6 +34,7 @@ vulkan_driver	turnip
 tested	v131072 (1.0.2) AYN Odin 2 (QCS8550, Adreno 740, Android 13, Turnip), 2026-11-14
 package	org.nx2a.mmbnlc1
 orientation	landscape
+requires	vulkan13
 graphics	nvn
 pacing	steady
 env	DM_MOVIE_FAST=1

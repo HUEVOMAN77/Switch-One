@@ -17,6 +17,7 @@
 # Continue and combat were run as well. The field menu, later areas and handheld 720p are not tested.
 status	experimental
 tested	1.0.1 Lenovo Legion Y700 TB321FU (Snapdragon 8 Gen 3, Adreno 750, Android 16, Turnip 26.2.3)
+requires	vulkan13
 package	org.nx2a.xenobladechroniclesx
 orientation	landscape
 # Turnip: on the Y700's Adreno system driver the near grass flickered in and out while the camera held still (its low-resolution Z keeps
