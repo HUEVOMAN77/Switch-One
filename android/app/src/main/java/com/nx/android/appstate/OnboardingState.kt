@@ -66,7 +66,7 @@ class OnboardingState @Inject constructor(
     var keysDetail by mutableStateOf(""); private set
     var keysSkipped by mutableStateOf(false); private set
 
-    /** Opens the flow: first run lands on Welcome; a setup that was cut short resumes at its saved step */
+    /** Opens the flow: first run lands on the guide; a setup that was cut short resumes at its saved step */
     fun open() {
         val saved = prefs.str(OB_STEP)
         keysPath = prefs.keys      // the settings page may have set a keys file since the last time

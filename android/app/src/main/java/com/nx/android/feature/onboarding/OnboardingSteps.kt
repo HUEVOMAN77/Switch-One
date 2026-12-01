@@ -265,3 +265,61 @@ internal fun DoneStep() {
         Hint(stringResource(R.string.onb_skipped_steps))
     }
 }
+
+/** How many pages the first-run guide has: one page per thing a new player has to know */
+internal const val GUIDE_PAGE_COUNT = 6
+
+/**
+ * The first-run guide: six short pages for someone who has never used the app. Only read — it asks
+ * nothing and checks nothing, so it has no gate; the footer's Siguiente walks its pages and only its
+ * last page ("Entendido") moves the flow on to the setup.
+ */
+@Composable
+internal fun GuideStep(page: Int) {
+    val titles = listOf(
+        R.string.onb_guide_1_title,
+        R.string.onb_guide_2_title,
+        R.string.onb_guide_3_title,
+        R.string.onb_guide_4_title,
+        R.string.onb_guide_5_title,
+        R.string.onb_guide_6_title,
+    )
+    val bodies = listOf(
+        R.string.onb_guide_1_body,
+        R.string.onb_guide_2_body,
+        R.string.onb_guide_3_body,
+        R.string.onb_guide_4_body,
+        R.string.onb_guide_5_body,
+        R.string.onb_guide_6_body,
+    )
+    val safe = page.coerceIn(0, GUIDE_PAGE_COUNT - 1)
+    Section(stringResource(titles[safe])) {
+        Text(
+            stringResource(bodies[safe]),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+    Hint(stringResource(R.string.onb_guide_page_of, safe + 1, GUIDE_PAGE_COUNT))
+}
+
+/** 预览：指南（primera página） */
+@Preview(name = "Step, guide first page", widthDp = 1280, heightDp = 300, showBackground = true)
+@Composable
+private fun GuideStepPreview() {
+    PreviewSurface {
+        Column(Modifier.fillMaxWidth()) {
+            GuideStep(page = 0)
+        }
+    }
+}
+
+/** 预览：指南（última página） */
+@Preview(name = "Step, guide last page", widthDp = 1280, heightDp = 300, showBackground = true)
+@Composable
+private fun GuideStepLastPreview() {
+    PreviewSurface {
+        Column(Modifier.fillMaxWidth()) {
+            GuideStep(page = GUIDE_PAGE_COUNT - 1)
+        }
+    }
+}
