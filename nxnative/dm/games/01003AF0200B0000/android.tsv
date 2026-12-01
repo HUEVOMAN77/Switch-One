@@ -6,6 +6,8 @@ status	experimental
 package	org.nx2a.runefactorygoa
 orientation	landscape
 tested	v589824 AYN Odin 2 (Snapdragon 8 Gen 2, Adreno 740, Android 13, Turnip)
+requires	vulkan13
+vulkan_driver	turnip
 readme_image	docs/images/rune-factory-guardians-of-azuma.jpg
 readme_tag	v0.5.0
 # DM_VK_FDZ=0: the fragment-depth variants (gl_FragDepth = gl_FragCoord.z on draws that test a depth buffer a shader wrote) took

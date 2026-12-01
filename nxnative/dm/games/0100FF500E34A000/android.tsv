@@ -17,6 +17,8 @@
 # The road and all of Colony 9 up to the Military District now draw correctly; GPU busy 20.6-22.9 ms a frame against 22.6 ms before, so the added formats cost nothing.
 status	playable
 tested	v262144 AYN Odin 2 (Snapdragon 8 Gen 2, Adreno 740, Android 13); Turnip (vulkan.ad07xx.so)
+requires	vulkan13
+vulkan_driver	turnip
 package	org.nx2a.xenobladechroniclesde
 orientation	landscape
 env	DM_NVN_ASYNC=1

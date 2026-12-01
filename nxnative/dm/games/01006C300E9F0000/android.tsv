@@ -7,6 +7,7 @@ vulkan_driver	turnip
 readme_image	docs/images/dragon-quest-xi-s.jpg
 readme_tag	v0.5.0
 tested	v262144 AYN Odin 2 (Snapdragon 8 Gen 2, Adreno 740, Android 13, Turnip)
+requires	vulkan13
 # 30 fps, the Switch's own rate: in the first field the GPU takes about 58 ms a frame (16 fps) at 60, so 60 is out of reach there. game.tsv's fps_target 60
 # stays for iOS; porter port --fps60 brings 60 back (its DM_FPS_TARGET=60 row comes after this one in env.txt)
 env	DM_FPS_TARGET=30

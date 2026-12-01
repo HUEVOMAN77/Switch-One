@@ -4,6 +4,7 @@
 # Game speed follows real time (same at 30 and 60 fps), but frames take 24-35 ms of work, so the profile caps at 30 fps (fps_ceiling); --fps60 lifts the cap.
 status	experimental
 tested	v196608 AYN Odin 2 (Snapdragon 8 Gen 2 QCS8550, Adreno 740, Android 13; Mesa Turnip KIMCHI v26.0.0_R8)
+requires	vulkan13
 package	org.nx2a.romancingsaga2rots
 vulkan_driver	turnip
 orientation	landscape

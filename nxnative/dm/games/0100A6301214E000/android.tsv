@@ -7,6 +7,8 @@ graphics	nvn
 # footprint 1.1-1.4 GB, 0 audio underruns, no red log line.
 status	playable
 tested	v327680 AYN Thor (Snapdragon 8 Gen 2, Adreno 740, Android 13)
+requires	vulkan13
+vulkan_driver	turnip
 package	org.nx2a.t0100a6301214e000
 orientation	landscape
 readme_image	docs/images/fire-emblem-engage.jpg

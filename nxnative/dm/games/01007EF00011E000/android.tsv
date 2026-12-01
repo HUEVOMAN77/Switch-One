@@ -66,7 +66,8 @@ status	experimental
 tested	v1114112 Samsung Galaxy S25 Ultra (Snapdragon 8 Elite for Galaxy, Adreno 830); Turnip 26.2.3
 package	org.nx2a.zeldabreathofthewild
 orientation	landscape
-requires	bcn
+requires	bcn vulkan13
+vulkan_driver	turnip
 graphics	nvn
 env	DM_VK_FDZ=0
 env	DM_NVN_ASYNC=1

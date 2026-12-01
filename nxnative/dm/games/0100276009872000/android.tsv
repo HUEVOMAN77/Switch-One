@@ -2,6 +2,7 @@
 # 2026-11-26: AYN Odin 2, Adreno 740, Android 13, Turnip (KIMCHI turnip v26.0.0_R8: Mesa 26.0.0-devel, packed with --vulkan-driver). 30 fps, as on the Switch.
 status	experimental
 tested	1.0.0 AYN Odin 2 (Adreno 740, Android 13, Turnip)
+requires	vulkan13
 package	org.nx2a.okamihd
 orientation	landscape
 vulkan_driver	turnip
