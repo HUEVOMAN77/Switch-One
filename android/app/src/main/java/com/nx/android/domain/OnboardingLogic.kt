@@ -1,7 +1,7 @@
 package com.nx.android.domain
 
-/** The guided setup's steps */
-enum class ObStep { WELCOME, ENV, KEYS, DONE }
+/** The guided setup's steps: first the guide (six pages, first run only), then the setup itself */
+enum class ObStep { GUIDE, WELCOME, ENV, KEYS, DONE }
 
 /** What the machine can do right now: the facts the gates read */
 data class ObFacts(
@@ -28,12 +28,14 @@ object OnboardingLogic {
 
     /** Restore a persisted step only for a setup the player deferred, then re-check its prerequisites. */
     fun resume(savedStep: String, deferred: Boolean, facts: ObFacts): ObStep {
-        if (savedStep.isEmpty() || !deferred) return ObStep.WELCOME
-        val parsed = runCatching { ObStep.valueOf(savedStep) }.getOrDefault(ObStep.WELCOME)
+        if (savedStep.isEmpty() || !deferred) return ObStep.GUIDE
+        val parsed = runCatching { ObStep.valueOf(savedStep) }.getOrDefault(ObStep.GUIDE)
         return revalidate(parsed, facts)
     }
 
     fun canAdvance(step: ObStep, f: ObFacts): Boolean = when (step) {
+        // the guide is only read: no permission, no space, no file is needed to go on
+        ObStep.GUIDE -> true
         ObStep.WELCOME -> f.storageOk && f.freeGB >= f.neededGB
         ObStep.ENV -> f.envReady
         ObStep.KEYS -> f.keysOk || f.keysSkipped
@@ -50,9 +52,10 @@ object OnboardingLogic {
     /**
      * Where a saved step lands now: back to the earliest one whose premise no longer holds. The permission
      * taken away lands on Welcome, an environment that went missing on Env, keys that stopped being valid on
-     * Keys; a step before all that stays.
+     * Keys; a step before all that stays. The guide has no premise, so a saved guide stays a guide.
      */
     fun revalidate(saved: ObStep, f: ObFacts): ObStep {
+        if (saved == ObStep.GUIDE) return saved
         var s = saved
         if (!f.storageOk) return ObStep.WELCOME
         if (s.ordinal > ObStep.ENV.ordinal && !f.envReady) s = ObStep.ENV

@@ -91,9 +91,21 @@ class OnboardingLogicTest {
     }
 
     @Test
-    fun `completed or invalid persisted progress starts at welcome`() {
-        assertEquals(ObStep.WELCOME, FakeProgressStore(stepName = "DONE").restore(facts()))
-        assertEquals(ObStep.WELCOME, FakeProgressStore(stepName = "removed-step", deferred = true).restore(facts()))
+    fun `the guide has no gate: it is only read`() {
+        assertTrue(OnboardingLogic.canAdvance(ObStep.GUIDE, facts()))
+        assertTrue(OnboardingLogic.canAdvance(ObStep.GUIDE, facts(storage = false, env = false, keysOk = false)))
+        assertTrue(OnboardingLogic.canAct(ObStep.GUIDE, facts()))
+    }
+
+    @Test
+    fun `the guide has no prerequisites to revalidate`() {
+        assertEquals(ObStep.GUIDE, OnboardingLogic.revalidate(ObStep.GUIDE, facts(storage = false, env = false, keysOk = false)))
+    }
+
+    @Test
+    fun `completed or invalid persisted progress starts at the guide`() {
+        assertEquals(ObStep.GUIDE, FakeProgressStore(stepName = "DONE").restore(facts()))
+        assertEquals(ObStep.GUIDE, FakeProgressStore(stepName = "removed-step", deferred = true).restore(facts()))
     }
 
     @Test
