@@ -91,6 +91,7 @@ import com.nx.android.core.ui.theme.NxPalette
 import com.nx.android.core.ui.theme.NxTheme
 import com.nx.android.core.storage.AppPaths
 import com.nx.android.data.AppLocale
+import com.nx.android.data.AppVersion
 import com.nx.android.data.PrefsStore
 import com.nx.android.data.StorageVolumes
 import com.nx.android.domain.EnvCheck
@@ -136,7 +137,7 @@ import com.nx.android.feature.settings.SettingsSection
 import com.nx.android.feature.storage.StorageViewModel
 import com.nx.android.feature.updates.UpdatePopup
 import com.nx.android.feature.updates.UpdateViewModel
-import com.nx.android.feature.updates.openIssues
+import com.nx.android.feature.updates.openGameReport
 import com.nx.android.feature.updates.openRepo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -830,7 +831,13 @@ fun MainScreen(
                 },
                 onReport = {
                     onCrashHandled()
-                    openIssues(padCtx)
+                    openGameReport(
+                        padCtx,
+                        report.titleId,
+                        report.name,
+                        entry?.pack?.display,
+                        AppVersion.of(padCtx),
+                    )
                 },
                 onClose = onCrashHandled,
             )

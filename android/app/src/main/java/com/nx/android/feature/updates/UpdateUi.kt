@@ -77,11 +77,60 @@ fun openRepo(context: Context) {
 }
 
 /**
- * 仓库的 issue 页：反馈的出口（游戏出了毛病，玩家在这里说）。
+ * El repositorio de Switch One (HUEVOMAN77): ahí llegan los reportes de los jugadores.
+ * El repo original sigue siendo la fuente del código (UpdateVersion.REPO_URL, que también
+ * alimenta las revisiones de actualización), pero los reportes van aquí, no allí.
+ */
+const val ISSUES_REPO_URL = "https://github.com/HUEVOMAN77/Switch-One"
+
+/**
+ * La lista de issues de Switch One: la puerta general de reportes (la tarjeta de
+ * Preguntas frecuentes también cae aquí).
  */
 fun openIssues(context: Context) {
     try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("${UpdateVersion.REPO_URL}/issues")))
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$ISSUES_REPO_URL/issues")))
+    } catch (e: Exception) {
+        // 没有浏览器：App 里没有别的路可以走到那里，安静地过去
+    }
+}
+
+/**
+ * Reporte de un juego que falló: abre la plantilla de bug de Switch One con los
+ * datos ya llenos, para que el jugador solo tenga que enviarlo.
+ *
+ * El repo tiene las issues en blanco desactivadas (config.yml), así que el enlace
+ * usa la plantilla bug_report.yml y rellena sus campos por su id (title, area,
+ * version, device, steps, logs): GitHub los pone en el formulario.
+ */
+fun openGameReport(
+    context: Context,
+    titleId: String,
+    name: String,
+    gameVersion: String?,
+    appVersion: String,
+) {
+    val device = "${android.os.Build.MODEL} (Android ${android.os.Build.VERSION.RELEASE})"
+    val steps = buildString {
+        append("Juego: ").append(name).append('\n')
+        append("Title ID: ").append(titleId).append('\n')
+        append("Versión del juego: ").append(gameVersion?.takeIf { it.isNotBlank() } ?: "—").append('\n')
+        append('\n')
+        append("1. Ejecuté el juego en Switch One y falló al arrancar (diálogo «El juego falló»).")
+    }
+    val params = listOf(
+        "template" to "bug_report.yml",
+        "title" to "[Crash]: $name",
+        "area" to "The runtime (the game itself: rendering, input, audio, saves)",
+        "version" to appVersion,
+        "device" to device,
+        "steps" to steps,
+        "logs" to "Pegar aquí el registro del juego (menú del juego → registro → compartir).",
+    ).joinToString("&") { (k, v) -> "${Uri.encode(k)}=${Uri.encode(v)}" }
+    try {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse("$ISSUES_REPO_URL/issues/new?$params"))
+        )
     } catch (e: Exception) {
         // 没有浏览器：App 里没有别的路可以走到那里，安静地过去
     }
