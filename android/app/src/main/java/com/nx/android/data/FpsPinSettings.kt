@@ -115,3 +115,43 @@ object FpsTargetSettings {
     /** 写 settings.txt 的 fps_target=（0 也写：显式「游戏自己的」覆盖档案 env 里的目标） */
     fun write(pack: File, target: Int) = SettingsTxt.write(pack, "fps_target", if (valid(target)) target else 0)
 }
+
+/**
+ * El contador de FPS de Switch One: el del propio runtime (el que dibuja el host
+ * en cada present: los cuadros reales del juego, medidos cada medio segundo —
+ * no la tasa de refresco de la pantalla). Se prende con settings.txt `fps=1` y se
+ * deja como Edward lo pidió: solo la fila de FPS, esquina superior izquierda,
+ * blanco, contorno fino (la sombra leve para que se lea sobre el juego), letra
+ * pequeña. Las cinco claves son las del menú del juego (Contador / Estilo):
+ * fps_rows (1 = solo FPS), fps_pos (0 = arriba a la izquierda), fps_colour
+ * (0 = blanco), fps_outline (2 = fino), fps_size (0 = pequeña). El menú del juego
+ * puede cambiarlas durante la partida, pero al volver a entrar la app las
+ * devuelve a este estilo. Free of Android, so the tests run on the JVM.
+ */
+object FpsCounterSettings {
+
+    /** Solo la fila "FPS %d" (sin temperaturas, sin driver, sin gráfica) */
+    const val ROWS_FPS_ONLY = 1
+    /** Esquina superior izquierda */
+    const val POS_TOP_LEFT = 0
+    /** Blanco */
+    const val COLOUR_WHITE = 0
+    /** Contorno fino: la sombra leve alrededor de cada letra */
+    const val OUTLINE_THIN = 2
+    /** Letra pequeña */
+    const val SIZE_SMALL = 0
+
+    /** Aplica el contador del pack: prendido con el estilo de Switch One, apagado con `fps=0` */
+    fun apply(pack: File, enabled: Boolean) {
+        SettingsTxt.write(pack, "fps", if (enabled) 1 else 0)
+        if (!enabled) return
+        SettingsTxt.write(pack, "fps_rows", ROWS_FPS_ONLY)
+        SettingsTxt.write(pack, "fps_pos", POS_TOP_LEFT)
+        SettingsTxt.write(pack, "fps_colour", COLOUR_WHITE)
+        SettingsTxt.write(pack, "fps_outline", OUTLINE_THIN)
+        SettingsTxt.write(pack, "fps_size", SIZE_SMALL)
+    }
+
+    /** ¿Está prendido el contador en este pack? */
+    fun readEnabled(pack: File): Boolean = SettingsTxt.value(pack, "fps")?.toIntOrNull() == 1
+}

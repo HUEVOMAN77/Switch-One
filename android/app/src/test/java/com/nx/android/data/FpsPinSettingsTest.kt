@@ -87,3 +87,38 @@ class FpsPinSettingsTest {
         assertTrue(File(p, "settings.txt").readText().contains("fps_target=0"))
     }
 }
+
+/** El contador de FPS de Switch One: settings.txt `fps=` + las cinco claves de estilo del runtime */
+class FpsCounterSettingsTest {
+
+    @get:Rule val tmp = TemporaryFolder()
+
+    private fun pack(): File = tmp.newFolder()
+
+    @Test
+    fun `applying it on writes the counter with Switch One's style`() {
+        val p = pack()
+        FpsCounterSettings.apply(p, true)
+        val lines = File(p, "settings.txt").readText().lines().filter { it.isNotEmpty() }
+        assertEquals(
+            listOf("fps=1", "fps_rows=1", "fps_pos=0", "fps_colour=0", "fps_outline=2", "fps_size=0"),
+            lines,
+        )
+        assertTrue(FpsCounterSettings.readEnabled(p))
+    }
+
+    @Test
+    fun `applying it off writes only fps=0 and keeps the menu's other rows`() {
+        val p = pack()
+        File(p, "settings.txt").writeText("overlay=1\nfps=1\nfps_rows=1\nrumble=1\n")
+        FpsCounterSettings.apply(p, false)
+        val lines = File(p, "settings.txt").readText().lines().filter { it.isNotEmpty() }
+        assertEquals(listOf("overlay=1", "fps_rows=1", "rumble=1", "fps=0"), lines)
+        assertTrue(!FpsCounterSettings.readEnabled(p))
+    }
+
+    @Test
+    fun `a pack without the row reads as off`() {
+        assertTrue(!FpsCounterSettings.readEnabled(pack()))
+    }
+}

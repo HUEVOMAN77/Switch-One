@@ -204,6 +204,8 @@
     <string name="set_github_title">GitHub</string>
     <string name="set_file_provider_title">File manager access</string>
     <string name="set_file_provider_note">The app\'s own folders (the runtime, the saves, the logs) show up as one root in the system picker and in the file managers, so they can be looked at and fixed without a computer.</string>
+    <string name="set_show_fps_title">Show FPS while playing</string>
+    <string name="set_show_fps_note">A small white FPS counter in the game\'s top-left corner, from the game\'s own frames. It applies the next time a game starts.</string>
     <string name="set_rerun_onboarding">Run the setup again</string>
     <string name="set_rerun_onboarding_hint">The parts that are done (the permission, the environment, the keys) are recognised and shown as done</string>
     <string name="set_run_onboarding">Run</string>

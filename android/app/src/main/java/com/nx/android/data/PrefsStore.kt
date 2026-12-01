@@ -70,6 +70,8 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         const val FILE_PROVIDER = "file.provider"
         // the assistant's in-game entry: the slim handle on the game screen's left edge (on by default)
         const val AGENT_BADGE = "agent.badge"
+        // Switch One: the in-game FPS counter (the runtime's own one, top left, white, small; on by default)
+        const val FPS_COUNTER = "fps.counter"
     }
 
     val prefs: SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
