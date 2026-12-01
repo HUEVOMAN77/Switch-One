@@ -37,45 +37,9 @@ Switch One portea tus propios juegos de Switch a Android, de forma nativa: el c�
 
 La app es toda la herramienta en el teléfono: portea el juego en el dispositivo y juega el paquete que ella misma hace. Los archivos de juegos que muestra son los tuyos.
 
-**En este fork todavía no hay releases publicados con la APK:** la APK se compila en Android Studio desde la rama `es-latino` de este repositorio. Las APK del proyecto original están en sus [Releases](https://github.com/zFitness/nx2androidX/releases/latest). La herramienta para PC se publica en el proyecto original, en nx2android; las dos rutas están en [Cómo se usa](#cómo-se-usa-paso-a-paso).
+**Descargá Switch One directo desde [Releases](https://github.com/HUEVOMAN77/Switch-One/releases/latest):** la APK ya está publicada ahí (versión v0.4.1-alpha05-es-latino), se baja y se instala en el teléfono, sin compilar nada. Si preferís compilarla vos mismo, el código está en la rama principal de este repositorio y se compila en Android Studio. La herramienta para PC se publica en el proyecto original, en nx2android; las dos rutas están en [Cómo se usa](#cómo-se-usa-paso-a-paso).
 
 Traé tus propios archivos de juego y tus `prod.keys`; este repositorio no trae juegos ni claves.
-
-## El mismo juego en cuatro pantallas
-
-### Teléfono Android
-
-| Biblioteca | Página de compilación |
-|:---:|:---:|
-| <img src="docs/images/android-4.jpg" width="100%" alt="Biblioteca"> | <img src="docs/images/android-3.jpg" width="100%" alt="Página de compilación"> |
-| Asistente integrado | Página del juego |
-| <img src="docs/images/android-2.jpg" width="100%" alt="Asistente integrado"> | <img src="docs/images/android-1.jpg" width="100%" alt="Página del juego"> |
-
-### DroidDeck (tableta ARM64)
-
-| Agregar una app | Compilar un juego en el escritorio |
-|:---:|:---:|
-| <img src="docs/images/droiddeck-1.jpg" width="100%" alt="Agregar una app"> | <img src="docs/images/droiddeck-2.jpg" width="100%" alt="Compilar un juego en el escritorio"> |
-| Agregar a la biblioteca de Steam | Jugar |
-| <img src="docs/images/droiddeck-4.jpg" width="100%" alt="Agregar a la biblioteca de Steam"> | <img src="docs/images/droiddeck-3.jpg" width="100%" alt="Jugar"> |
-
-*Capturas en el dispositivo, en DroidDeck.*
-
-### Droidspaces (contenedor Ubuntu 26.04)
-
-| Compilar un juego en el lanzador de escritorio | Jugar (L3+R2 abre el menú) |
-|:---:|:---:|
-| <img src="docs/images/droidspaces-1.png" width="100%" alt="Compilar un juego en el lanzador de escritorio"> | <img src="docs/images/droidspaces-2.png" width="100%" alt="Jugar (L3+R2 abre el menú)"> |
-
-*Capturas en el dispositivo, en el contenedor Droidspaces.*
-
-### Armada OS (un sistema estilo SteamOS para portátiles ARM64)
-
-<img src="docs/images/platforms/armadaos.svg" width="100%" alt="Armada OS: la biblioteca del lanzador a la izquierda y la biblioteca de Steam a la derecha">
-
-*A la izquierda, la biblioteca del lanzador; a la derecha, la biblioteca de Steam. Es un marcador, se reemplaza con capturas reales.*
-
----
 
 ## Qué cambió en esta rama de Android
 
@@ -177,7 +141,7 @@ Las opciones del porteo están en Compilaciones también: **Juego táctil** (el 
 
 ### Ruta dos: portear en una máquina ARM64 Linux (la AppImage)
 
-El paquete de escritorio de este repositorio, para la línea de tabletas DroidDeck y otras máquinas ARM64 Linux: descargá `nx2arm-<versión>-linux-arm64-with-profiles.AppImage` de las [Releases](https://github.com/zFitness/nx2androidX/releases/latest), dale permiso de ejecución y corrélo; la pestaña **Compilación** portea el juego en la máquina misma, y la **Biblioteca** lo corre. La máquina aporta SDL3, Vulkan y (opcional) FFmpeg; la primera tarjeta de la pestaña Compilación lista lo que falta, con el comando que lo instala (ver [la línea ARM Linux](#la-línea-arm-linux-temprana-entrega-de-prueba)).
+El paquete de escritorio de este repositorio, para la línea de tabletas DroidDeck y otras máquinas ARM64 Linux: descargá `nx2arm-<versión>-linux-arm64-with-profiles.AppImage` de las [Releases](https://github.com/HUEVOMAN77/Switch-One/releases/latest), dale permiso de ejecución y corrélo; la pestaña **Compilación** portea el juego en la máquina misma, y la **Biblioteca** lo corre. La máquina aporta SDL3, Vulkan y (opcional) FFmpeg; la primera tarjeta de la pestaña Compilación lista lo que falta, con el comando que lo instala (ver [la línea ARM Linux](#la-línea-arm-linux-temprana-entrega-de-prueba)).
 
 ### Ruta tres: portear en una PC o una Mac
 
