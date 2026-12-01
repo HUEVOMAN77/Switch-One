@@ -32,11 +32,15 @@ internal fun statusLabel(s: GameStatus): String = when (s) {
 /**
  * 这款游戏需要什么：图形接口（OpenGL ES 的游戏手机自己画，Vulkan 的游戏走回放）、能不能局域联机、
  * 档案调通到哪一步。（档案的 requires 不再上墙：App 自带 Turnip 驱动，玩家装不装都是自己的选择。）
+ * Switch One hace una excepción, a propósito, para una sola marca: vulkan13. Cuando el perfil dice
+ * que el juego solo funciona con Vulkan 1.3, la app lo dice en claro en la biblioteca, en el detalle
+ * del juego y en Compilaciones, para que nadie lo porte con el controlador del sistema y se pregunte
+ * por qué no arranca.
  *
  * 已移植的游戏从数据包清单读，没移植的从 App 自带的档案读；两处都没有就什么都不显示。
  */
 /** 这款游戏需要什么：纯逻辑（测它），词是界面上的（映射它） */
-internal enum class GameNeed { GL, LAN, WIP, BOOTS, EXPERIMENTAL }
+internal enum class GameNeed { GL, LAN, WIP, BOOTS, EXPERIMENTAL, VULKAN13 }
 
 internal fun needsOf(profile: GameProfile?, ported: Ported?): List<GameNeed> {
     if (profile == null) return emptyList()
@@ -46,6 +50,9 @@ internal fun needsOf(profile: GameProfile?, ported: Ported?): List<GameNeed> {
     val out = mutableListOf<GameNeed>()
     if (graphics == "gl") out += GameNeed.GL
     if (lan) out += GameNeed.LAN
+    // Switch One: el juego solo funciona con Vulkan 1.3 (Turnip). La marca vive en el perfil
+    // (android.tsv: requires vulkan13); sin perfil no hay aviso, como con el resto de las marcas.
+    if ("vulkan13" in profile.requires) out += GameNeed.VULKAN13
     // 档案调通到哪一步：已经移植过的游戏那一句「实验性移植」已经说了，别的状态这里补上
     if (ported == null) {
         when (profile.status) {
@@ -66,6 +73,7 @@ internal fun needsTags(profile: GameProfile?, ported: Ported?): List<String> =
             GameNeed.WIP -> stringResource(R.string.lib_needs_status_wip)
             GameNeed.BOOTS -> stringResource(R.string.lib_needs_status_boots)
             GameNeed.EXPERIMENTAL -> stringResource(R.string.lib_needs_status_experimental)
+            GameNeed.VULKAN13 -> stringResource(R.string.lib_needs_vulkan13)
         }
     }
 

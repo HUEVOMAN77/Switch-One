@@ -445,6 +445,7 @@
     <string name="lib_needs_status_wip">partly playable</string>
     <string name="lib_needs_status_boots">boots only</string>
     <string name="lib_needs_status_experimental">experimental port</string>
+    <string name="lib_needs_vulkan13">Vulkan 1.3 only (Turnip)</string>
     <string name="lib_experimental">Experimental port</string>
     <string name="lib_game_still_running">“%1$s” is running — its picture is back in front; nothing was started</string>
     <string name="lib_empty_title">The library is empty</string>

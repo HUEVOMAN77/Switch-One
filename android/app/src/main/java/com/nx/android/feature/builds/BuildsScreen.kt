@@ -57,6 +57,7 @@ import com.nx.android.domain.ALIAS_AUTO
 import com.nx.android.domain.GameFile
 import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.GameInfo
+import com.nx.android.data.library.GameProfile
 import com.nx.android.domain.GameProfileStatus
 import com.nx.android.domain.GAME_FILE_EXTENSIONS
 import com.nx.android.domain.GameRead
@@ -316,7 +317,8 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Section(stringResource(R.string.builds_target)) {
             // 身份块：状态徽章、游戏名、title ID、库的状态
-            TargetIdentity(f, info, status, lib.portOf(f))
+            TargetIdentity(f, info, status, lib.portOf(f),
+                info?.titleId?.takeIf { it.isNotEmpty() }?.let { lib.profileOf(it) })
 
             // 来源行：文件在哪（整条路径，省略中间的目录；按一下看全的）＋ 更换 / 清除
             // 名字就是文件名的时候（没有档案），路径只给到文件夹——文件名上面已经写着
@@ -523,7 +525,8 @@ private fun GameFile.detail(): String =
  * 移植器的读数没回来之前不显示猜测出来的东西：徽章、计数与打包版本都等它。
  */
 @Composable
-private fun TargetIdentity(f: File, info: GameInfo?, status: GameStatus, ported: Ported?) {
+private fun TargetIdentity(f: File, info: GameInfo?, status: GameStatus, ported: Ported?,
+                       profile: GameProfile? = null) {
     // 名字：读数回来后用档案里的（没有就用文件名的）
     val name = info?.name?.takeIf { it.isNotEmpty() } ?: GameIdentity.labelFor(f, ported)
     val titleId = info?.titleId?.takeIf { it.isNotEmpty() } ?: GameIdentity.titleIdIn(f.name)
@@ -538,6 +541,15 @@ private fun TargetIdentity(f: File, info: GameInfo?, status: GameStatus, ported:
                 if (titleId != null) {
                     Text(titleId, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                }
+                // Switch One: el juego solo funciona con Vulkan 1.3 (Turnip). La marca vive en el perfil
+                // (android.tsv: requires vulkan13); sin perfil no hay aviso.
+                if (profile?.requires?.contains("vulkan13") == true) {
+                    Text(
+                        stringResource(R.string.lib_needs_vulkan13),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NxPalette.Danger, fontSize = 11.sp,
+                    )
                 }
                 // 库的状态：只有非常态才出现（"未移植" 是默认态，不占位）
                 if (status != GameStatus.NOT_PORTED) {
