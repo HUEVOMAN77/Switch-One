@@ -48,7 +48,7 @@ import com.nx.android.core.ui.nav.NavKey
 import com.nx.android.core.ui.nav.OnNavKey
 import com.nx.android.core.ui.theme.GlassPanel
 import com.nx.android.core.ui.theme.NxPalette
-import com.nx.android.feature.updates.openRepo
+import com.nx.android.feature.updates.openIssues
 
 /**
  * 常见问题页。
@@ -116,13 +116,13 @@ fun FaqScreen(onClose: () -> Unit, navActive: Boolean = false) {
 /**
  * 顶部那张卡片：仓库与反馈的出口。
  *
- * 整块点得开：设备上没有能处理网页地址的应用时什么也不做（openRepo 自己管这件事），
+ * 整块点得开：设备上没有能处理网页地址的应用时什么也不做（openIssues 自己管这件事），
  * 不报错，也不挡这一页。
  */
 @Composable
 private fun GitHubCard() {
     val ctx = LocalContext.current
-    GlassPanel(modifier = Modifier.fillMaxWidth().clickable { openRepo(ctx) }) {
+    GlassPanel(modifier = Modifier.fillMaxWidth().clickable { openIssues(ctx) }) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
