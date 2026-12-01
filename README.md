@@ -204,7 +204,7 @@ Esto es lo que cambió este fork respecto al proyecto original. Todo lo demás, 
 
 Lista verificada el 2026-12-01 en el repositorio original zFitness/nx2androidX, archivo `docs/PORT_CHECKLIST.md` (rama `arm`, commit `99c66f25`).
 
-**70 de 205 juegos** están marcados como `playable`: se portaron y se jugaron de principio a fin en el dispositivo de prueba que indica cada fila. Los otros 28 portados están en `wip`, `experimental` o `boots` (arrancan pero no están completos), y 107 perfiles todavía no tienen port para Android.
+**69 de 205 juegos** están marcados como `playable`: se portaron y se jugaron de principio a fin en el dispositivo de prueba que indica cada fila. Los otros 29 portados están en `wip`, `experimental` o `boots` (arrancan pero no están completos), y 107 perfiles todavía no tienen port para Android. La tabla trae esos 69 más **Paper Mario: The Thousand-Year Door**, que en el original está en `wip` pero sí se puede jugar (la iluminación parpadea); por eso la tabla tiene 70 filas.
 
 > ⚠️ **Importante:** `playable` es en el dispositivo de prueba de cada fila, casi siempre un teléfono potente con Adreno 740/750/830 y driver Turnip Vulkan 1.3. No es garantía en todos los teléfonos. En un Huawei Nova 10 (Adreno 642L, Vulkan 1.1, 8 GB de RAM) muchos de estos juegos no arrancan o van lentos, aunque estén en esta lista.
 
@@ -212,76 +212,76 @@ Lista verificada el 2026-12-01 en el repositorio original zFitness/nx2androidX, 
 
 | Juego | Title ID | Versión | FPS | Notas |
 |---|---|---|---|---|
-| 13 Sentinels: Aegis Rim | `01003FC01670C000` | update 1.10 | 60 fps | por @shirai91 |
-| 13 Sentinels: Aegis Rim (Asia) | `01008D7016438000` | base game 1.00 | 60 fps | the Asian release (Japanese, Korean, Chinese) · tested on the Xiaomi 23117RK66C (Android 16) · por @zfitness |
-| Advance Wars 1+2: Re-Boot Camp | `0100300012F2A000` | base game 1.0.0 | 60 fps | por @shirai91 |
-| Animal Crossing: New Horizons | `01006F8002326000` | update 3.0.3 | 30 fps | local play over Wi-Fi with Switches that run ldn_mitm (Atmosphère 1.11.2 needs ldn_mitm 1.21.2) · por @shirai91 |
-| Blasphemous 2 | `010040801A4C8000` | update 1.0.8 | 60 fps | por @shirai91 |
-| Captain Toad: Treasure Tracker | `01009BF0072D4000` | update 1.4.2 | 60 fps | por @shirai91 |
-| Cardfight!! Vanguard Dear Days 2 | `0100B6F01DAF6000` | update 1.7.2 | 30 fps | , 60 with the 60 fps box · tested on the AYN Odin 2 with a Turnip driver · por @rospec14 |
-| Castlevania: Belmont's Curse | `0100BA4026E94000` | update 1.1.0 | 60 fps | por @shirai91 |
-| Celeste | `01002B30028F6000` | update 1.4.1.1 | 60 fps | por @shirai91 |
-| Dark Souls: Remastered | `01004AB00A260000` | update 1.0.3 | 30 fps | por @shirai91 |
-| Disco Elysium - The Final Cut | `01006C5015E84000` | base game 1.0.7 | 30 fps | tested on the Sony XQ-DQ72 and the OnePlus 15 · por @C1oudust |
+| 13 Sentinels: Aegis Rim | `01003FC01670C000` | actualización 1.10 | 60 fps | por @shirai91 |
+| 13 Sentinels: Aegis Rim (Asia) | `01008D7016438000` | juego base 1.00 | 60 fps | La versión asiática (japonés, coreano, chino) · probado en el Xiaomi 23117RK66C (Android 16) · por @zfitness |
+| Advance Wars 1+2: Re-Boot Camp | `0100300012F2A000` | juego base 1.0.0 | 60 fps | 30 fps en batalla, como en Switch · por @shirai91 |
+| Animal Crossing: New Horizons | `01006F8002326000` | actualización 3.0.3 | 30 fps | Juego local por Wi-Fi con Switches que usan ldn_mitm (Atmosphère 1.11.2 necesita ldn_mitm 1.21.2) · por @shirai91 |
+| Blasphemous 2 | `010040801A4C8000` | actualización 1.0.8 | 60 fps | por @shirai91 |
+| Captain Toad: Treasure Tracker | `01009BF0072D4000` | actualización 1.4.2 | 60 fps | por @shirai91 |
+| Cardfight!! Vanguard Dear Days 2 | `0100B6F01DAF6000` | actualización 1.7.2 | 30 fps | 30 fps, 60 con la casilla de 60 fps · probado en el AYN Odin 2 con un driver Turnip · por @rospec14 |
+| Castlevania: Belmont's Curse | `0100BA4026E94000` | actualización 1.1.0 | 60 fps | por @shirai91 |
+| Celeste | `01002B30028F6000` | actualización 1.4.1.1 | 60 fps | por @shirai91 |
+| Dark Souls: Remastered | `01004AB00A260000` | actualización 1.0.3 | 30 fps | por @shirai91 |
+| Disco Elysium - The Final Cut | `01006C5015E84000` | juego base 1.0.7 | 30 fps | Probado en el Sony XQ-DQ72 y el OnePlus 15 · por @C1oudust |
 | Divinity: Original Sin 2 - Definitive Edition | `010027400CDC6000` | v786432 | — | Legion Y700 Gen 4 (Snapdragon 8 Elite, Adreno 830, Android 16) · por @shirai91 |
-| Donkey Kong Country Returns HD | `01009D901BC56000` | update 1.1.0 | 60 fps | por @shirai91 |
-| Final Fantasy Resonance | `0100606026F12000` | update 1.0.1 | 60 fps | Asian release: tested on the Legion Y700 TB321FU (Adreno 750) with a Turnip Vulkan driver · por @shirai91 |
+| Donkey Kong Country Returns HD | `01009D901BC56000` | actualización 1.1.0 | 60 fps | por @shirai91 |
+| Final Fantasy Resonance | `0100606026F12000` | actualización 1.0.1 | 60 fps | Versión asiática: probado en el Legion Y700 TB321FU (Adreno 750) con un driver Turnip Vulkan · por @shirai91 |
 | FINAL FANTASY RESONANCE (Asian release) | `0100B8A026F14000` | v65536 | — | Lenovo Legion Y700 TB321FU (Snapdragon 8 Gen 3, Adreno 750, Android 16) · por @zFitness |
-| Fire Emblem Engage | `0100A6301214E000` | update 2.0.0 | 60 fps | tested on the AYN Thor (Adreno 740) with a Turnip Vulkan driver; Qualcomm's own driver mis-draws Engage Attacks (#122) · por @intermission88 |
+| Fire Emblem Engage | `0100A6301214E000` | actualización 2.0.0 | 60 fps | Probado en el AYN Thor (Adreno 740) con un driver Turnip Vulkan; el driver propio de Qualcomm dibuja mal los Engage Attacks (#122) · por @intermission88 |
 | Fire Emblem: Three Houses | `010055D009F78000` | v327680 | — | Lenovo Legion Y700 TB322FC (Snapdragon 8 Elite, Adreno 830, Android 16) · por @shirai91 |
-| FM24 Touch | `01008B101B87A000` | update 1.0.1 | 60 fps | OpenGL ES · touch or controller · por @shirai91 |
-| Football Manager 26 Touch | `0100D4A023450000` | update 1.0.2 | 30 fps | played by touch · port with a Turnip Vulkan driver (the crowd glitches on Qualcomm's driver) · por @shirai91 |
-| Graveyard Keeper 2 | `0100005027A18000` | update 1.0.4 | 60 fps | por @shirai91 |
-| Hades II | `0100A00019DE0000` | update 1.0 | 60 fps | por @shirai91 |
-| Hollow Knight: Silksong | `010013C00E930000` | update 1.0.30000 | 60 fps | por @shirai91 |
-| Kirby and the Forgotten Land | `01004D300C5AE000` | update 1.1.0 | 30 fps | tested on the AYN Thor (Adreno 740) with a Turnip Vulkan driver · por @DPR |
-| Kirby's Return to Dream Land Deluxe | `01006B601380E000` | — | 60 fps | tested on the AYN Thor (Adreno 740) with a Turnip Vulkan driver · needs your console's firmware for its fonts (`--firmware`) · por @DPR |
+| FM24 Touch | `01008B101B87A000` | actualización 1.0.1 | 60 fps | OpenGL ES · táctil o con mando · por @shirai91 |
+| Football Manager 26 Touch | `0100D4A023450000` | actualización 1.0.2 | 30 fps | Se juega táctil · portear con un driver Turnip Vulkan (la multitud se ve con fallos en el driver de Qualcomm) · por @shirai91 |
+| Graveyard Keeper 2 | `0100005027A18000` | actualización 1.0.4 | 60 fps | por @shirai91 |
+| Hades II | `0100A00019DE0000` | actualización 1.0 | 60 fps | por @shirai91 |
+| Hollow Knight: Silksong | `010013C00E930000` | actualización 1.0.30000 | 60 fps | por @shirai91 |
+| Kirby and the Forgotten Land | `01004D300C5AE000` | actualización 1.1.0 | 30 fps | Probado en el AYN Thor (Adreno 740) con un driver Turnip Vulkan · por @DPR |
+| Kirby's Return to Dream Land Deluxe | `01006B601380E000` | — | 60 fps | Probado en el AYN Thor (Adreno 740) con un driver Turnip Vulkan · necesita el firmware de tu consola para las fuentes (`--firmware`) · por @DPR |
 | Layton's Mystery Journey: Katrielle and the Millionaires' Conspiracy DX+ | `0100FDB00AA80000` | v65536 | — | iQOO 9 V2171A (Snapdragon 8 Gen 1, Adreno 730, Android 15) · por @Bokyer |
-| Lonely Mountains: Downhill | `0100A0C00E0DE000` | base game 1.0.5 | 60 fps | on Retroid Pocket 6 with PurpleVK · work in progress: brief transition glitch and occasional black/white flashes · por @alexsg91 |
-| Mario vs. Donkey Kong | `0100B99019412000` | update 1.0.1 | 60 fps | por @shirai91 |
-| Mega Man Battle Network Legacy Collection Vol. 1 | `010038E016264000` | update 1.0.2 | 60 fps | , held · tested on the AYN Odin 2 (Adreno 740) with a Turnip Vulkan driver (Qualcomm's driver crashes or runs at 30) · Battle Network 1, 2 a |
-| Mega Man Battle Network Legacy Collection Vol. 2 | `0100734016266000` | update 1.0.3 | 60 fps | , held · tested on the AYN Odin 2 (Adreno 740) with a Turnip Vulkan driver · Battle Network 4, 5 and 6 played: saving, loading, battles, gal |
-| Metroid Dread | `010093801237C000` | update 2.1.0 | 60 fps | por @shirai91 |
-| NEO: The World Ends with You | `010043B013C5C000` | update 1.03 | — | por @shirai91 |
+| Lonely Mountains: Downhill | `0100A0C00E0DE000` | juego base 1.0.5 | 60 fps | En Retroid Pocket 6 con PurpleVK · en progreso: breve fallo de transición y destellos ocasionales en blanco y negro · por @alexsg91 |
+| Mario vs. Donkey Kong | `0100B99019412000` | actualización 1.0.1 | 60 fps | por @shirai91 |
+| Mega Man Battle Network Legacy Collection Vol. 1 | `010038E016264000` | actualización 1.0.2 | 60 fps | 60 fps fijos · probado en el AYN Odin 2 (Adreno 740) con un driver Turnip Vulkan (el driver de Qualcomm se cierra o corre a 30) · Battle Network 1, 2 y 3 jugados: guardados, batallas, mapas, galería · los menús del lanzador se dibujan completos desde el segundo porteo con el dispositivo conectado después de una primera ejecución (compila algunos shaders en tiempo de ejecución) · por @rospec14 |
+| Mega Man Battle Network Legacy Collection Vol. 2 | `0100734016266000` | actualización 1.0.3 | 60 fps | 60 fps fijos · probado en el AYN Odin 2 (Adreno 740) con un driver Turnip Vulkan · Battle Network 4, 5 y 6 jugados: guardado, carga, batallas, galería · los menús del lanzador se dibujan completos desde el segundo porteo con el dispositivo conectado después de una primera ejecución (compila algunos shaders en tiempo de ejecución) · por @rospec14 |
+| Metroid Dread | `010093801237C000` | actualización 2.1.0 | 60 fps | por @shirai91 |
+| NEO: The World Ends with You | `010043B013C5C000` | actualización 1.03 | — | por @shirai91 |
 | NOBUNAGA'S AMBITION: Shinsei | `01007AB012872000` | v65536 | — | Lenovo Legion Y700 TB321FU (Snapdragon 8 Gen 3, Adreno 750, Android 16) · por @mijuu |
-| OCTOPATH TRAVELER 0 | `01005270232F2000` | update 1.0.5 | 60 fps | tested on the AYN Thor (Adreno 740) with a Turnip Vulkan driver · por @intermission88 |
-| OCTOPATH TRAVELER 0 (Chinese release) | `01001300232F4000` | update 1.0.5 | 60 fps | the Chinese and Korean release · tested on the Xiaomi 23117RK66C (Android 16) · port with Game language: Chinese (Simplified) (`--language z |
-| OCTOPATH TRAVELER II | `0100A3501946E000` | update 1.1.1 | 30 fps | (the game's own cap) · tested on the Xiaomi 23117RK66C (Android 16, Adreno 750) with a Turnip Vulkan driver · por @zfitness |
-| Paper Mario: The Origami King | `0100A3900C3E2000` | update 1.0.1 | 60 fps | por @shirai91 |
-| Paper Mario: The Thousand-Year Door | `0100ECD018EBE000` | update 1.0.1 | 60 fps | work in progress: playable, but lighting flickers (walls go black for single frames after a fall) · por @shirai91 |
-| Picross S+ | `0100D7B01AE58000` | update 1.0.1 | — | Retroid Pocket 6 / PurpleVK · menu and puzzle verified; Mali rendering issues · por @alexsg91 |
-| Pokémon Brilliant Diamond | `0100000011D90000` | update 1.3.0 | 60 fps | tested on the AYN Thor (Adreno 740) with a Turnip Vulkan driver · por @intermission88 |
-| Pokémon Legends: Arceus | `01001F5010DFA000` | update 1.1.1 | 30 fps | tested on the AYN Thor (Adreno 740) with a Turnip Vulkan driver · por @shirai91 |
-| Pokémon Legends: Z-A | `0100F43008C44000` | update 2.0.2 | 30 fps | tested to Lumiose station: the city and battles not checked yet · por @shirai91 |
-| Pokémon Mystery Dungeon Rescue Team DX | `01003D200BAA2000` | update 1.0.2 | 30 fps | , 60 with the 60 fps option · tested on the AYN Odin 2 (Adreno 740) with a Turnip Vulkan driver · por @rospec14 |
-| Pokémon Shield | `01008DB008C2C000` | update 1.3.2 | 30 fps | (as on Switch; 60 runs the game twice as fast) · tested on the AYN Odin 2 (Adreno 740) with a Turnip Vulkan driver · tested to Postwick and  |
-| Pokémon Sword | `0100ABF008968000` | update 1.3.2 | 30 fps | (as on Switch; 60 runs the game twice as fast) · tested on the AYN Odin 2 (Adreno 740) with a Turnip Vulkan driver · tested to the Wild Area |
+| OCTOPATH TRAVELER 0 | `01005270232F2000` | actualización 1.0.5 | 60 fps | Probado en el AYN Thor (Adreno 740) con un driver Turnip Vulkan · por @intermission88 |
+| OCTOPATH TRAVELER 0 (Chinese release) | `01001300232F4000` | actualización 1.0.5 | 60 fps | La versión china y coreana · probado en el Xiaomi 23117RK66C (Android 16) · portear con idioma del juego: chino (simplificado) (`--language zh-Hans`) · por @zFitness |
+| OCTOPATH TRAVELER II | `0100A3501946E000` | actualización 1.1.1 | 30 fps | (límite propio del juego) · probado en el Xiaomi 23117RK66C (Android 16, Adreno 750) con un driver Turnip Vulkan · por @zfitness |
+| Paper Mario: The Origami King | `0100A3900C3E2000` | actualización 1.0.1 | 60 fps | por @shirai91 |
+| Paper Mario: The Thousand-Year Door | `0100ECD018EBE000` | actualización 1.0.1 | 60 fps | En progreso: jugable, pero la iluminación parpadea (las paredes se ponen negras por un cuadro después de una caída) · por @shirai91 |
+| Picross S+ | `0100D7B01AE58000` | actualización 1.0.1 | — | Retroid Pocket 6 / PurpleVK · menú y puzle verificados; problemas de renderizado en Mali · por @alexsg91 |
+| Pokémon Brilliant Diamond | `0100000011D90000` | actualización 1.3.0 | 60 fps | Probado en el AYN Thor (Adreno 740) con un driver Turnip Vulkan · por @intermission88 |
+| Pokémon Legends: Arceus | `01001F5010DFA000` | actualización 1.1.1 | 30 fps | Probado en el AYN Thor (Adreno 740) con un driver Turnip Vulkan · por @shirai91 |
+| Pokémon Legends: Z-A | `0100F43008C44000` | actualización 2.0.2 | 30 fps | Probado hasta la estación Lumiose: la ciudad y las batallas aún no se revisaron · por @shirai91 |
+| Pokémon Mystery Dungeon Rescue Team DX | `01003D200BAA2000` | actualización 1.0.2 | 30 fps | 30 fps, 60 con la opción de 60 fps · probado en el AYN Odin 2 (Adreno 740) con un driver Turnip Vulkan · por @rospec14 |
+| Pokémon Shield | `01008DB008C2C000` | actualización 1.3.2 | 30 fps | (como en Switch; 60 hace que el juego corra al doble de velocidad) · probado en el AYN Odin 2 (Adreno 740) con un driver Turnip Vulkan · probado hasta Postwick y en batallas salvajes · por @rospec14 |
+| Pokémon Sword | `0100ABF008968000` | actualización 1.3.2 | 30 fps | (como en Switch; 60 hace que el juego corra al doble de velocidad) · probado en el AYN Odin 2 (Adreno 740) con un driver Turnip Vulkan · probado hasta la Zona Salvaje, batallas salvajes incluidas; el modo portátil se ve borroso (el modo dock es el predeterminado) · por @rospec14 |
 | Pokémon Violet | `01008F6008C5E000` | — | — | 4.0.0 AYN Odin 2 (Adreno 740, Android 13, Turnip) · por @rospec14 |
-| Rhythm Heaven Groove | `0100D9F01D474000` | base game 1.0.0 | 60 fps | tested on the Xiaomi 15 (Adreno 830) · por @Flying-dragon-boxing |
+| Rhythm Heaven Groove | `0100D9F01D474000` | juego base 1.0.0 | 60 fps | Probado en el Xiaomi 15 (Adreno 830) · por @Flying-dragon-boxing |
 | ROMANCE OF THE THREE KINGDOMS XIV | `0100CD4012DCA000` | v786432 | — | Xiaomi 2410DPN6CC haotian (Snapdragon 8 Elite, Adreno 830, Android 16) · por @shirai91 |
-| Silver Pines | `0100D5B026844000` | v131072 | — | POCO X3 Pro (Snapdragon 860, Adreno 640, Android 13), community test · por @zfitness |
-| South Park: The Stick of Truth | `010043600B6A6000` | base game 1.0.0 | 30 fps | a Vulkan 1.3 driver is needed (Turnip packed on the Adreno 640) · por @Absenti |
-| Super Mario 3D World + Bowser's Fury | `010028600EBDA000` | update 1.2.2 | 60 fps | tested on the AYN Thor (Adreno 740) with a Turnip Vulkan driver · por @DPR |
-| Super Mario Bros. Wonder | `010015100B514000` | update 1.2.1 | 60 fps | , dips to 40 · por @shirai91 |
-| Super Mario Odyssey | `0100000000010000` | update 1.4.1 | 60 fps | shake the device to throw Cappy · por @shirai91 |
+| Silver Pines | `0100D5B026844000` | v131072 | — | POCO X3 Pro (Snapdragon 860, Adreno 640, Android 13), prueba de la comunidad · por @zfitness |
+| South Park: The Stick of Truth | `010043600B6A6000` | juego base 1.0.0 | 30 fps | Se necesita un driver Vulkan 1.3 (Turnip incluido en el Adreno 640) · por @Absenti |
+| Super Mario 3D World + Bowser's Fury | `010028600EBDA000` | actualización 1.2.2 | 60 fps | Probado en el AYN Thor (Adreno 740) con un driver Turnip Vulkan · por @DPR |
+| Super Mario Bros. Wonder | `010015100B514000` | actualización 1.2.1 | 60 fps | Baja a 40 · por @shirai91 |
+| Super Mario Odyssey | `0100000000010000` | actualización 1.4.1 | 60 fps | Agita el dispositivo para lanzar a Cappy · por @shirai91 |
 | Super Robot Wars 30 | `0100ECB0129BE000` | v655360 | — | Lenovo Legion Y700 TB321FU (Snapdragon 8 Gen 3, Adreno 750, Android 16) · por @mijuu |
-| Tales of Berseria Remastered | `01003FD01F22E000` | v262144 | — | (1.0.5) Sony XQ-DQ72 (Adreno 740) and OnePlus 15 (Snapdragon 8 Elite Gen 5) · por @C1oudust |
-| Tales of Eternia Remastered | `010006E0230AC000` | update 2.0.0 | 60 fps | por @shirai91 |
+| Tales of Berseria Remastered | `01003FD01F22E000` | v262144 | — | (1.0.5) Sony XQ-DQ72 (Adreno 740) y OnePlus 15 (Snapdragon 8 Elite Gen 5) · por @C1oudust |
+| Tales of Eternia Remastered | `010006E0230AC000` | actualización 2.0.0 | 60 fps | por @shirai91 |
 | Teenage Mutant Ninja Turtles: Shredder's Revenge | `0100BB8017F24000` | v589824 | — | Xiaomi 23117RK66C (Android 16) · por @zFitness |
 | The Binding of Isaac: Afterbirth+ | `010021C000B6A000` | v524288 | — | OnePlus 11 CPH2449 (Snapdragon 8 Gen 2, Adreno 740, Android 15) · por @randall-liao |
-| The Legend of Zelda: Echoes of Wisdom | `01008CF01BAAC000` | version 1.1.0 | — | playable on Retroid Pocket 6 with PurpleVK · work in progress: minor transparency artifacts around rifts · por @alexsg91 |
-| The Legend of Zelda: Link's Awakening | `01006BB00C6F0000` | update 1.1.0 | 60 fps | (drops to 30 on slow frames by default; uncomment the two NOPs in `patches.py` to hold 60 on fast chips — may cause judder and slow-motion o |
-| The World Ends with You -Final Remix- | `0100C1500B82E000` | base game 1.0.0 | 60 fps | played by touch · por @shirai91 |
-| Tomodachi Life: Living the Dream | `010051F0207B2000` | update 1.0.4 | 60 fps | por @shirai91 |
+| The Legend of Zelda: Echoes of Wisdom | `01008CF01BAAC000` | versión 1.1.0 | — | Jugable en Retroid Pocket 6 con PurpleVK · en progreso: pequeños artefactos de transparencia alrededor de las grietas · por @alexsg91 |
+| The Legend of Zelda: Link's Awakening | `01006BB00C6F0000` | actualización 1.1.0 | 60 fps | (baja a 30 en cuadros lentos por defecto; descomenta los dos NOP en `patches.py` para mantener 60 en chips rápidos — puede causar tirones y cámara lenta en dispositivos viejos) · probado en el Lenovo TB323FU (Snapdragon 8 Elite Gen 5, Adreno 840) · necesita el firmware de tu consola para las fuentes (`--firmware`): sin ellas el juego se cierra al inicio porque la fuente de respaldo no tiene `U+25A1` · un área nueva puede trabarse mientras carga · por @flowkscai |
+| The World Ends with You -Final Remix- | `0100C1500B82E000` | juego base 1.0.0 | 60 fps | Se juega táctil · por @shirai91 |
+| Tomodachi Life: Living the Dream | `010051F0207B2000` | actualización 1.0.4 | 60 fps | por @shirai91 |
 | Toy Story 3 Complete Edition | `01001DC025BC4000` | v196608 | — | Samsung Galaxy S23 Ultra SM-S918B (Snapdragon 8 Gen 2, Adreno 740, Android 17) · por @christianoguedes |
-| Trails in the Sky the 2nd (Korean release) | `0100E8B028B54000` | update 1.0.3 | 60 fps | a · 60 fps in the opening scene · tested on the Xiaomi 23117RK66C (Android 16, Adreno 750) with a Turnip Vulkan driver · por @zFitness |
-| Ultra Kaiju Monster Rancher | `01008E0019388000` | update 1.0.1 | 30 fps | (60 runs the game twice as fast) · tested on the AYN Odin 2 (Adreno 740) with a Turnip Vulkan driver · handheld 3D resolution by default, do |
-| UNDER NIGHT IN-BIRTH Exe:Late[cl-r] | `010038C00EC34000` | update 1.0.3 | 60 fps | por @shirai91 |
-| UNDER NIGHT IN-BIRTH II Sys:Celes | `0100BD401D18A000` | update 1.42 | 60 fps | por @shirai91 |
-| Unpacking | `0100701015846000` | update 2.01 | 60 fps | played by touch · por @shirai91 |
-| Untitled Goose Game | `010082400BCC6000` | update 1.1.2 | 60 fps | por @christianoguedes |
-| Viractal: Will You Trust Your Party? | `0100FD501F95A000` | update 1.4.5 | — | por @shirai91 |
-| Xenoblade Chronicles: Definitive Edition | `0100FF500E34A000` | update 2.0.0 | 30 fps | tested on the AYN Odin 2 with a Turnip driver · tested to Colony 9, the pause menu and saving: later maps not checked yet · the scene drops  |
+| Trails in the Sky the 2nd (Korean release) | `0100E8B028B54000` | actualización 1.0.3a | 60 fps | 60 fps en la escena inicial · probado en el Xiaomi 23117RK66C (Android 16, Adreno 750) con un driver Turnip Vulkan · por @zFitness |
+| Ultra Kaiju Monster Rancher | `01008E0019388000` | actualización 1.0.1 | 30 fps | (60 hace que el juego corra al doble de velocidad) · probado en el AYN Odin 2 (Adreno 740) con un driver Turnip Vulkan · resolución 3D de modo portátil por defecto, modo dock en el menú de la app · probado en los tutoriales y las batallas · por @rospec14 |
+| UNDER NIGHT IN-BIRTH Exe:Late[cl-r] | `010038C00EC34000` | actualización 1.0.3 | 60 fps | por @shirai91 |
+| UNDER NIGHT IN-BIRTH II Sys:Celes | `0100BD401D18A000` | actualización 1.42 | 60 fps | por @shirai91 |
+| Unpacking | `0100701015846000` | actualización 2.01 | 60 fps | Se juega táctil · por @shirai91 |
+| Untitled Goose Game | `010082400BCC6000` | actualización 1.1.2 | 60 fps | por @christianoguedes |
+| Viractal: Will You Trust Your Party? | `0100FD501F95A000` | actualización 1.4.5 | — | por @shirai91 |
+| Xenoblade Chronicles: Definitive Edition | `0100FF500E34A000` | actualización 2.0.0 | 30 fps | Probado en el AYN Odin 2 con un driver Turnip · probado hasta Colonia 9, el menú de pausa y el guardado: los mapas siguientes aún no se revisaron · la escena baja a 896x504 en peleas pesadas · rara vez se cierra al arrancar (reiniciar) · por @rospec14 |
 
 Fuente: [docs/PORT_CHECKLIST.md](docs/PORT_CHECKLIST.md) — ahí están también los juegos en `wip`, `experimental` y `boots`, y los 107 sin portar todavía. Esta lista se genera de ese archivo; si el original cambia, hay que actualizarla.
 
