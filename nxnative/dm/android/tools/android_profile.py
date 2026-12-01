@@ -5,7 +5,10 @@
 #   tested       <version> <device>: what the status was checked on
 #   package      the app's package name (default org.nx2a.t<title ID in lowercase>: a package name's parts start with a letter)
 #   orientation  landscape (default) | any
-#   requires     device features, separated by spaces: bcn (BC texture compression)
+#   requires     device features, separated by spaces: bcn (BC texture compression),
+#                vulkan13 (the game only works with Vulkan 1.3: Switch One shows
+#                "Solo funciona con Vulkan 1.3 (Turnip)" on the game's page and in Builds;
+#                the profile should also set vulkan_driver turnip so the port packs Turnip)
 #   graphics     the graphics API the game itself uses: vulkan | gl | nvn (empty when it is not known);
 #                gl means the game draws with OpenGL ES: the phone's own driver draws it, a Vulkan game needs the replay
 #   lan          1 when the game can be played over the local network with several devices (empty: not known)
@@ -37,7 +40,7 @@ SETTINGS = {'overlay': ('0', '1'), 'rumble': ('0', '1'), 'docked': ('0', '1'), '
             'sharpness': tuple(str(v) for v in range(0, 101, 25)),                                 # super resolution's, percent by 25
             'fps_rows': tuple(str(v) for v in range(32)), 'fps_pos': tuple('0123'), 'fps_colour': tuple('01234'),   # the frame rate counter's rows (a bit each: 1 FPS, 2 SOC, 4 BAT,
             'fps_outline': tuple('01234'), 'fps_size': tuple('0123')}                                               # 8 driver, 16 graph), corner, colour, outline and size (overlay_layout.h fpso_*)
-REQUIRES = ('bcn',)
+REQUIRES = ('bcn', 'vulkan13')
 GRAPHICS = ('vulkan', 'gl', 'nvn')
 # pacing <preset>: the profile's frame-pacing policy in one row (docs/ARCHITECTURE.md, Frame pacing; nxnative/dm/host/dm_pacing.c reads the switches).
 # Each preset is env rows the data pack's env.txt gets before the profile's own env rows; a profile may not also set one of them.

@@ -486,6 +486,7 @@
     <string name="lib_needs_status_wip">parcialmente jugable</string>
     <string name="lib_needs_status_boots">solo arranca</string>
     <string name="lib_needs_status_experimental">port experimental</string>
+    <string name="lib_needs_vulkan13">Solo funciona con Vulkan 1.3 (Turnip)</string>
     <string name="lib_experimental">Port experimental</string>
     <string name="lib_game_still_running">“%1$s” está en ejecución: su imagen volvió al frente; no se inició nada</string>
     <string name="lib_empty_title">La biblioteca está vacía</string>
