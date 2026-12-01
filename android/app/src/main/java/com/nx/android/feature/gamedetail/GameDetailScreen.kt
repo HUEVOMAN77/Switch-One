@@ -58,6 +58,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.nx.android.core.ui.components.CompatCard
+import com.nx.android.data.DeviceCapsReader
+import com.nx.android.domain.CompatibilityCheck
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -282,6 +285,24 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     // Title ID：游戏的身份（还没构建过的还没有）
     val titleId = detailState.titleId ?: e.titleId
     val context = LocalContext.current
+    // Switch One: lo que este teléfono tiene (Vulkan, Turnip, RAM, espacio): se lee una
+    // sola vez al abrir el detalle.
+    val caps = remember { DeviceCapsReader.read(context) }
+    // Switch One: el chequeo de compatibilidad del juego abierto, con el controlador
+    // que tiene elegido (un Turnip instalado vale como Vulkan 1.3 para este juego).
+    val selectedDriver = detailState.runOptions?.driver.orEmpty()
+    val selectedTurnip = selectedDriver.isNotEmpty() &&
+        installedDrivers.any { it.library.absolutePath == selectedDriver }
+    // (ported se define más abajo como e.pack: aquí se usa e.pack directamente.)
+    val compat = remember(titleId, selectedDriver, e.pack?.status) {
+        CompatibilityCheck.check(
+            profile = lib.profileOf(titleId),
+            info = null,
+            caps = caps,
+            selectedDriverIsTurnip = selectedTurnip,
+            experimental = e.pack?.status == "experimental",
+        )
+    }
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(DetailTab.OVERVIEW.ordinal) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -879,6 +900,9 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                 ) {
                     when (DetailTab.values()[tab]) {
                         DetailTab.OVERVIEW -> {
+                          // Switch One: el chequeo de compatibilidad — la chapita del detalle:
+                          // si este juego va a correr en este teléfono.
+                          CompatCard(compat, modifier = Modifier.fillMaxWidth())
                           Column(
                             Modifier
                                 .fillMaxWidth()

@@ -20,6 +20,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import com.nx.android.core.ui.components.CompatLine
+import com.nx.android.data.DeviceCapsReader
+import com.nx.android.domain.CompatibilityCheck
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +65,12 @@ internal fun HeroDetails(
     val actionLabel = mainActionLabel(action)
     // 已经移植完的：配置钮写的是「运行配置」，其余是「移植配置」
     val running = status == GameStatus.DONE
+    // Switch One: el chequeo de compatibilidad, junto al botón Ejecutar: si este juego
+    // va a correr en este teléfono.
+    val caps = remember { DeviceCapsReader.read(LocalContext.current) }
+    val compat = remember(titleId, ported?.status) {
+        CompatibilityCheck.check(profile, null, caps, experimental = ported?.status == "experimental")
+    }
 
     Column(Modifier.widthIn(max = 640.dp)) {
         Text(
@@ -74,6 +85,8 @@ internal fun HeroDetails(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Spacer(Modifier.height(6.dp))
+        CompatLine(compat)
         Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             // 主按钮：未移植 ▶ 构建（携带游戏与配置跳到构建页），移植中变「查看构建」，

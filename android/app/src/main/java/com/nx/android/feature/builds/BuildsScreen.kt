@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -72,10 +73,13 @@ import com.nx.android.feature.filepicker.PickerMode
 import com.nx.android.feature.filepicker.PickerRequest
 import com.nx.android.core.ui.components.PickRow
 import com.nx.android.core.ui.components.QuietButton
+import com.nx.android.core.ui.components.CompatCard
 import com.nx.android.core.ui.components.Section
 import com.nx.android.core.ui.components.StatusDot
 import com.nx.android.core.ui.components.rememberPageScroll
 import com.nx.android.core.ui.elapsedSecs
+import com.nx.android.data.DeviceCapsReader
+import com.nx.android.domain.CompatibilityCheck
 import com.nx.android.core.ui.theme.GlassPanel
 import com.nx.android.core.ui.theme.NxPalette
 import java.io.File
@@ -100,6 +104,9 @@ fun BuildsRoute(viewModel: BuildsViewModel, keys: String, envReady: Boolean,
                 onOpenSettings: () -> Unit = {}, agentVisible: Boolean = true) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val locale = LocalAppLocale.current
+    // Switch One: lo que este teléfono tiene (Vulkan, Turnip, RAM, espacio): se lee una
+    // sola vez al entrar a la página y se pasa hacia abajo, hasta la tarjeta del juego.
+    val caps = remember { DeviceCapsReader.read(LocalContext.current) }
     LaunchedEffect(uiState.running) { if (uiState.running) viewModel.buildStarted() }
     // 档案：玩家可能刚导入过，进页面时读一次回执
     LaunchedEffect(Unit) { viewModel.refreshProfiles() }
@@ -114,6 +121,7 @@ fun BuildsRoute(viewModel: BuildsViewModel, keys: String, envReady: Boolean,
         }
     }
     BuildsScreen(viewModel.library, viewModel, uiState, keys, envReady, actions, onRequest, onLog,
+        caps = caps,
         onImportProfiles = onOpenProfiles, onOpenGameList = onOpenGameList,
         onOpenAgent = onOpenAgent, onOpenSettings = onOpenSettings, agentVisible = agentVisible)
 }
@@ -121,6 +129,7 @@ fun BuildsRoute(viewModel: BuildsViewModel, keys: String, envReady: Boolean,
 @Composable
 private fun BuildsScreen(lib: LibraryState, viewModel: BuildsViewModel, uiState: BuildsUiState,
                          keys: String, envReady: Boolean, actions: AppActions,
+                         caps: CompatibilityCheck.DeviceCaps,
                          onRequest: (PickerRequest) -> Unit, onLog: (String) -> Unit,
                          onImportProfiles: () -> Unit, onOpenGameList: () -> Unit,
                          onOpenAgent: () -> Unit, onOpenSettings: () -> Unit = {},
@@ -143,7 +152,7 @@ private fun BuildsScreen(lib: LibraryState, viewModel: BuildsViewModel, uiState:
                 onBack = { viewModel.closeBuild() },
             )
             target != null && viewModel.preparing && !running ->
-                TargetCard(lib, uiState, viewModel, keys, envReady, target, actions, onRequest, onOpenSettings)
+                TargetCard(lib, uiState, viewModel, keys, envReady, target, actions, onRequest, onOpenSettings, caps = caps)
             current != null -> TaskDetail(
                 lib, current, viewModel, actions, onLog,
                 active = running,
@@ -301,7 +310,7 @@ private fun CancelConfirmDialog(onCancel: () -> Unit, onDismiss: () -> Unit) {
 @Composable
 private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: BuildsViewModel, keys: String, envReady: Boolean,
                        f: File, actions: AppActions, onRequest: (PickerRequest) -> Unit,
-                       onOpenSettings: () -> Unit = {}) {
+                       onOpenSettings: () -> Unit = {}, caps: CompatibilityCheck.DeviceCaps) {
     val locale = LocalAppLocale.current
     val status = lib.statusOf(f)
     var cfg by remember(f.absolutePath, viewModel.preparedConfig) {
@@ -312,13 +321,19 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
     val storageOk = actions.storageOk()
     val canStart = f.isFile && f.canRead() && envReady && storageOk && !port.running && keys.isNotBlank() && status != GameStatus.PORTING
     val info = viewModel.gameInfo.info
+    // Switch One: el chequeo de compatibilidad — el perfil del juego elegido y lo que
+    // este teléfono tiene: el veredicto sale antes de portar (el tamaño del archivo
+    // base es lo que mira el espacio libre).
+    val profile = info?.titleId?.takeIf { it.isNotEmpty() }?.let { lib.profileOf(it) }
+    val compat = remember(info?.titleId, f.length(), caps) {
+        CompatibilityCheck.check(profile, info, caps, gameFileSizeBytes = f.length())
+    }
 
     // 三张卡，一件事一张：目标（是哪个游戏、文件在哪）· 识别到的文件 · 构建选项
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Section(stringResource(R.string.builds_target)) {
             // 身份块：状态徽章、游戏名、title ID、库的状态
-            TargetIdentity(f, info, status, lib.portOf(f),
-                info?.titleId?.takeIf { it.isNotEmpty() }?.let { lib.profileOf(it) })
+            TargetIdentity(f, info, status, lib.portOf(f), profile)
 
             // 来源行：文件在哪（整条路径，省略中间的目录；按一下看全的）＋ 更换 / 清除
             // 名字就是文件名的时候（没有档案），路径只给到文件夹——文件名上面已经写着
@@ -342,6 +357,10 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
             }
             if (viewModel.preparedConfigWasMissing) Hint(stringResource(R.string.builds_config_missing_saved))
         }
+
+        // Switch One: el chequeo de compatibilidad, antes de portar. El botón de portar
+        // no se bloquea: el aviso es lo que cambia.
+        CompatCard(compat, modifier = Modifier.fillMaxWidth())
 
         // 识别到的文件：移植器认出了什么、从哪认出的、这一轮打哪个版本，以及文件该怎么放
         val readError = viewModel.gameInfo.error
