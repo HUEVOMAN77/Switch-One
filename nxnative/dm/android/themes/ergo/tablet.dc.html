@@ -13,10 +13,10 @@
 body{margin:0;background:#0f1216}
 a{color:#ffffff}a:hover{color:#ffffff}
 button{-webkit-tap-highlight-color:transparent}
-button:focus-visible{outline:2px solid #4fc3ff;outline-offset:3px}
+button:focus-visible{outline:2px solid #BAD4E8;outline-offset:3px}
 </style>
 </helmet>
-<div style="position: relative; width: 1216px; height: 760px; overflow: hidden; background: #0f1216; font-family: 'Inter', sans-serif; color: #ffffff; touch-action: none; user-select: none; -webkit-user-select: none">
+<div style="position: relative; width: 1216px; height: 760px; overflow: hidden; background: #0f1216; font-family: 'Inter', sans-serif; color: rgba(186,212,232,0.85); touch-action: none; user-select: none; -webkit-user-select: none">
 
 <!-- Backdrop -->
 
@@ -43,122 +43,122 @@ button:focus-visible{outline:2px solid #4fc3ff;outline-offset:3px}
 </div>
 
 <!-- Emulator settings: small oval, drag to move, tap to open -->
-<button type="button" aria-label="Emulator settings (drag to move)" onPointerDown="{{menu.h.down}}" onPointerMove="{{menu.h.move}}" onPointerUp="{{menu.h.up}}" onPointerCancel="{{menu.h.up}}" onClick="{{menu.h.click}}" style="position: absolute; left: 570px; top: 6px; width: 76px; height: 44px; padding: 0; border: none; border-radius: 999px; background: transparent; cursor: grab; touch-action: none; z-index: 2; transform: translate({{menu.x}}px, {{menu.y}}px)">
-<span style="position: absolute; left: 8px; top: 8px; width: 60px; height: 28px; box-sizing: border-box; border: 1.5px solid rgba(255,255,255,0.78); border-radius: 999px; background: rgba(255,255,255,0.10); box-shadow: none; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px">
+<button type="button" aria-label="Emulator settings (drag to move)" onPointerDown="{{menu.h.down}}" onPointerMove="{{menu.h.move}}" onPointerUp="{{menu.h.up}}" onPointerCancel="{{menu.h.up}}" onClick="{{menu.h.click}}" style="position: absolute; left: 576.8px; top: 10px; width: 62.3px; height: 36.1px; padding: 0; border: none; border-radius: 819.2px; background: transparent; cursor: grab; touch-action: none; z-index: 2; transform: translate({{menu.x}}px, {{menu.y}}px)">
+<span style="position: absolute; left: 6.6px; top: 6.6px; width: 49.2px; height: 23px; box-sizing: border-box; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 819.2px; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{menu.o}}"></span>
-<span aria-hidden="true" style="position: relative; display: flex; flex-direction: column; gap: 4px"><span style="display: block; width: 22px; height: 2px; border-radius: 2px; background: #ffffff"></span><span style="display: block; width: 22px; height: 2px; border-radius: 2px; background: #ffffff"></span><span style="display: block; width: 22px; height: 2px; border-radius: 2px; background: #ffffff"></span></span>
+<span aria-hidden="true" style="position: relative; display: flex; flex-direction: column; gap: 4px"><span style="display: block; width: 18px; height: 1.6px; border-radius: 1.6px; background: rgba(186,212,232,0.85)"></span><span style="display: block; width: 18px; height: 1.6px; border-radius: 1.6px; background: rgba(186,212,232,0.85)"></span><span style="display: block; width: 18px; height: 1.6px; border-radius: 1.6px; background: rgba(186,212,232,0.85)"></span></span>
 </span>
 </button>
 
 <!-- System buttons (small, out of the thumb's hot zone) -->
-<button type="button" aria-label="Minus button" onPointerDown="{{h.MINUS.down}}" onPointerUp="{{h.MINUS.up}}" onPointerCancel="{{h.MINUS.up}}" onClick="{{h.MINUS.click}}" style="position: absolute; left: 40px; top: 176px; width: 48px; height: 48px; padding: 0; border: none; background: transparent; cursor: pointer; transform: translateY({{p.MINUS.y}}px)">
-<span style="position: absolute; left: 8px; top: 8px; width: 32px; height: 32px; box-sizing: border-box; border: 1.5px solid rgba(255,255,255,0.78); border-radius: 50%; background: rgba(255,255,255,0.10); box-shadow: none; overflow: hidden; display: flex; align-items: center; justify-content: center; color: #ffffff; font-family: 'Inter', sans-serif; font-size: 20px; font-weight: 700; line-height: 1">
+<button type="button" aria-label="Minus button" onPointerDown="{{h.MINUS.down}}" onPointerUp="{{h.MINUS.up}}" onPointerCancel="{{h.MINUS.up}}" onClick="{{h.MINUS.click}}" style="position: absolute; left: 43.8px; top: 179.8px; width: 40.3px; height: 40.3px; padding: 0; border: none; background: transparent; cursor: pointer; transform: translateY({{p.MINUS.y}}px)">
+<span style="position: absolute; left: 6.7px; top: 6.7px; width: 26.9px; height: 26.9px; box-sizing: border-box; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 50%; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); overflow: hidden; display: flex; align-items: center; justify-content: center; color: rgba(186,212,232,0.85); font-family: 'Inter', sans-serif; font-size: 16.8px; font-weight: 700; line-height: 1">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.MINUS.g}}"></span>
 <span style="position: relative; margin-top: -1px">−</span>
 </span>
 </button>
-<button type="button" aria-label="Plus button" onPointerDown="{{h.PLUS.down}}" onPointerUp="{{h.PLUS.up}}" onPointerCancel="{{h.PLUS.up}}" onClick="{{h.PLUS.click}}" style="position: absolute; left: 1128px; top: 176px; width: 48px; height: 48px; padding: 0; border: none; background: transparent; cursor: pointer; transform: translateY({{p.PLUS.y}}px)">
-<span style="position: absolute; left: 8px; top: 8px; width: 32px; height: 32px; box-sizing: border-box; border: 1.5px solid rgba(255,255,255,0.78); border-radius: 50%; background: rgba(255,255,255,0.10); box-shadow: none; overflow: hidden; display: flex; align-items: center; justify-content: center; color: #ffffff; font-family: 'Inter', sans-serif; font-size: 20px; font-weight: 700; line-height: 1">
+<button type="button" aria-label="Plus button" onPointerDown="{{h.PLUS.down}}" onPointerUp="{{h.PLUS.up}}" onPointerCancel="{{h.PLUS.up}}" onClick="{{h.PLUS.click}}" style="position: absolute; left: 1131.8px; top: 179.8px; width: 40.3px; height: 40.3px; padding: 0; border: none; background: transparent; cursor: pointer; transform: translateY({{p.PLUS.y}}px)">
+<span style="position: absolute; left: 6.7px; top: 6.7px; width: 26.9px; height: 26.9px; box-sizing: border-box; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 50%; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); overflow: hidden; display: flex; align-items: center; justify-content: center; color: rgba(186,212,232,0.85); font-family: 'Inter', sans-serif; font-size: 16.8px; font-weight: 700; line-height: 1">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.PLUS.g}}"></span>
 <span style="position: relative; margin-top: -1px">+</span>
 </span>
 </button>
 
 <!-- Shoulders: on the thumb arc, above each cluster -->
-<button type="button" aria-label="ZL trigger" onPointerDown="{{h.ZL.down}}" onPointerUp="{{h.ZL.up}}" onPointerCancel="{{h.ZL.up}}" onClick="{{h.ZL.click}}" style="position: absolute; left: 24px; top: 250px; width: 112px; height: 56px; padding: 0; border: 2px solid rgba(255,255,255,0.78); border-radius: 18px 10px 10px 18px; background: rgba(255,255,255,0.10); box-shadow: none; color: #ffffff; font-family: 'Inter', sans-serif; font-size: 22px; font-weight: 700; letter-spacing: 1px; cursor: pointer; overflow: hidden; transform: translateY({{p.ZL.y}}px)">
+<button type="button" aria-label="ZL trigger" onPointerDown="{{h.ZL.down}}" onPointerUp="{{h.ZL.up}}" onPointerCancel="{{h.ZL.up}}" onClick="{{h.ZL.click}}" style="position: absolute; left: 40.8px; top: 258.4px; width: 78.4px; height: 39.2px; padding: 0; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 12.6px 7px 7px 12.6px; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); color: rgba(186,212,232,0.85); font-family: 'Inter', sans-serif; font-size: 15.4px; font-weight: 700; letter-spacing: 1px; cursor: pointer; overflow: hidden; transform: translateY({{p.ZL.y}}px)">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.ZL.g}}"></span>
 <span style="position: relative; ">ZL</span>
 </button>
-<button type="button" aria-label="L button" onPointerDown="{{h.L.down}}" onPointerUp="{{h.L.up}}" onPointerCancel="{{h.L.up}}" onClick="{{h.L.click}}" style="position: absolute; left: 144px; top: 250px; width: 128px; height: 56px; padding: 0; border: 2px solid rgba(255,255,255,0.78); border-radius: 18px 10px 10px 18px; background: rgba(255,255,255,0.10); box-shadow: none; color: #ffffff; font-family: 'Inter', sans-serif; font-size: 20px; font-weight: 700; letter-spacing: 1px; cursor: pointer; overflow: hidden; transform: translateY({{p.L.y}}px)">
+<button type="button" aria-label="L button" onPointerDown="{{h.L.down}}" onPointerUp="{{h.L.up}}" onPointerCancel="{{h.L.up}}" onClick="{{h.L.click}}" style="position: absolute; left: 163.2px; top: 258.4px; width: 89.6px; height: 39.2px; padding: 0; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 12.6px 7px 7px 12.6px; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); color: rgba(186,212,232,0.85); font-family: 'Inter', sans-serif; font-size: 14px; font-weight: 700; letter-spacing: 1px; cursor: pointer; overflow: hidden; transform: translateY({{p.L.y}}px)">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.L.g}}"></span>
 <span style="position: relative; ">L</span>
 </button>
-<button type="button" aria-label="ZR trigger" onPointerDown="{{h.ZR.down}}" onPointerUp="{{h.ZR.up}}" onPointerCancel="{{h.ZR.up}}" onClick="{{h.ZR.click}}" style="position: absolute; left: 1080px; top: 250px; width: 112px; height: 56px; padding: 0; border: 2px solid rgba(255,255,255,0.78); border-radius: 10px 18px 18px 10px; background: rgba(255,255,255,0.10); box-shadow: none; color: #ffffff; font-family: 'Inter', sans-serif; font-size: 22px; font-weight: 700; letter-spacing: 1px; cursor: pointer; overflow: hidden; transform: translateY({{p.ZR.y}}px)">
+<button type="button" aria-label="ZR trigger" onPointerDown="{{h.ZR.down}}" onPointerUp="{{h.ZR.up}}" onPointerCancel="{{h.ZR.up}}" onClick="{{h.ZR.click}}" style="position: absolute; left: 1096.8px; top: 258.4px; width: 78.4px; height: 39.2px; padding: 0; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 7px 12.6px 12.6px 7px; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); color: rgba(186,212,232,0.85); font-family: 'Inter', sans-serif; font-size: 15.4px; font-weight: 700; letter-spacing: 1px; cursor: pointer; overflow: hidden; transform: translateY({{p.ZR.y}}px)">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.ZR.g}}"></span>
 <span style="position: relative; ">ZR</span>
 </button>
-<button type="button" aria-label="R button" onPointerDown="{{h.R.down}}" onPointerUp="{{h.R.up}}" onPointerCancel="{{h.R.up}}" onClick="{{h.R.click}}" style="position: absolute; left: 944px; top: 250px; width: 128px; height: 56px; padding: 0; border: 2px solid rgba(255,255,255,0.78); border-radius: 10px 18px 18px 10px; background: rgba(255,255,255,0.10); box-shadow: none; color: #ffffff; font-family: 'Inter', sans-serif; font-size: 20px; font-weight: 700; letter-spacing: 1px; cursor: pointer; overflow: hidden; transform: translateY({{p.R.y}}px)">
+<button type="button" aria-label="R button" onPointerDown="{{h.R.down}}" onPointerUp="{{h.R.up}}" onPointerCancel="{{h.R.up}}" onClick="{{h.R.click}}" style="position: absolute; left: 963.2px; top: 258.4px; width: 89.6px; height: 39.2px; padding: 0; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 7px 12.6px 12.6px 7px; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); color: rgba(186,212,232,0.85); font-family: 'Inter', sans-serif; font-size: 14px; font-weight: 700; letter-spacing: 1px; cursor: pointer; overflow: hidden; transform: translateY({{p.R.y}}px)">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.R.g}}"></span>
 <span style="position: relative; ">R</span>
 </button>
 
 <!-- Left thumb: stick at rest, D-pad inner-low, L3 beside the stick -->
-<button type="button" aria-label="Left stick" onPointerDown="{{ls.h.down}}" onPointerMove="{{ls.h.move}}" onPointerUp="{{ls.h.up}}" onPointerCancel="{{ls.h.up}}" style="position: absolute; left: 68px; top: 348px; width: 184px; height: 184px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: grab; touch-action: none">
-<span aria-hidden="true" style="position: absolute; inset: 0; border-radius: 50%; border: 1.5px dashed #ffffff; opacity: 0.3"></span>
-<span aria-hidden="true" style="position: absolute; left: 10px; top: 10px; width: 164px; height: 164px; border-radius: 50%; background: radial-gradient(circle, {{accent}} 0%, rgba(0,0,0,0) 66%); opacity: {{ls.o}}"></span>
-<svg aria-hidden="true" width="136" height="136" viewBox="0 0 120 120" style="position: absolute; left: 24px; top: 24px; transform: rotate({{ls.r}}deg)">
-<circle cx="60" cy="60" r="57" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.78)" stroke-width="2"></circle>
-<circle cx="60" cy="60" r="20" fill="none" stroke="rgba(255,255,255,0.3)" stroke-width="1"></circle>
+<button type="button" aria-label="Left stick" onPointerDown="{{ls.h.down}}" onPointerMove="{{ls.h.move}}" onPointerUp="{{ls.h.up}}" onPointerCancel="{{ls.h.up}}" style="position: absolute; left: 86.4px; top: 366.4px; width: 147.2px; height: 147.2px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: grab; touch-action: none">
+<span aria-hidden="true" style="position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid rgba(186,212,232,0.55); opacity: 0.45"></span>
+<span aria-hidden="true" style="position: absolute; left: 8px; top: 8px; width: 131.2px; height: 131.2px; border-radius: 50%; background: radial-gradient(circle, {{accent}} 0%, rgba(0,0,0,0) 66%); opacity: {{ls.o}}"></span>
+<svg aria-hidden="true" width="108.8" height="108.8" viewBox="0 0 120 120" style="position: absolute; left: 19.2px; top: 19.2px; transform: rotate({{ls.r}}deg)">
+<circle cx="60" cy="60" r="57" fill="rgba(165,175,185,0.28)" stroke="rgba(186,212,232,0.60)" stroke-width="1.6"></circle>
+<circle cx="60" cy="60" r="20" fill="none" stroke="rgba(186,212,232,0.40)" stroke-width="0.8"></circle>
 </svg>
-<span aria-hidden="true" style="position: absolute; left: 61px; top: 61px; width: 61px; height: 61px; box-sizing: border-box; border-radius: 50%; border: 2px solid #ffffff; background: rgba(255,255,255,0.22); box-shadow: 0 0 {{ls.glow}}px {{accent}}, 0 0 0 rgba(0,0,0,0); transform: translate({{ls.x}}px, {{ls.y}}px)">
+<span aria-hidden="true" style="position: absolute; left: 48.8px; top: 48.8px; width: 48.8px; height: 48.8px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid rgba(186,212,232,0.65); background: rgba(165,175,185,0.47); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10), 0 0 {{ls.glow}}px {{accent}}, 0 0 0 rgba(0,0,0,0); transform: translate({{ls.x}}px, {{ls.y}}px)">
 </span>
 </button>
 <sc-if value="{{showCaptions}}" hint-placeholder-val="{{true}}">
 <span style="position: absolute; left: 92px; top: 512px; width: 136px; text-align: center; font-family: 'Inter', sans-serif; font-size: 13px; font-weight: 600; letter-spacing: 3px; color: #c7cdd6">L-STICK</span>
 </sc-if>
-<button type="button" aria-label="D-pad up" onPointerDown="{{h.UP.down}}" onPointerUp="{{h.UP.up}}" onPointerCancel="{{h.UP.up}}" onClick="{{h.UP.click}}" style="position: absolute; left: 303px; top: 494px; width: 54px; height: 54px; padding: 0; border: 2px solid rgba(255,255,255,0.78); border-radius: 12px 12px 4px 4px; background: rgba(255,255,255,0.10); box-shadow: none; cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; transform: translateY({{p.UP.y}}px)">
+<button type="button" aria-label="D-pad up" onPointerDown="{{h.UP.down}}" onPointerUp="{{h.UP.up}}" onPointerCancel="{{h.UP.up}}" onClick="{{h.UP.click}}" style="position: absolute; left: 308.4px; top: 499.4px; width: 43.2px; height: 43.2px; padding: 0; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 9.6px 9.6px 3.2px 3.2px; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; transform: translateY({{p.UP.y}}px)">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.UP.g}}"></span>
-<svg aria-hidden="true" width="26" height="26" viewBox="0 0 22 22" style="position: relative"><polyline points="5,14 11,7 17,14" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></polyline></svg>
+<svg aria-hidden="true" width="20.8" height="20.8" viewBox="0 0 22 22" style="position: relative"><polyline points="5,14 11,7 17,14" fill="none" stroke="rgba(186,212,232,0.85)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></polyline></svg>
 </button>
-<button type="button" aria-label="D-pad down" onPointerDown="{{h.DOWN.down}}" onPointerUp="{{h.DOWN.up}}" onPointerCancel="{{h.DOWN.up}}" onClick="{{h.DOWN.click}}" style="position: absolute; left: 303px; top: 612px; width: 54px; height: 54px; padding: 0; border: 2px solid rgba(255,255,255,0.78); border-radius: 4px 4px 12px 12px; background: rgba(255,255,255,0.10); box-shadow: none; cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; transform: translateY({{p.DOWN.y}}px)">
+<button type="button" aria-label="D-pad down" onPointerDown="{{h.DOWN.down}}" onPointerUp="{{h.DOWN.up}}" onPointerCancel="{{h.DOWN.up}}" onClick="{{h.DOWN.click}}" style="position: absolute; left: 308.4px; top: 617.4px; width: 43.2px; height: 43.2px; padding: 0; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 3.2px 3.2px 9.6px 9.6px; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; transform: translateY({{p.DOWN.y}}px)">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.DOWN.g}}"></span>
-<svg aria-hidden="true" width="26" height="26" viewBox="0 0 22 22" style="position: relative"><polyline points="5,8 11,15 17,8" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></polyline></svg>
+<svg aria-hidden="true" width="20.8" height="20.8" viewBox="0 0 22 22" style="position: relative"><polyline points="5,8 11,15 17,8" fill="none" stroke="rgba(186,212,232,0.85)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></polyline></svg>
 </button>
-<button type="button" aria-label="D-pad left" onPointerDown="{{h.LEFT.down}}" onPointerUp="{{h.LEFT.up}}" onPointerCancel="{{h.LEFT.up}}" onClick="{{h.LEFT.click}}" style="position: absolute; left: 244px; top: 553px; width: 54px; height: 54px; padding: 0; border: 2px solid rgba(255,255,255,0.78); border-radius: 12px 4px 4px 12px; background: rgba(255,255,255,0.10); box-shadow: none; cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; transform: translateY({{p.LEFT.y}}px)">
+<button type="button" aria-label="D-pad left" onPointerDown="{{h.LEFT.down}}" onPointerUp="{{h.LEFT.up}}" onPointerCancel="{{h.LEFT.up}}" onClick="{{h.LEFT.click}}" style="position: absolute; left: 249.4px; top: 558.4px; width: 43.2px; height: 43.2px; padding: 0; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 9.6px 3.2px 3.2px 9.6px; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; transform: translateY({{p.LEFT.y}}px)">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.LEFT.g}}"></span>
-<svg aria-hidden="true" width="26" height="26" viewBox="0 0 22 22" style="position: relative"><polyline points="14,5 7,11 14,17" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></polyline></svg>
+<svg aria-hidden="true" width="20.8" height="20.8" viewBox="0 0 22 22" style="position: relative"><polyline points="14,5 7,11 14,17" fill="none" stroke="rgba(186,212,232,0.85)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></polyline></svg>
 </button>
-<button type="button" aria-label="D-pad right" onPointerDown="{{h.RIGHT.down}}" onPointerUp="{{h.RIGHT.up}}" onPointerCancel="{{h.RIGHT.up}}" onClick="{{h.RIGHT.click}}" style="position: absolute; left: 362px; top: 553px; width: 54px; height: 54px; padding: 0; border: 2px solid rgba(255,255,255,0.78); border-radius: 4px 12px 12px 4px; background: rgba(255,255,255,0.10); box-shadow: none; cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; transform: translateY({{p.RIGHT.y}}px)">
+<button type="button" aria-label="D-pad right" onPointerDown="{{h.RIGHT.down}}" onPointerUp="{{h.RIGHT.up}}" onPointerCancel="{{h.RIGHT.up}}" onClick="{{h.RIGHT.click}}" style="position: absolute; left: 367.4px; top: 558.4px; width: 43.2px; height: 43.2px; padding: 0; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 3.2px 9.6px 9.6px 3.2px; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); cursor: pointer; overflow: hidden; display: flex; align-items: center; justify-content: center; transform: translateY({{p.RIGHT.y}}px)">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.RIGHT.g}}"></span>
-<svg aria-hidden="true" width="26" height="26" viewBox="0 0 22 22" style="position: relative"><polyline points="8,5 15,11 8,17" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></polyline></svg>
+<svg aria-hidden="true" width="20.8" height="20.8" viewBox="0 0 22 22" style="position: relative"><polyline points="8,5 15,11 8,17" fill="none" stroke="rgba(186,212,232,0.85)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></polyline></svg>
 </button>
-<button type="button" aria-label="L3, left stick click" onPointerDown="{{h.L3.down}}" onPointerUp="{{h.L3.up}}" onPointerCancel="{{h.L3.up}}" onClick="{{h.L3.click}}" style="position: absolute; left: 276px; top: 360px; width: 52px; height: 52px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; transform: translateY({{p.L3.y}}px)">
-<span style="position: absolute; left: 3px; top: 3px; width: 46px; height: 46px; box-sizing: border-box; border: 2px solid rgba(255,255,255,0.78); border-radius: 50%; background: rgba(255,255,255,0.10); box-shadow: none; color: #ffffff; font-family: 'Inter', sans-serif; font-size: 17px; font-weight: 700; overflow: hidden; display: flex; align-items: center; justify-content: center;">
+<button type="button" aria-label="L3, left stick click" onPointerDown="{{h.L3.down}}" onPointerUp="{{h.L3.up}}" onPointerCancel="{{h.L3.up}}" onClick="{{h.L3.click}}" style="position: absolute; left: 279.9px; top: 363.9px; width: 44.2px; height: 44.2px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; transform: translateY({{p.L3.y}}px)">
+<span style="position: absolute; left: 2.5px; top: 2.5px; width: 39.1px; height: 39.1px; box-sizing: border-box; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 50%; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); color: rgba(186,212,232,0.85); font-family: 'Inter', sans-serif; font-size: 14.4px; font-weight: 700; overflow: hidden; display: flex; align-items: center; justify-content: center;">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.L3.g}}"></span>
 <span style="position: relative; ">L3</span>
 </span>
 </button>
 
 <!-- Right thumb: A/B/X/Y at rest, right stick inner-low, R3 beside it -->
-<button type="button" aria-label="X button" onPointerDown="{{h.X.down}}" onPointerUp="{{h.X.up}}" onPointerCancel="{{h.X.up}}" onClick="{{h.X.click}}" style="position: absolute; left: 1012px; top: 334px; width: 68px; height: 68px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; transform: translateY({{p.X.y}}px)">
-<span style="position: absolute; left: 0px; top: 0px; width: 68px; height: 68px; box-sizing: border-box; border: 2px solid rgba(255,255,255,0.78); border-radius: 50%; background: rgba(255,255,255,0.10); box-shadow: none; color: #ffffff; font-family: 'Inter', sans-serif; font-size: 28px; font-weight: 700; overflow: hidden; display: flex; align-items: center; justify-content: center;">
+<button type="button" aria-label="X button" onPointerDown="{{h.X.down}}" onPointerUp="{{h.X.up}}" onPointerCancel="{{h.X.up}}" onClick="{{h.X.click}}" style="position: absolute; left: 1018.8px; top: 340.8px; width: 54.4px; height: 54.4px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; transform: translateY({{p.X.y}}px)">
+<span style="position: absolute; left: 0px; top: 0px; width: 54.4px; height: 54.4px; box-sizing: border-box; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 50%; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); color: rgba(186,212,232,0.85); font-family: 'Inter', sans-serif; font-size: 22.4px; font-weight: 700; overflow: hidden; display: flex; align-items: center; justify-content: center;">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.X.g}}"></span>
 <span style="position: relative; ">X</span>
 </span>
 </button>
-<button type="button" aria-label="Y button" onPointerDown="{{h.Y.down}}" onPointerUp="{{h.Y.up}}" onPointerCancel="{{h.Y.up}}" onClick="{{h.Y.click}}" style="position: absolute; left: 950px; top: 396px; width: 68px; height: 68px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; transform: translateY({{p.Y.y}}px)">
-<span style="position: absolute; left: 0px; top: 0px; width: 68px; height: 68px; box-sizing: border-box; border: 2px solid rgba(255,255,255,0.78); border-radius: 50%; background: rgba(255,255,255,0.10); box-shadow: none; color: #ffffff; font-family: 'Inter', sans-serif; font-size: 28px; font-weight: 700; overflow: hidden; display: flex; align-items: center; justify-content: center;">
+<button type="button" aria-label="Y button" onPointerDown="{{h.Y.down}}" onPointerUp="{{h.Y.up}}" onPointerCancel="{{h.Y.up}}" onClick="{{h.Y.click}}" style="position: absolute; left: 956.8px; top: 402.8px; width: 54.4px; height: 54.4px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; transform: translateY({{p.Y.y}}px)">
+<span style="position: absolute; left: 0px; top: 0px; width: 54.4px; height: 54.4px; box-sizing: border-box; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 50%; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); color: rgba(186,212,232,0.85); font-family: 'Inter', sans-serif; font-size: 22.4px; font-weight: 700; overflow: hidden; display: flex; align-items: center; justify-content: center;">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.Y.g}}"></span>
 <span style="position: relative; ">Y</span>
 </span>
 </button>
-<button type="button" aria-label="A button" onPointerDown="{{h.A.down}}" onPointerUp="{{h.A.up}}" onPointerCancel="{{h.A.up}}" onClick="{{h.A.click}}" style="position: absolute; left: 1074px; top: 396px; width: 68px; height: 68px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; transform: translateY({{p.A.y}}px)">
-<span style="position: absolute; left: 0px; top: 0px; width: 68px; height: 68px; box-sizing: border-box; border: 2px solid rgba(255,255,255,0.78); border-radius: 50%; background: rgba(255,255,255,0.10); box-shadow: none; color: #ffffff; font-family: 'Inter', sans-serif; font-size: 28px; font-weight: 700; overflow: hidden; display: flex; align-items: center; justify-content: center;">
+<button type="button" aria-label="A button" onPointerDown="{{h.A.down}}" onPointerUp="{{h.A.up}}" onPointerCancel="{{h.A.up}}" onClick="{{h.A.click}}" style="position: absolute; left: 1080.8px; top: 402.8px; width: 54.4px; height: 54.4px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; transform: translateY({{p.A.y}}px)">
+<span style="position: absolute; left: 0px; top: 0px; width: 54.4px; height: 54.4px; box-sizing: border-box; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 50%; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); color: rgba(186,212,232,0.85); font-family: 'Inter', sans-serif; font-size: 22.4px; font-weight: 700; overflow: hidden; display: flex; align-items: center; justify-content: center;">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.A.g}}"></span>
 <span style="position: relative; ">A</span>
 </span>
 </button>
-<button type="button" aria-label="B button" onPointerDown="{{h.B.down}}" onPointerUp="{{h.B.up}}" onPointerCancel="{{h.B.up}}" onClick="{{h.B.click}}" style="position: absolute; left: 1012px; top: 458px; width: 68px; height: 68px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; transform: translateY({{p.B.y}}px)">
-<span style="position: absolute; left: 0px; top: 0px; width: 68px; height: 68px; box-sizing: border-box; border: 2px solid rgba(255,255,255,0.78); border-radius: 50%; background: rgba(255,255,255,0.10); box-shadow: none; color: #ffffff; font-family: 'Inter', sans-serif; font-size: 28px; font-weight: 700; overflow: hidden; display: flex; align-items: center; justify-content: center;">
+<button type="button" aria-label="B button" onPointerDown="{{h.B.down}}" onPointerUp="{{h.B.up}}" onPointerCancel="{{h.B.up}}" onClick="{{h.B.click}}" style="position: absolute; left: 1018.8px; top: 464.8px; width: 54.4px; height: 54.4px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; transform: translateY({{p.B.y}}px)">
+<span style="position: absolute; left: 0px; top: 0px; width: 54.4px; height: 54.4px; box-sizing: border-box; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 50%; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); color: rgba(186,212,232,0.85); font-family: 'Inter', sans-serif; font-size: 22.4px; font-weight: 700; overflow: hidden; display: flex; align-items: center; justify-content: center;">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.B.g}}"></span>
 <span style="position: relative; ">B</span>
 </span>
 </button>
-<button type="button" aria-label="Right stick" onPointerDown="{{rs.h.down}}" onPointerMove="{{rs.h.move}}" onPointerUp="{{rs.h.up}}" onPointerCancel="{{rs.h.up}}" style="position: absolute; left: 802px; top: 496px; width: 168px; height: 168px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: grab; touch-action: none">
-<span aria-hidden="true" style="position: absolute; inset: 0; border-radius: 50%; border: 1.5px dashed #ffffff; opacity: 0.3"></span>
-<span aria-hidden="true" style="position: absolute; left: 8px; top: 8px; width: 152px; height: 152px; border-radius: 50%; background: radial-gradient(circle, {{accent}} 0%, rgba(0,0,0,0) 66%); opacity: {{rs.o}}"></span>
-<svg aria-hidden="true" width="124" height="124" viewBox="0 0 120 120" style="position: absolute; left: 22px; top: 22px; transform: rotate({{rs.r}}deg)">
-<circle cx="60" cy="60" r="57" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.78)" stroke-width="2"></circle>
-<circle cx="60" cy="60" r="20" fill="none" stroke="rgba(255,255,255,0.3)" stroke-width="1"></circle>
+<button type="button" aria-label="Right stick" onPointerDown="{{rs.h.down}}" onPointerMove="{{rs.h.move}}" onPointerUp="{{rs.h.up}}" onPointerCancel="{{rs.h.up}}" style="position: absolute; left: 818.8px; top: 512.8px; width: 134.4px; height: 134.4px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: grab; touch-action: none">
+<span aria-hidden="true" style="position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid rgba(186,212,232,0.55); opacity: 0.45"></span>
+<span aria-hidden="true" style="position: absolute; left: 6.4px; top: 6.4px; width: 121.6px; height: 121.6px; border-radius: 50%; background: radial-gradient(circle, {{accent}} 0%, rgba(0,0,0,0) 66%); opacity: {{rs.o}}"></span>
+<svg aria-hidden="true" width="99.2" height="99.2" viewBox="0 0 120 120" style="position: absolute; left: 17.6px; top: 17.6px; transform: rotate({{rs.r}}deg)">
+<circle cx="60" cy="60" r="57" fill="rgba(165,175,185,0.28)" stroke="rgba(186,212,232,0.60)" stroke-width="1.6"></circle>
+<circle cx="60" cy="60" r="20" fill="none" stroke="rgba(186,212,232,0.40)" stroke-width="0.8"></circle>
 </svg>
-<span aria-hidden="true" style="position: absolute; left: 56px; top: 56px; width: 56px; height: 56px; box-sizing: border-box; border-radius: 50%; border: 2px solid #ffffff; background: rgba(255,255,255,0.22); box-shadow: 0 0 {{rs.glow}}px {{accent}}, 0 0 0 rgba(0,0,0,0); transform: translate({{rs.x}}px, {{rs.y}}px)">
+<span aria-hidden="true" style="position: absolute; left: 44.8px; top: 44.8px; width: 44.8px; height: 44.8px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid rgba(186,212,232,0.65); background: rgba(165,175,185,0.47); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10), 0 0 {{rs.glow}}px {{accent}}, 0 0 0 rgba(0,0,0,0); transform: translate({{rs.x}}px, {{rs.y}}px)">
 </span>
 </button>
 <sc-if value="{{showCaptions}}" hint-placeholder-val="{{true}}">
 <span style="position: absolute; left: 824px; top: 646px; width: 124px; text-align: center; font-family: 'Inter', sans-serif; font-size: 13px; font-weight: 600; letter-spacing: 3px; color: #c7cdd6">R-STICK</span>
 </sc-if>
-<button type="button" aria-label="R3, right stick click" onPointerDown="{{h.R3.down}}" onPointerUp="{{h.R3.up}}" onPointerCancel="{{h.R3.up}}" onClick="{{h.R3.click}}" style="position: absolute; left: 888px; top: 360px; width: 52px; height: 52px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; transform: translateY({{p.R3.y}}px)">
-<span style="position: absolute; left: 3px; top: 3px; width: 46px; height: 46px; box-sizing: border-box; border: 2px solid rgba(255,255,255,0.78); border-radius: 50%; background: rgba(255,255,255,0.10); box-shadow: none; color: #ffffff; font-family: 'Inter', sans-serif; font-size: 17px; font-weight: 700; overflow: hidden; display: flex; align-items: center; justify-content: center;">
+<button type="button" aria-label="R3, right stick click" onPointerDown="{{h.R3.down}}" onPointerUp="{{h.R3.up}}" onPointerCancel="{{h.R3.up}}" onClick="{{h.R3.click}}" style="position: absolute; left: 891.9px; top: 363.9px; width: 44.2px; height: 44.2px; padding: 0; border: none; border-radius: 50%; background: transparent; cursor: pointer; transform: translateY({{p.R3.y}}px)">
+<span style="position: absolute; left: 2.5px; top: 2.5px; width: 39.1px; height: 39.1px; box-sizing: border-box; border: 1.5px solid rgba(186,212,232,0.60); border-radius: 50%; background: rgba(165,175,185,0.42); box-shadow: inset 0 0 10px rgba(186,212,232,0.16), inset 0 0 3px rgba(186,212,232,0.10); color: rgba(186,212,232,0.85); font-family: 'Inter', sans-serif; font-size: 14.4px; font-weight: 700; overflow: hidden; display: flex; align-items: center; justify-content: center;">
 <span aria-hidden="true" style="position: absolute; inset: 0; border-radius: inherit; background: {{accent}}; opacity: {{p.R3.g}}"></span>
 <span style="position: relative; ">R3</span>
 </span>
@@ -166,14 +166,14 @@ button:focus-visible{outline:2px solid #4fc3ff;outline-offset:3px}
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#4fc3ff","options":["#4fc3ff","#ffd36b","#7cf0a8","#ff7ab2"]},"showCaptions":{"editor":"boolean","default":false},"showZones":{"editor":"boolean","default":true},"opacity":{"editor":"range","default":0.9,"min":0.3,"max":1,"step":0.05},"$preview":{"width":1216,"height":760}}'>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#BAD4E8","options":["#BAD4E8","#7FB8D8","#9FD4F0"]},"showCaptions":{"editor":"boolean","default":false},"showZones":{"editor":"boolean","default":true},"opacity":{"editor":"range","default":0.85,"min":0.3,"max":1,"step":0.05},"$preview":{"width":1216,"height":760}}'>
 class Component extends DCLogic {
   constructor(props) {
     super(props);
-    this.stickSize = 184;
-    this.stickTravel = 39;
+    this.stickSize = 147;
+    this.stickTravel = 31;
     this.state = { held: {}, last: 'READY', stokes: 0, ls: { x: 0, y: 0 }, rs: { x: 0, y: 0 }, menu: { x: 0, y: 0 }, menuHeld: false };
-    this.menuW = 76;
+    this.menuW = 62;
     this.menuBounds = [-570, 570, -6, 710];
     this._centers = {};
   }
@@ -271,14 +271,14 @@ class Component extends DCLogic {
   }
 
   renderVals() {
-    const accent = this.props.accent ?? '#4fc3ff';
+    const accent = this.props.accent ?? '#BAD4E8';
     const s = this.state;
     const ids = ['ZL', 'L', 'ZR', 'R', 'MINUS', 'PLUS', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'A', 'B', 'X', 'Y', 'L3', 'R3'];
     const p = {};
     const h = {};
     ids.forEach((id) => {
       const on = !!s.held[id];
-      p[id] = { o: on ? 1 : 0, g: on ? 0.45 : 0, y: on ? 3 : 0 };
+      p[id] = { o: on ? 1 : 0, g: on ? 0.30 : 0, y: on ? 3 : 0 };
       h[id] = {
         down: (e) => {
           try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
@@ -296,7 +296,7 @@ class Component extends DCLogic {
     const mk = (id, key) => {
       const v = s[key];
       const on = !!s.held[id];
-      return { x: v.x.toFixed(1), y: v.y.toFixed(1), r: (v.x * 1.40).toFixed(1), glow: on ? 22 : 0, o: on ? 0.8 : 0, h: this.stick(id, key) };
+      return { x: v.x.toFixed(1), y: v.y.toFixed(1), r: (v.x * 1.40).toFixed(1), glow: on ? 8 : 0, o: on ? 0.5 : 0, h: this.stick(id, key) };
     };
     return {
       accent: accent,
@@ -309,7 +309,7 @@ class Component extends DCLogic {
       menu: { x: s.menu.x.toFixed(1), y: s.menu.y.toFixed(1), o: s.menuHeld ? 1 : 0, h: this.menuHandlers() },
       showCaptions: this.props.showCaptions ?? true,
       showZones: this.props.showZones ?? true,
-      op: this.props.opacity ?? 0.9
+      op: this.props.opacity ?? 0.85
     };
   }
 }
