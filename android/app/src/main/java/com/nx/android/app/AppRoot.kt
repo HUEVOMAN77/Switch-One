@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
@@ -247,9 +248,10 @@ fun AppRoot(
                     && !prefs.bool(PrefsStore.OSS_NOTICE_SHOWN)
                 ) ossNotice = true
             }
+            // Switch One: fondo con gradiente azul noche -> azul negro, como el icono
             Box(Modifier
                 .fillMaxSize()
-                .background(NxPalette.Background)) {
+                .background(Brush.verticalGradient(listOf(NxPalette.NightBlue, NxPalette.Background)))) {
                 if (onboardingUiState.active) {
                     OnboardingScreen(onboardingViewModel, actions) { pickerReq = it }
                 } else {
@@ -864,7 +866,7 @@ private fun TopBar(
             .fillMaxWidth()
             .padding(horizontal = 24.dp, vertical = 14.dp),
     ) {
-        Image(painterResource(R.drawable.ic_launcher_mark), null, Modifier.size(32.dp))
+        Image(painterResource(R.drawable.ic_launcher_mark), null, Modifier.size(40.dp))
         // Switch One: el nombre va entero en onBackground y el eslogan NATIVE
         // va debajo, chiquito, con letras espaciadas, en dorado (NxPalette.Gold).
         Column(

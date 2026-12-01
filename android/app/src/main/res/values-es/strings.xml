@@ -117,6 +117,7 @@
     <string name="set_section_agent">Asistente</string>
     <string name="set_section_about">Acerca de</string>
     <string name="set_version">Versión</string>
+    <string name="set_github_title">GitHub</string>
     <string name="set_file_provider_title">Acceso del administrador de archivos</string>
     <string name="set_file_provider_note">Las carpetas propias de la app (el runtime, los guardados, los registros) aparecen como una sola raíz en el selector del sistema y en los administradores de archivos, para poder revisarlas y corregirlas sin una computadora.</string>
     <string name="set_rerun_onboarding">Volver a ejecutar la configuración</string>
@@ -215,7 +216,7 @@
     <string name="phantom_err_not_confirmed">Android no confirmó el cambio (%1$s).</string>
 
     <string name="oss_notice_title">Gratis y de código abierto</string>
-    <string name="oss_notice_body">Esta app (nx2Arm) es software libre bajo GPL-3.0-or-later, y su código fuente es público en GitHub.\n\nCualquiera puede redistribuirla bajo esos términos, con su código fuente; descargarla del repositorio no cuesta nada.\n\nSi pagaron por esta app, por favor pidan un reembolso al vendedor.</string>
+    <string name="oss_notice_body">Esta app (Switch One) es software libre bajo GPL-3.0-or-later, y su código fuente es público en GitHub.\n\nCualquiera puede redistribuirla bajo esos términos, con su código fuente; descargarla del repositorio no cuesta nada.\n\nSi pagaron por esta app, por favor pidan un reembolso al vendedor.</string>
     <string name="oss_notice_ok">Entendido</string>
     <string name="oss_notice_repo">Ver el repositorio</string>
 
@@ -784,7 +785,7 @@
     <string name="faq_title">Preguntas frecuentes</string>
     <string name="faq_empty">El contenido de esta página no cargó. Reinicien la app e inténtenlo de nuevo.</string>
     <string name="app_faq">Preguntas frecuentes</string>
-    <string name="faq_github_name">nx2Arm · GitHub</string>
+    <string name="faq_github_name">Switch One · GitHub</string>
     <string name="faq_github_hint">El repositorio de código. Abran un issue cuando algo no funcione y peguen el registro en él.</string>
     <string name="faq_github_action">Reportar un problema</string>
 
