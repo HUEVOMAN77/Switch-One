@@ -34,6 +34,8 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         const val LANG = "lang"
         // the library's memory
         const val LIB_CONFIGS = "lib.configs"
+        // title ID → the game's technical profile (Phase 1: preset, resolution, FPS, presentation, shaders, touch)
+        const val LIB_GAME_PROFILES = "lib.gameprofiles"
         const val LIB_PORTS = "lib.ports"
         // title ID → the data pack's path the last time it was seen (for the storage page's "out of reach")
         const val LIB_PACKS = "lib.packs"
