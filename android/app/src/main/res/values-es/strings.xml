@@ -1150,4 +1150,30 @@
     <string name="shadercache_rebuild">Reconstruir caché</string>
     <string name="shadercache_rebuild_hint">Limpia la caché y arranca el juego: el host la reconstruye mientras juegas. Los primeros minutos pueden tardar más.</string>
     <string name="shadercache_tmp_note">Quedó un guardado sin terminar: se borra con la caché.</string>
+    <!-- Memoria: Fase 2 de "Fases 1 a 10" -->
+    <string name="memory_title">Memoria</string>
+    <string name="memory_hint">La RAM, el espacio libre y las cachés de tus juegos, ahora mismo. Nada se borra solo y ninguna otra app se toca nunca: la limpieza es siempre de un juego a la vez, y solo cuando tú la confirmas.</string>
+    <string name="memory_ram">RAM libre: %1$s de %2$s</string>
+    <string name="memory_ram_unknown">No se pudo leer la RAM libre.</string>
+    <string name="memory_low_memory">Android marca el teléfono con poca memoria ahora mismo.</string>
+    <string name="memory_space">Espacio libre: %1$s</string>
+    <string name="memory_space_unknown">No se pudo leer el espacio libre.</string>
+    <string name="memory_cache_this_game">Caché de este juego: %1$s</string>
+    <string name="memory_cache_this_game_none">Este juego todavía no tiene caché.</string>
+    <string name="memory_cache_total">Cachés de todos los juegos: %1$s</string>
+    <string name="memory_cache_total_none">Ningún juego tiene caché todavía.</string>
+    <string name="memory_tmp_note">Quedó un guardado sin terminar: se borra con la caché.</string>
+    <string name="memory_ok">Hay memoria suficiente para este juego.</string>
+    <string name="memory_recommend_title">Se recomienda el preajuste Compatibilidad</string>
+    <string name="memory_recommend_reason_low_free_ram">Queda poca RAM libre (%1$s): el juego puede cerrarse o ir lento.</string>
+    <string name="memory_recommend_reason_low_total_ram">Este teléfono tiene poca RAM en total (%1$s).</string>
+    <string name="memory_recommend_reason_low_space">Queda poco espacio libre (%1$s): el juego necesita sitio para su caché y sus partidas.</string>
+    <string name="memory_apply">Aplicar Compatibilidad</string>
+    <string name="memory_dismiss">Ahora no</string>
+    <string name="memory_cleanup_offer">Libera %1$s limpiando la caché de este juego. Se reconstruye mientras juegas.</string>
+    <string name="memory_cleanup_button">Limpiar la caché de este juego</string>
+    <string name="memory_cleanup_confirm_title">¿Limpiar la caché de este juego?</string>
+    <string name="memory_cleanup_confirm">Esto borra la caché de sombreadores de este juego (%1$s). Se reconstruye mientras juegas. Tus partidas y el paquete de sombreadores del juego no se tocan.</string>
+    <string name="memory_cleanup_confirm_yes">Sí, limpiar</string>
+    <string name="memory_cleanup_cancel">Cancelar</string>
 </resources>

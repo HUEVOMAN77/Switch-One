@@ -579,6 +579,67 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `the total cache bytes sum when opening the detail`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val caches = FakeShaderCacheRepository()
+        caches.save(cacheRecord(TITLE_ONE, 48_000_000L))
+        caches.save(cacheRecord(TITLE_TWO, 12_000_000L))
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), FakeBootLedgerRepository(), caches)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertEquals(60_000_000L, vm.uiState.value.totalShaderCacheBytes)
+
+            vm.open(TITLE_TWO, File("/games/two"), "2.0.0")
+            advanceUntilIdle()
+            assertEquals(60_000_000L, vm.uiState.value.totalShaderCacheBytes)
+        } finally {
+            vm.close(TITLE_TWO)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `clearing the shader cache lowers the total and keeps the other game`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val home = File(System.getProperty("java.io.tmpdir"), "nx2a_cache_total_${System.nanoTime()}")
+        val one = File(home, "one").also { it.mkdirs() }
+        val two = File(home, "two").also { it.mkdirs() }
+        File(one, "vk_pipeline_cache.bin").writeText("cache one")
+        File(two, "vk_pipeline_cache.bin").writeText("cache two")
+        val caches = FakeShaderCacheRepository()
+        caches.save(cacheRecord(TITLE_ONE, 48_000_000L))
+        caches.save(cacheRecord(TITLE_TWO, 12_000_000L))
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), FakeBootLedgerRepository(), caches)
+        try {
+            vm.open(TITLE_ONE, one, "1.2.1")
+            advanceUntilIdle()
+            assertEquals(60_000_000L, vm.uiState.value.totalShaderCacheBytes)
+
+            vm.clearShaderCache()
+            assertEquals(12_000_000L, vm.uiState.value.totalShaderCacheBytes)
+            assertFalse(File(one, "vk_pipeline_cache.bin").exists())
+            assertTrue(File(two, "vk_pipeline_cache.bin").exists())
+            assertEquals(12_000_000L, caches.recordFor(TITLE_TWO)?.sizeBytes)
+            assertNull(caches.recordFor(TITLE_ONE))
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+            home.deleteRecursively()
+        }
+    }
+
     private fun cacheRecord(titleId: String, sizeBytes: Long) = ShaderCacheRecord(
         titleId = titleId,
         key = ShaderCacheKey(
@@ -598,6 +659,8 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         private val stored = HashMap<String, ShaderCacheRecord>()
 
         override fun recordFor(titleId: String): ShaderCacheRecord? = stored[titleId]
+
+        override fun allRecords(): List<ShaderCacheRecord> = stored.values.toList()
 
         override fun save(record: ShaderCacheRecord) {
             if (record.titleId.isNotEmpty()) stored[record.titleId] = record

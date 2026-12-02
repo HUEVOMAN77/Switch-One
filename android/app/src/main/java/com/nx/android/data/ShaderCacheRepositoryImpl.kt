@@ -47,6 +47,10 @@ class ShaderCacheRepositoryImpl @Inject constructor(
     override fun recordFor(titleId: String): ShaderCacheRecord? = records.get(titleId)
 
     @Synchronized
+    override fun allRecords(): List<ShaderCacheRecord> =
+        records.keys().mapNotNull { records.get(it) }
+
+    @Synchronized
     override fun save(record: ShaderCacheRecord) {
         records.put(record)
         persist()
