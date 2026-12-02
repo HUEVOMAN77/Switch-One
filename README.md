@@ -21,6 +21,16 @@ No es un emulador. Portear, compilar y jugar pasa todo en el teléfono, sin comp
 
 </div>
 
+## ⚠️ Switch One es independiente: no instalen la versión oficial sobre esta app
+
+**Switch One es un fork independiente de nx2Arm, no es la misma app.** Tiene sus propias modificaciones y se actualiza por separado, con mejoras propias que el proyecto original no trae.
+
+Si instalan la versión oficial en lugar de Switch One, **van a perder todo lo que Switch One les da**: la traducción completa a español latino, la interfaz propia en azul noche, menta y dorado, los controles táctiles rediseñados, el contador de FPS en tiempo real, la guía de primer uso, el chequeo de compatibilidad antes de portear, los perfiles técnicos por juego, el arranque seguro con recuperación automática, y todo lo demás que se fue agregando acá.
+
+Switch One se actualiza seguido, con mejoras propias: más optimización, más perfiles de juegos para que más juegos sean compatibles, y nuevas funciones. El catálogo de juegos compatibles crece poco a poco con cada actualización. **Descarguen siempre las actualizaciones desde los [Releases de Switch One](https://github.com/HUEVOMAN77/Switch-One/releases/latest), no desde el repositorio oficial.**
+
+El proyecto original sigue siendo de sus autores, y el trabajo es de ellos (ver [Créditos](#créditos-de-quién-es-este-proyecto)). Pero si quieren lo que ofrece Switch One, quédense con Switch One.
+
 ## Créditos: de quién es este proyecto
 
 **Switch One no es un proyecto creado desde cero.** Es un fork, o sea una copia para modificar, de un trabajo que ya existe y que hicieron otras personas:
