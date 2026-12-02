@@ -67,7 +67,8 @@ internal fun HeroDetails(
     val running = status == GameStatus.DONE
     // Switch One: el chequeo de compatibilidad, junto al botón Ejecutar: si este juego
     // va a correr en este teléfono.
-    val caps = remember { DeviceCapsReader.read(LocalContext.current) }
+    val context = LocalContext.current
+    val caps = remember { DeviceCapsReader.read(context) }
     val compat = remember(titleId, ported?.status) {
         CompatibilityCheck.check(profile, null, caps, experimental = ported?.status == "experimental")
     }
