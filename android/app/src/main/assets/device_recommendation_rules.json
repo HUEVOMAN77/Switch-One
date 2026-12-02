@@ -1,0 +1,72 @@
+[
+  {
+    "id": "good-history-balanced",
+    "kind": "preset",
+    "gpu": "ADRENO",
+    "vulkan": "1.1",
+    "turnip": "no",
+    "minRamGb": 6,
+    "evidence": "passed_at_or_above",
+    "evidencePreset": "BALANCED",
+    "minCount": 1,
+    "preset": "BALANCED",
+    "reason": "good_history"
+  },
+  {
+    "id": "low-ram-compat",
+    "kind": "preset",
+    "gpu": "ANY",
+    "vulkan": "1.1",
+    "turnip": "no",
+    "maxRamGb": 6,
+    "evidence": "failed_above",
+    "evidencePreset": "COMPATIBILITY",
+    "minCount": 1,
+    "preset": "COMPATIBILITY",
+    "reason": "failed_above"
+  },
+  {
+    "id": "fifo-after-flicker",
+    "kind": "presentation",
+    "gpu": "ANY",
+    "vulkan": "any",
+    "turnip": "any",
+    "evidence": "issue",
+    "evidenceIssue": "flicker",
+    "presentation": "FIFO",
+    "reason": "flicker"
+  },
+  {
+    "id": "cache-after-shader-crash",
+    "kind": "shader_cache",
+    "gpu": "ANY",
+    "vulkan": "any",
+    "turnip": "any",
+    "evidence": "record",
+    "evidenceOutcome": "CRASH_DURING_SHADERS",
+    "shaderCache": true,
+    "reason": "shader_crash"
+  },
+  {
+    "id": "compat-after-black-screen",
+    "kind": "preset",
+    "gpu": "ANY",
+    "vulkan": "any",
+    "turnip": "any",
+    "evidence": "record",
+    "evidenceOutcome": "BLACK_SCREEN",
+    "preset": "COMPATIBILITY",
+    "presentation": "FIFO",
+    "reason": "black_screen"
+  },
+  {
+    "id": "balanced-after-good-boot",
+    "kind": "preset",
+    "gpu": "ANY",
+    "vulkan": "1.1",
+    "turnip": "no",
+    "evidence": "good_boot",
+    "preset": "BALANCED",
+    "reason": "good_boot"
+  }
+]
