@@ -1176,4 +1176,37 @@
     <string name="memory_cleanup_confirm">Esto borra la caché de sombreadores de este juego (%1$s). Se reconstruye mientras juegas. Tus partidas y el paquete de sombreadores del juego no se tocan.</string>
     <string name="memory_cleanup_confirm_yes">Sí, limpiar</string>
     <string name="memory_cleanup_cancel">Cancelar</string>
+    <!-- Selector de configuración: Fase 3 de "Fases 1 a 10" -->
+    <string name="selector_title">Configuración recomendada</string>
+    <string name="selector_hint">Lo que sugieren este teléfono, este juego y sus últimos arranques. Es solo una recomendación: puedes cambiar el preajuste a mano en la pestaña Ejecutar, y nada se aplica solo.</string>
+    <string name="selector_decision_preset">Preajuste recomendado: %1$s</string>
+    <string name="selector_resolution">Resolución: %1$s%%</string>
+    <string name="selector_fps">FPS: %1$s</string>
+    <string name="selector_fps_unlimited">sin límite</string>
+    <string name="selector_presentation">Presentación: %1$s</string>
+    <string name="selector_presentation_fifo">FIFO (con sincronización vertical)</string>
+    <string name="selector_presentation_mailbox">Mailbox (triple búfer)</string>
+    <string name="selector_presentation_immediate">Inmediato (sin sincronización vertical)</string>
+    <string name="selector_shaders_on">Sombreadores: activados</string>
+    <string name="selector_shaders_off">Sombreadores: desactivados</string>
+    <string name="selector_advanced_on">Funciones avanzadas: activadas</string>
+    <string name="selector_advanced_off">Funciones avanzadas: desactivadas</string>
+    <string name="selector_reason_vulkan11">Vulkan 1.1 sin Turnip: el teléfono no puede usar los gráficos más nuevos, así que la configuración más liviana es más segura.</string>
+    <string name="selector_reason_unknown_vulkan">No se pudo leer la versión de Vulkan, así que la recomendación se mantiene prudente.</string>
+    <string name="selector_reason_low_memory">Queda poca memoria o poco espacio libre ahora mismo: el juego puede cerrarse o ir lento.</string>
+    <string name="selector_reason_big_screen">Una pantalla de alta resolución le pide más a la GPU, así que el objetivo de resolución baja un paso.</string>
+    <string name="selector_reason_boot_failures">Este juego falló al arrancar hace poco: la recomendación baja un paso hasta que arranque bien otra vez.</string>
+    <string name="selector_reason_unknown_gpu">No se pudo identificar la GPU, así que la recomendación se mantiene prudente.</string>
+    <string name="selector_reason_capped_stable">Nunca pasa de la última configuración que funcionó: esa es el techo.</string>
+    <string name="selector_no_pressure">Nada frena a este juego en este teléfono.</string>
+    <string name="selector_apply">Aplicar recomendación</string>
+    <string name="selector_applied">La recomendación ya está puesta.</string>
+    <string name="selector_differs">El preajuste actual es %1$s.</string>
+    <string name="selector_save_experimental">Guardar como experimental</string>
+    <string name="selector_save_quality">Guardar como calidad</string>
+    <string name="selector_restore_quality">Volver a la calidad guardada</string>
+    <string name="selector_restore_experimental">Volver a la experimental guardada</string>
+    <string name="selector_discard_quality">Descartar calidad guardada</string>
+    <string name="selector_discard_experimental">Descartar experimental guardada</string>
+    <string name="selector_slots_hint">La estable, la de calidad y la experimental se guardan aparte: probar una experimental nunca sobrescribe la última que funcionó.</string>
 </resources>

@@ -37,6 +37,13 @@ import org.json.JSONObject
  *   la época; 0 = todavía no se guardó nunca, es el recomendado sin tocar).
  * - [lastWorking]: la última configuración que el jugador marcó como funcional
  *   (una copia de los ajustes, sin anidar otra `lastWorking` dentro).
+ * - [quality]: la configuración de Calidad guardada aparte (Fase 3 de "Fases 1
+ *   a 10"): los ajustes de Calidad que el jugador quiso conservar, sin tocar
+ *   la estable ni la actual. Como [lastWorking], solo ajustes, sin anidar.
+ * - [experimental]: la configuración experimental guardada aparte (Fase 3 de
+ *   "Fases 1 a 10"): los ajustes que el jugador está probando. Nunca se
+ *   escribe encima de [lastWorking]: probar algo experimental no borra la
+ *   última que funcionó. Como [lastWorking], solo ajustes, sin anidar.
  *
  * Puro Kotlin, sin Android: las pruebas corren en la JVM. Un perfil viejo o
  * inválido nunca rompe nada: [GameTechnicalProfileJson.decode] devuelve valores
@@ -86,6 +93,10 @@ data class GameTechnicalProfile(
     val touchProfile: String = TOUCH_AUTO,
     val modifiedAt: Long = 0L,
     val lastWorking: GameTechnicalProfile? = null,
+    /** La configuración de Calidad guardada aparte (solo ajustes, sin anidar). */
+    val quality: GameTechnicalProfile? = null,
+    /** La configuración experimental guardada aparte (solo ajustes, sin anidar). */
+    val experimental: GameTechnicalProfile? = null,
 ) {
 
     companion object {
@@ -183,8 +194,13 @@ data class GameTechnicalProfile(
     fun sanitized(): GameTechnicalProfile = copy(
         fpsLimit = if (validFpsLimit(fpsLimit)) fpsLimit else FPS_LIMIT_SAFE,
         touchProfile = if (validTouchProfile(touchProfile)) touchProfile else TOUCH_AUTO,
-        // `lastWorking` no anida: la copia guardada no lleva otra dentro.
-        lastWorking = lastWorking?.copy(lastWorking = null)?.sanitizedShallow(),
+        // Las guardadas no anidan: la copia guardada no lleva otra dentro.
+        lastWorking = lastWorking?.copy(
+            quality = null, experimental = null, lastWorking = null)?.sanitizedShallow(),
+        quality = quality?.copy(
+            quality = null, experimental = null, lastWorking = null)?.sanitizedShallow(),
+        experimental = experimental?.copy(
+            quality = null, experimental = null, lastWorking = null)?.sanitizedShallow(),
     )
 
     private fun sanitizedShallow(): GameTechnicalProfile = copy(
@@ -206,6 +222,8 @@ object GameTechnicalProfileJson {
     fun encode(p: GameTechnicalProfile): JSONObject {
         val o = encodeSettings(p)
         p.lastWorking?.let { o.put("last", encodeSettings(it)) }
+        p.quality?.let { o.put("q", encodeSettings(it)) }
+        p.experimental?.let { o.put("exp", encodeSettings(it)) }
         return o
     }
 
@@ -227,6 +245,8 @@ object GameTechnicalProfileJson {
     fun decode(o: JSONObject): GameTechnicalProfile = try {
         decodeSettings(o).copy(
             lastWorking = o.optJSONObject("last")?.let { runCatching { decodeSettings(it) }.getOrNull() },
+            quality = o.optJSONObject("q")?.let { runCatching { decodeSettings(it) }.getOrNull() },
+            experimental = o.optJSONObject("exp")?.let { runCatching { decodeSettings(it) }.getOrNull() },
         ).sanitized()
     } catch (_: Exception) {
         GameTechnicalProfile.recommended(o.optString("title", ""))

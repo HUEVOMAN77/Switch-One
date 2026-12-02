@@ -408,6 +408,246 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun `saving an experimental setup never touches the last working one`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository())
+        try {
+            vm.open(TITLE_ONE, File("/games/one"))
+            advanceUntilIdle()
+            // Se persiste el perfil primero: sin perfil guardado, marcar no
+            // hace nada (igual que la implementación real).
+            vm.selectPreset(GameProfilePreset.COMPATIBILITY)
+            advanceUntilIdle()
+            // La estable es Compatibilidad (30 FPS).
+            vm.markWorking()
+            // La actual pasa a Calidad; se guarda como experimental.
+            vm.selectPreset(GameProfilePreset.QUALITY)
+            advanceUntilIdle()
+            vm.saveCurrentAsExperimental()
+
+            val profile = vm.uiState.value.gameProfile
+            assertEquals(GameProfilePreset.QUALITY, profile?.preset)
+            assertEquals(GameProfilePreset.COMPATIBILITY, profile?.lastWorking?.preset)
+            assertEquals(30, profile?.lastWorking?.fpsLimit)
+            assertEquals(GameProfilePreset.QUALITY, profile?.experimental?.preset)
+            assertEquals(0, profile?.experimental?.fpsLimit)
+            // La experimental guardada no anida nada.
+            assertNull(profile?.experimental?.lastWorking)
+            assertNull(profile?.experimental?.quality)
+            assertNull(profile?.experimental?.experimental)
+            // Y la actual sigue siendo Calidad, sin tocar.
+            assertEquals(0, profile?.fpsLimit)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `the quality and experimental slots stay apart from each other`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository())
+        try {
+            vm.open(TITLE_ONE, File("/games/one"))
+            advanceUntilIdle()
+            vm.selectPreset(GameProfilePreset.COMPATIBILITY)
+            advanceUntilIdle()
+            vm.markWorking()
+            vm.selectPreset(GameProfilePreset.QUALITY)
+            advanceUntilIdle()
+            vm.saveCurrentAsQuality()
+            vm.selectPreset(GameProfilePreset.BALANCED)
+            advanceUntilIdle()
+            vm.saveCurrentAsExperimental()
+
+            val profile = vm.uiState.value.gameProfile
+            assertEquals(GameProfilePreset.BALANCED, profile?.preset)
+            assertEquals(GameProfilePreset.COMPATIBILITY, profile?.lastWorking?.preset)
+            assertEquals(GameProfilePreset.QUALITY, profile?.quality?.preset)
+            assertEquals(GameProfilePreset.BALANCED, profile?.experimental?.preset)
+            assertEquals(60, profile?.experimental?.fpsLimit)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `restoring a saved setup applies it without touching the stable one`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository())
+        try {
+            vm.open(TITLE_ONE, File("/games/one"))
+            advanceUntilIdle()
+            vm.selectPreset(GameProfilePreset.COMPATIBILITY)
+            advanceUntilIdle()
+            vm.markWorking()
+            vm.selectPreset(GameProfilePreset.QUALITY)
+            advanceUntilIdle()
+            vm.saveCurrentAsExperimental()
+            vm.saveCurrentAsQuality()
+            vm.selectPreset(GameProfilePreset.COMPATIBILITY)
+            advanceUntilIdle()
+
+            vm.restoreExperimental()
+            advanceUntilIdle()
+            assertEquals(GameProfilePreset.QUALITY, vm.uiState.value.gameProfile?.preset)
+            assertEquals(0, vm.uiState.value.gameProfile?.fpsLimit)
+            assertEquals(GameProfilePreset.COMPATIBILITY,
+                vm.uiState.value.gameProfile?.lastWorking?.preset)
+
+            vm.selectPreset(GameProfilePreset.BALANCED)
+            advanceUntilIdle()
+            vm.restoreQuality()
+            advanceUntilIdle()
+            assertEquals(GameProfilePreset.QUALITY, vm.uiState.value.gameProfile?.preset)
+            assertEquals(GameProfilePreset.COMPATIBILITY,
+                vm.uiState.value.gameProfile?.lastWorking?.preset)
+            // Volver a una guardada no la borra: sigue ahí para otra vez.
+            assertEquals(GameProfilePreset.QUALITY,
+                vm.uiState.value.gameProfile?.quality?.preset)
+            assertEquals(GameProfilePreset.QUALITY,
+                vm.uiState.value.gameProfile?.experimental?.preset)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `discarding a saved setup clears only that slot`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository())
+        try {
+            vm.open(TITLE_ONE, File("/games/one"))
+            advanceUntilIdle()
+            vm.selectPreset(GameProfilePreset.COMPATIBILITY)
+            advanceUntilIdle()
+            vm.markWorking()
+            vm.selectPreset(GameProfilePreset.QUALITY)
+            advanceUntilIdle()
+            vm.saveCurrentAsExperimental()
+            vm.saveCurrentAsQuality()
+
+            vm.discardExperimental()
+            val afterExperimental = vm.uiState.value.gameProfile
+            assertNull(afterExperimental?.experimental)
+            assertEquals(GameProfilePreset.QUALITY, afterExperimental?.quality?.preset)
+            assertEquals(GameProfilePreset.COMPATIBILITY, afterExperimental?.lastWorking?.preset)
+            assertEquals(GameProfilePreset.QUALITY, afterExperimental?.preset)
+
+            vm.discardQuality()
+            val afterQuality = vm.uiState.value.gameProfile
+            assertNull(afterQuality?.quality)
+            assertNull(afterQuality?.experimental)
+            assertEquals(GameProfilePreset.COMPATIBILITY, afterQuality?.lastWorking?.preset)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `restoring the recommended profile keeps the saved quality and experimental setups`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository())
+        try {
+            vm.open(TITLE_ONE, File("/games/one"))
+            advanceUntilIdle()
+            vm.selectPreset(GameProfilePreset.COMPATIBILITY)
+            advanceUntilIdle()
+            vm.markWorking()
+            vm.selectPreset(GameProfilePreset.QUALITY)
+            advanceUntilIdle()
+            vm.saveCurrentAsExperimental()
+            vm.saveCurrentAsQuality()
+
+            vm.restoreRecommended()
+            advanceUntilIdle()
+
+            assertEquals(GameProfilePreset.COMPATIBILITY, vm.uiState.value.gameProfile?.preset)
+            assertEquals(GameProfilePreset.COMPATIBILITY,
+                vm.uiState.value.gameProfile?.lastWorking?.preset)
+            assertEquals(GameProfilePreset.QUALITY,
+                vm.uiState.value.gameProfile?.quality?.preset)
+            assertEquals(GameProfilePreset.QUALITY,
+                vm.uiState.value.gameProfile?.experimental?.preset)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `undoing a recovery keeps the saved quality and experimental setups`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val ledger = FakeBootLedgerRepository()
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository())
+        try {
+            vm.open(TITLE_ONE, File("/games/one"))
+            advanceUntilIdle()
+            vm.selectPreset(GameProfilePreset.QUALITY)
+            advanceUntilIdle()
+            vm.markWorking()
+            vm.saveCurrentAsExperimental()
+            vm.saveCurrentAsQuality()
+            val before = GameTechnicalProfile(titleId = TITLE_ONE, preset = GameProfilePreset.BALANCED)
+            ledger.recordRecovery(TITLE_ONE, before,
+                listOf(RecoveryAction.LOWERED_RESOLUTION, RecoveryAction.FPS_30), at = 2000L)
+
+            vm.undoRecovery()
+            advanceUntilIdle()
+
+            assertEquals(GameProfilePreset.BALANCED, vm.uiState.value.gameProfile?.preset)
+            assertEquals(GameProfilePreset.QUALITY,
+                vm.uiState.value.gameProfile?.lastWorking?.preset)
+            assertEquals(GameProfilePreset.QUALITY,
+                vm.uiState.value.gameProfile?.quality?.preset)
+            assertEquals(GameProfilePreset.QUALITY,
+                vm.uiState.value.gameProfile?.experimental?.preset)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun `safe mode applies the minimum profile and arms the boot`() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val ledger = FakeBootLedgerRepository()
@@ -763,8 +1003,12 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         }
 
         override fun restoreRecommended(titleId: String, gameVersion: String): GameTechnicalProfile {
-            val kept = stored[titleId]?.lastWorking
-            val restored = GameTechnicalProfile.recommended(titleId, gameVersion).copy(lastWorking = kept)
+            val stored = stored[titleId]
+            val restored = GameTechnicalProfile.recommended(titleId, gameVersion).copy(
+                lastWorking = stored?.lastWorking,
+                quality = stored?.quality,
+                experimental = stored?.experimental,
+            )
             save(restored)
             return stored[titleId]!!
         }
@@ -773,14 +1017,58 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
             val current = stored[titleId] ?: return null
             val working = current.lastWorking ?: return null
             val restored = working.copy(
-                titleId = titleId, gameVersion = current.gameVersion, lastWorking = current.lastWorking)
+                titleId = titleId, gameVersion = current.gameVersion, lastWorking = current.lastWorking,
+                quality = current.quality, experimental = current.experimental)
             save(restored)
             return stored[titleId]
         }
 
         override fun markWorking(titleId: String) {
             val current = stored[titleId] ?: return
-            save(current.copy(lastWorking = current.copy(lastWorking = null)))
+            save(current.copy(lastWorking = current.copy(
+                quality = null, experimental = null, lastWorking = null)))
+        }
+
+        override fun saveQuality(titleId: String) {
+            val current = stored[titleId] ?: return
+            save(current.copy(quality = current.copy(
+                quality = null, experimental = null, lastWorking = null)))
+        }
+
+        override fun saveExperimental(titleId: String) {
+            val current = stored[titleId] ?: return
+            save(current.copy(experimental = current.copy(
+                quality = null, experimental = null, lastWorking = null)))
+        }
+
+        override fun restoreQuality(titleId: String): GameTechnicalProfile? =
+            restoreSlot(titleId) { it.quality }
+
+        override fun restoreExperimental(titleId: String): GameTechnicalProfile? =
+            restoreSlot(titleId) { it.experimental }
+
+        private fun restoreSlot(
+            titleId: String,
+            slot: (GameTechnicalProfile) -> GameTechnicalProfile?,
+        ): GameTechnicalProfile? {
+            val current = stored[titleId] ?: return null
+            val saved = slot(current) ?: return null
+            val restored = saved.copy(
+                titleId = titleId, gameVersion = current.gameVersion,
+                lastWorking = current.lastWorking,
+                quality = current.quality, experimental = current.experimental)
+            save(restored)
+            return stored[titleId]
+        }
+
+        override fun discardQuality(titleId: String) {
+            val current = stored[titleId] ?: return
+            save(current.copy(quality = null))
+        }
+
+        override fun discardExperimental(titleId: String) {
+            val current = stored[titleId] ?: return
+            save(current.copy(experimental = null))
         }
     }
 

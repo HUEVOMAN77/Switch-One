@@ -433,6 +433,61 @@ menuButton, movieFast, value)
             gameProfile = profileRepository.profileFor(titleId, profileGameVersion))
     }
 
+    // ---- Perfiles guardados (Fase 3 de "Fases 1 a 10"): estable, Calidad y
+    // experimental, cada uno en su hueco. Guardar o volver a uno nunca toca
+    // los otros dos: probar algo experimental nunca sobrescribe la última
+    // configuración que funcionó (la estable). ----
+
+    /** Guarda los ajustes actuales como la configuración de Calidad. */
+    fun saveCurrentAsQuality() {
+        val titleId = mutableUiState.value.titleId ?: return
+        profileRepository.saveQuality(titleId)
+        mutableUiState.value = mutableUiState.value.copy(
+            gameProfile = profileRepository.profileFor(titleId, profileGameVersion))
+    }
+
+    /** Guarda los ajustes actuales como la configuración experimental. */
+    fun saveCurrentAsExperimental() {
+        val titleId = mutableUiState.value.titleId ?: return
+        profileRepository.saveExperimental(titleId)
+        mutableUiState.value = mutableUiState.value.copy(
+            gameProfile = profileRepository.profileFor(titleId, profileGameVersion))
+    }
+
+    /** Vuelve a la configuración de Calidad guardada (si la hay). */
+    fun restoreQuality() {
+        val titleId = mutableUiState.value.titleId ?: return
+        val restored = profileRepository.restoreQuality(titleId) ?: return
+        mutableUiState.value = mutableUiState.value.copy(
+            gameProfile = restored, fpsTarget = restored.fpsLimit, profileApplyFailed = false)
+        applyProfile(restored)
+    }
+
+    /** Vuelve a la configuración experimental guardada (si la hay). */
+    fun restoreExperimental() {
+        val titleId = mutableUiState.value.titleId ?: return
+        val restored = profileRepository.restoreExperimental(titleId) ?: return
+        mutableUiState.value = mutableUiState.value.copy(
+            gameProfile = restored, fpsTarget = restored.fpsLimit, profileApplyFailed = false)
+        applyProfile(restored)
+    }
+
+    /** Borra la configuración de Calidad guardada (la actual no se toca). */
+    fun discardQuality() {
+        val titleId = mutableUiState.value.titleId ?: return
+        profileRepository.discardQuality(titleId)
+        mutableUiState.value = mutableUiState.value.copy(
+            gameProfile = profileRepository.profileFor(titleId, profileGameVersion))
+    }
+
+    /** Borra la configuración experimental guardada (la actual no se toca). */
+    fun discardExperimental() {
+        val titleId = mutableUiState.value.titleId ?: return
+        profileRepository.discardExperimental(titleId)
+        mutableUiState.value = mutableUiState.value.copy(
+            gameProfile = profileRepository.profileFor(titleId, profileGameVersion))
+    }
+
     // ---- Arranque seguro (Fase 3) ----
 
     /**
@@ -464,6 +519,10 @@ menuButton, movieFast, value)
             titleId = titleId,
             gameVersion = profileGameVersion,
             lastWorking = current?.lastWorking,
+            // Las guardadas se conservan: deshacer no borra la de Calidad ni
+            // la experimental (la recuperación venía del libro, sin huecos).
+            quality = current?.quality,
+            experimental = current?.experimental,
         )
         updateProfile(profile)
         mutableUiState.value = mutableUiState.value.copy(

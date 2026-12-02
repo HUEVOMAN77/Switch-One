@@ -1128,4 +1128,37 @@
     <string name="memory_cleanup_confirm">This deletes the shader cache of this game (%1$s). It rebuilds while you play. Your saves and the game\'s shader bundle are not touched.</string>
     <string name="memory_cleanup_confirm_yes">Yes, clear it</string>
     <string name="memory_cleanup_cancel">Cancel</string>
+    <!-- Config selector: Fase 3 de "Fases 1 a 10" -->
+    <string name="selector_title">Recommended setup</string>
+    <string name="selector_hint">What this phone, this game and its last boots suggest. It is only a recommendation: you can change the preset yourself in the Run tab, and nothing is applied on its own.</string>
+    <string name="selector_decision_preset">Recommended preset: %1$s</string>
+    <string name="selector_resolution">Resolution: %1$s%%</string>
+    <string name="selector_fps">FPS: %1$s</string>
+    <string name="selector_fps_unlimited">no limit</string>
+    <string name="selector_presentation">Presentation: %1$s</string>
+    <string name="selector_presentation_fifo">FIFO (with vertical sync)</string>
+    <string name="selector_presentation_mailbox">Mailbox (triple buffer)</string>
+    <string name="selector_presentation_immediate">Immediate (no vertical sync)</string>
+    <string name="selector_shaders_on">Shaders: on</string>
+    <string name="selector_shaders_off">Shaders: off</string>
+    <string name="selector_advanced_on">Advanced features: on</string>
+    <string name="selector_advanced_off">Advanced features: off</string>
+    <string name="selector_reason_vulkan11">Vulkan 1.1 without Turnip: the phone cannot use the newest graphics, so the lightest setup is safer.</string>
+    <string name="selector_reason_unknown_vulkan">The Vulkan version could not be read, so the recommendation stays cautious.</string>
+    <string name="selector_reason_low_memory">Little memory or free space left right now: the game may close or run slowly.</string>
+    <string name="selector_reason_big_screen">A high-resolution screen asks more of the GPU, so the resolution target drops a step.</string>
+    <string name="selector_reason_boot_failures">This game failed to boot recently: the recommendation drops a step until it boots well again.</string>
+    <string name="selector_reason_unknown_gpu">The GPU could not be identified, so the recommendation stays cautious.</string>
+    <string name="selector_reason_capped_stable">It never goes above the last setup that worked: that one is the ceiling.</string>
+    <string name="selector_no_pressure">Nothing is holding this game back on this phone.</string>
+    <string name="selector_apply">Apply recommendation</string>
+    <string name="selector_applied">The recommendation is already applied.</string>
+    <string name="selector_differs">The current preset is %1$s.</string>
+    <string name="selector_save_experimental">Save as experimental</string>
+    <string name="selector_save_quality">Save as quality</string>
+    <string name="selector_restore_quality">Back to saved quality</string>
+    <string name="selector_restore_experimental">Back to saved experimental</string>
+    <string name="selector_discard_quality">Discard saved quality</string>
+    <string name="selector_discard_experimental">Discard saved experimental</string>
+    <string name="selector_slots_hint">Stable, quality and experimental are kept apart: trying an experimental setup never overwrites the last one that worked.</string>
 </resources>

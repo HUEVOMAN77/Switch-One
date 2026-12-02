@@ -228,6 +228,84 @@ class GameTechnicalProfileTest {
     }
 
     @Test
+    fun `the recommended profile has no saved quality or experimental setup`() {
+        val p = GameTechnicalProfile.recommended(TITLE_ONE, "1.2.1")
+
+        assertNull(p.quality)
+        assertNull(p.experimental)
+    }
+
+    @Test
+    fun `the quality and experimental setups round-trip one level deep`() {
+        val quality = GameTechnicalProfile.recommended(TITLE_ONE, "1.0.0")
+            .withPreset(GameProfilePreset.QUALITY)
+        val experimental = GameTechnicalProfile.recommended(TITLE_ONE, "1.0.0")
+            .withPreset(GameProfilePreset.BALANCED).copy(fpsLimit = 30)
+        val profile = GameTechnicalProfile.recommended(TITLE_ONE, "1.0.0")
+            .copy(quality = quality, experimental = experimental)
+
+        val decoded = GameTechnicalProfileJson.decode(GameTechnicalProfileJson.encode(profile))
+
+        assertEquals(GameProfilePreset.QUALITY, decoded.quality?.preset)
+        assertEquals(0, decoded.quality?.fpsLimit)
+        assertNull(decoded.quality?.quality)
+        assertNull(decoded.quality?.experimental)
+        assertNull(decoded.quality?.lastWorking)
+        assertEquals(GameProfilePreset.BALANCED, decoded.experimental?.preset)
+        assertEquals(30, decoded.experimental?.fpsLimit)
+        assertNull(decoded.experimental?.quality)
+        assertNull(decoded.experimental?.experimental)
+        assertNull(decoded.experimental?.lastWorking)
+        // The current settings stay the recommended ones.
+        assertEquals(GameProfilePreset.COMPATIBILITY, decoded.preset)
+    }
+
+    @Test
+    fun `an old profile without the new slots decodes with empty slots`() {
+        val old = JSONObject().put("title", TITLE_ONE).put("fps", 60)
+
+        val decoded = GameTechnicalProfileJson.decode(old)
+
+        assertNull(decoded.quality)
+        assertNull(decoded.experimental)
+        assertNull(decoded.lastWorking)
+    }
+
+    @Test
+    fun `sanitized flattens nested saved setups instead of keeping them`() {
+        val nested = GameTechnicalProfile.recommended(TITLE_ONE, "1.0.0")
+            .withPreset(GameProfilePreset.QUALITY)
+            .copy(experimental = GameTechnicalProfile.recommended(TITLE_ONE, "1.0.0"))
+        val profile = GameTechnicalProfile.recommended(TITLE_ONE, "1.0.0")
+            .copy(experimental = nested, quality = nested)
+
+        val cleaned = profile.sanitized()
+
+        assertNull(cleaned.experimental?.experimental)
+        assertNull(cleaned.experimental?.quality)
+        assertNull(cleaned.experimental?.lastWorking)
+        assertNull(cleaned.quality?.experimental)
+        assertNull(cleaned.quality?.quality)
+        assertNull(cleaned.quality?.lastWorking)
+        assertEquals(GameProfilePreset.QUALITY, cleaned.experimental?.preset)
+    }
+
+    @Test
+    fun `a preset keeps the saved quality and experimental setups`() {
+        val quality = GameTechnicalProfile.recommended(TITLE_ONE, "1.0.0")
+            .withPreset(GameProfilePreset.QUALITY)
+        val experimental = GameTechnicalProfile.recommended(TITLE_ONE, "1.0.0")
+            .withPreset(GameProfilePreset.BALANCED)
+        val base = GameTechnicalProfile.recommended(TITLE_ONE, "1.0.0")
+            .copy(quality = quality, experimental = experimental)
+
+        val changed = base.withPreset(GameProfilePreset.COMPATIBILITY)
+
+        assertEquals(quality, changed.quality)
+        assertEquals(experimental, changed.experimental)
+    }
+
+    @Test
     fun `the recommended profile without a preset is still compatibility`() {
         val p = GameTechnicalProfile.recommended(TITLE_ONE, "1.2.1")
 
