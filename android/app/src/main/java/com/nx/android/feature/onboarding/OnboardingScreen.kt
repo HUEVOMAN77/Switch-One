@@ -235,7 +235,7 @@ private fun primaryLabel(s: ObStep, can: Boolean): String = when (s) {
 @Composable
 private fun OnboardingGuidePreview() {
     PreviewSurface {
-        OnboardingContent(previewState(ObStep.GUIDE), previewActions())
+        OnboardingContent(previewState(ObStep.GUIDE), actions = previewActions())
     }
 }
 
@@ -244,7 +244,7 @@ private fun OnboardingGuidePreview() {
 @Composable
 private fun OnboardingWelcomePreview() {
     PreviewSurface {
-        OnboardingContent(previewState(ObStep.WELCOME), previewActions())
+        OnboardingContent(previewState(ObStep.WELCOME), actions = previewActions())
     }
 }
 
@@ -253,7 +253,7 @@ private fun OnboardingWelcomePreview() {
 @Composable
 private fun OnboardingEnvPreview() {
     PreviewSurface {
-        OnboardingContent(previewState(ObStep.ENV), previewActions())
+        OnboardingContent(previewState(ObStep.ENV), actions = previewActions())
     }
 }
 
@@ -262,7 +262,7 @@ private fun OnboardingEnvPreview() {
 @Composable
 private fun OnboardingKeysPreview() {
     PreviewSurface {
-        OnboardingContent(previewState(ObStep.KEYS), previewActions())
+        OnboardingContent(previewState(ObStep.KEYS), actions = previewActions())
     }
 }
 
@@ -271,6 +271,6 @@ private fun OnboardingKeysPreview() {
 @Composable
 private fun OnboardingDonePreview() {
     PreviewSurface {
-        OnboardingContent(previewState(ObStep.DONE), previewActions())
+        OnboardingContent(previewState(ObStep.DONE), actions = previewActions())
     }
 }
