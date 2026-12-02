@@ -77,8 +77,13 @@ class GameTechnicalProfileRepositoryImpl @Inject constructor(
 
     @Synchronized
     override fun restoreRecommended(titleId: String, gameVersion: String): GameTechnicalProfile {
-        val kept = profiles.get(titleId)?.lastWorking
-        val restored = GameTechnicalProfile.recommended(titleId, gameVersion).copy(lastWorking = kept)
+        val stored = profiles.get(titleId)
+        // Las guardadas se conservan: la estable, la de Calidad y la experimental.
+        val restored = GameTechnicalProfile.recommended(titleId, gameVersion).copy(
+            lastWorking = stored?.lastWorking,
+            quality = stored?.quality,
+            experimental = stored?.experimental,
+        )
         save(restored)
         return profiles.get(titleId) ?: restored
     }
@@ -91,6 +96,8 @@ class GameTechnicalProfileRepositoryImpl @Inject constructor(
             titleId = titleId,
             gameVersion = current.gameVersion,
             lastWorking = current.lastWorking,
+            quality = current.quality,
+            experimental = current.experimental,
         )
         save(restored)
         return profiles.get(titleId)
@@ -99,8 +106,68 @@ class GameTechnicalProfileRepositoryImpl @Inject constructor(
     @Synchronized
     override fun markWorking(titleId: String) {
         val current = profiles.get(titleId) ?: return
-        // La copia guardada lleva solo los ajustes (sin otra `lastWorking` dentro).
-        save(current.copy(lastWorking = current.copy(lastWorking = null)))
+        // La copia guardada lleva solo los ajustes (sin guardadas dentro).
+        save(current.copy(lastWorking = current.copy(
+            quality = null, experimental = null, lastWorking = null)))
+    }
+
+    @Synchronized
+    override fun saveQuality(titleId: String) {
+        val current = profiles.get(titleId) ?: return
+        // La copia guardada lleva solo los ajustes (sin guardadas dentro).
+        save(current.copy(quality = current.copy(
+            quality = null, experimental = null, lastWorking = null)))
+    }
+
+    @Synchronized
+    override fun saveExperimental(titleId: String) {
+        val current = profiles.get(titleId) ?: return
+        // La copia guardada lleva solo los ajustes (sin guardadas dentro).
+        // La estable no se toca: la experimental va en su propio hueco.
+        save(current.copy(experimental = current.copy(
+            quality = null, experimental = null, lastWorking = null)))
+    }
+
+    @Synchronized
+    override fun restoreQuality(titleId: String): GameTechnicalProfile? =
+        restoreSlot(titleId) { it.quality }
+
+    @Synchronized
+    override fun restoreExperimental(titleId: String): GameTechnicalProfile? =
+        restoreSlot(titleId) { it.experimental }
+
+    /**
+     * Vuelve a una guardada (Calidad o experimental): la guardada pasa a ser
+     * la actual y las tres guardadas se conservan. null = no hay nada que
+     * restaurar.
+     */
+    private fun restoreSlot(
+        titleId: String,
+        slot: (GameTechnicalProfile) -> GameTechnicalProfile?,
+    ): GameTechnicalProfile? {
+        val current = profiles.get(titleId) ?: return null
+        val saved = slot(current) ?: return null
+        val restored = saved.copy(
+            titleId = titleId,
+            gameVersion = current.gameVersion,
+            lastWorking = current.lastWorking,
+            quality = current.quality,
+            experimental = current.experimental,
+        )
+        save(restored)
+        return profiles.get(titleId)
+    }
+
+    @Synchronized
+    override fun discardQuality(titleId: String) {
+        val current = profiles.get(titleId) ?: return
+        save(current.copy(quality = null))
+    }
+
+    @Synchronized
+    override fun discardExperimental(titleId: String) {
+        val current = profiles.get(titleId) ?: return
+        save(current.copy(experimental = null))
     }
 
     private fun persist() {

@@ -65,6 +65,7 @@ import com.nx.android.data.DeviceCapsReader
 import com.nx.android.data.MemoryReader
 import com.nx.android.data.PrefsStore
 import com.nx.android.domain.CompatibilityCheck
+import com.nx.android.domain.ConfigSelector
 import com.nx.android.domain.DeviceCapabilityCheck
 import com.nx.android.domain.MemoryCheck
 import com.nx.android.domain.MemorySnapshot
@@ -282,6 +283,9 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         viewModel::selectMod, viewModel::importMod, viewModel::deleteMod,
         viewModel::selectPreset, viewModel::updateProfile,
         viewModel::restoreRecommended, viewModel::restoreLastWorking, viewModel::markWorking,
+        viewModel::saveCurrentAsQuality, viewModel::saveCurrentAsExperimental,
+        viewModel::restoreQuality, viewModel::restoreExperimental,
+        viewModel::discardQuality, viewModel::discardExperimental,
         viewModel::prepareSafeMode, viewModel::undoRecovery,
         viewModel::refreshShaderCache, viewModel::clearShaderCache,
         actions, onGoBuilds, onRequest, onClose,
@@ -307,6 +311,9 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         onUpdateProfile: (GameTechnicalProfile) -> Unit,
                         onRestoreRecommended: () -> Unit, onRestoreLastWorking: () -> Unit,
                         onMarkWorking: () -> Unit,
+                        onSaveQuality: () -> Unit, onSaveExperimental: () -> Unit,
+                        onRestoreQuality: () -> Unit, onRestoreExperimental: () -> Unit,
+                        onDiscardQuality: () -> Unit, onDiscardExperimental: () -> Unit,
                         onPrepareSafeMode: () -> Unit, onUndoRecovery: () -> Unit,
                         onRefreshShaderCache: (ShaderCacheKey) -> Unit, onClearShaderCache: () -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
@@ -394,6 +401,24 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     }
     val memoryAdvice = remember(memorySnapshot, detailState.gameProfile?.preset) {
         MemoryCheck.advise(memorySnapshot, detailState.gameProfile?.preset)
+    }
+    // Fase 3 de "Fases 1 a 10": el selector automático de configuración:
+    // GPU, Vulkan, memoria de ahora, resolución de pantalla, historial de
+    // arranques y perfil técnico del juego. Solo recomienda: la pantalla
+    // muestra la decisión y su razón, y el jugador la aplica si quiere (o
+    // cambia el preajuste a mano, como siempre).
+    val selectorDecision = remember(deviceCaps, memorySnapshot, detailState.bootLedger,
+        detailState.gameProfile, selectedTurnip) {
+        ConfigSelector.select(ConfigSelector.Input(
+            gpuFamily = deviceCaps.gpuFamily,
+            vulkanVersion = deviceCaps.vulkanVersion,
+            turnipAvailable = deviceCaps.turnipInstalled || selectedTurnip,
+            memory = memorySnapshot,
+            screenWidthPx = deviceCaps.screenWidthPx,
+            screenHeightPx = deviceCaps.screenHeightPx,
+            boot = detailState.bootLedger,
+            currentProfile = detailState.gameProfile,
+        ))
     }
     // Fase 3: el informe de diagnóstico de este juego (etapa que falló, qué se
     // recuperó, capacidades del teléfono, versión del juego). Sin rutas ni
@@ -1047,6 +1072,14 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                               onDismiss = { memoryAdviceDismissed = true },
                               onApplyPreset = onSelectPreset,
                               onClearCache = onClearShaderCache)
+                          // Fase 3 de "Fases 1 a 10": el selector automático
+                          // de configuración: la decisión y la razón, junto
+                          // al chequeo y a la memoria. Aplicarla pone el
+                          // preajuste recomendado; no aplicarla no cambia
+                          // nada (el preajuste se cambia a mano en Ejecutar).
+                          SelectorSection(selectorDecision,
+                              currentPreset = detailState.gameProfile?.preset,
+                              onApplyPreset = onSelectPreset)
                           // Fase 1: el perfil pide intentar con Vulkan 1.1 aunque el
                           // chequeo diga que no corre (el veredicto no cambia: es
                           // la elección del jugador, no una promesa).
@@ -1105,6 +1138,9 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                 GameProfileSection(profile, detailState.profileApplyFailed,
                                     onSelectPreset, onUpdateProfile,
                                     onRestoreRecommended, onRestoreLastWorking, onMarkWorking,
+                                    onSaveQuality, onSaveExperimental,
+                                    onRestoreQuality, onRestoreExperimental,
+                                    onDiscardQuality, onDiscardExperimental,
                                     hasPack = ported != null)
                             }
                             // Fase 1 de "Fases 1 a 10": la caché de
@@ -1633,6 +1669,12 @@ private fun GameProfileSection(
     onRestoreRecommended: () -> Unit,
     onRestoreLastWorking: () -> Unit,
     onMarkWorking: () -> Unit,
+    onSaveQuality: () -> Unit,
+    onSaveExperimental: () -> Unit,
+    onRestoreQuality: () -> Unit,
+    onRestoreExperimental: () -> Unit,
+    onDiscardQuality: () -> Unit,
+    onDiscardExperimental: () -> Unit,
     hasPack: Boolean,
 ) {
     val locale = LocalAppLocale.current
@@ -1745,6 +1787,31 @@ private fun GameProfileSection(
         }
         QuietButton(locale.str(R.string.game_profile_mark_working), onClick = onMarkWorking,
             modifier = Modifier.fillMaxWidth())
+        // Fase 3 de "Fases 1 a 10": la estable, la de Calidad y la
+        // experimental se guardan aparte. Guardar la actual en un hueco no
+        // toca los otros dos; volver a una guardada tampoco. La experimental
+        // nunca sobrescribe la última que funcionó.
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            QuietButton(locale.str(R.string.selector_save_quality), onClick = onSaveQuality,
+                modifier = Modifier.weight(1f))
+            QuietButton(locale.str(R.string.selector_save_experimental), onClick = onSaveExperimental,
+                modifier = Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            QuietButton(locale.str(R.string.selector_restore_quality), onClick = onRestoreQuality,
+                modifier = Modifier.weight(1f), enabled = profile.quality != null)
+            QuietButton(locale.str(R.string.selector_restore_experimental), onClick = onRestoreExperimental,
+                modifier = Modifier.weight(1f), enabled = profile.experimental != null)
+        }
+        if (profile.quality != null || profile.experimental != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                QuietButton(locale.str(R.string.selector_discard_quality), onClick = onDiscardQuality,
+                    modifier = Modifier.weight(1f), enabled = profile.quality != null)
+                QuietButton(locale.str(R.string.selector_discard_experimental), onClick = onDiscardExperimental,
+                    modifier = Modifier.weight(1f), enabled = profile.experimental != null)
+            }
+        }
+        Hint(locale.str(R.string.selector_slots_hint), size = 11.sp)
         if (profile.lastWorking == null) Hint(locale.str(R.string.game_profile_no_last_working), size = 11.sp)
         if (applyFailed) Hint(locale.str(R.string.game_profile_apply_failed), size = 11.sp)
         if (!hasPack) Hint(locale.str(R.string.game_profile_no_pack), size = 11.sp)
@@ -1783,16 +1850,6 @@ private fun recoveryActionString(action: RecoveryAction): Int = when (action) {
     RecoveryAction.CLEARED_PIPELINE_CACHE -> R.string.safeboot_action_cache
 }
 
-/**
- * Arranque seguro (Fase 3): el último arranque de este juego, el modo seguro
- * (valores mínimos para este arranque), deshacer la recuperación automática
- * y el informe de diagnóstico (ver y compartir).
- *
- * El modo seguro aplica el preajuste de Compatibilidad y lanza el juego en
- * el mismo toque. Deshacer solo aparece cuando hay una recuperación que
- * deshacer; el informe solo cuando hay un arranque registrado. Nada de esto
- * toca otros juegos: el libro y el perfil son por Title ID.
- */
 @Composable
 /**
  * La caché de sombreadores de este juego (Fase 1 de "Fases 1 a 10"): su
@@ -1996,6 +2053,95 @@ private fun MemorySection(
     }
 }
 
+/**
+ * El selector automático de configuración (Fase 3 de "Fases 1 a 10"): la
+ * decisión (preajuste, resolución, FPS, presentación, sombreadores,
+ * avanzadas) y la razón, en la vista general. Solo recomienda: aplicar pone
+ * el preajuste recomendado (sus valores son los del preajuste, como en la
+ * pestaña Ejecutar) y no aplicarla no cambia nada: el jugador puede cambiar
+ * el preajuste a mano cuando quiera.
+ */
+@Composable
+private fun SelectorSection(
+    decision: ConfigSelector.Decision,
+    currentPreset: GameProfilePreset?,
+    onApplyPreset: (GameProfilePreset) -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.selector_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.selector_hint), size = 11.sp)
+        Hint(locale.str(R.string.selector_decision_preset,
+            locale.str(selectorPresetString(decision.preset))), size = 11.sp)
+        Hint(locale.str(R.string.selector_resolution,
+            decision.resolutionPercent.toString()), size = 11.sp)
+        Hint(locale.str(R.string.selector_fps,
+            if (decision.fpsLimit == 0) locale.str(R.string.selector_fps_unlimited)
+            else decision.fpsLimit.toString()), size = 11.sp)
+        Hint(locale.str(R.string.selector_presentation,
+            locale.str(selectorPresentationString(decision.presentation))), size = 11.sp)
+        Hint(locale.str(if (decision.shaderCache) R.string.selector_shaders_on
+            else R.string.selector_shaders_off), size = 11.sp)
+        Hint(locale.str(if (decision.advancedFeatures) R.string.selector_advanced_on
+            else R.string.selector_advanced_off), size = 11.sp)
+        if (decision.reasons.isEmpty()) {
+            Hint(locale.str(R.string.selector_no_pressure), size = 11.sp)
+        } else {
+            decision.reasons.forEach { reason ->
+                Hint(locale.str(selectorReasonString(reason)), size = 11.sp)
+            }
+        }
+        if (currentPreset == decision.preset) {
+            Hint(locale.str(R.string.selector_applied), size = 11.sp)
+        } else {
+            if (currentPreset != null) {
+                Hint(locale.str(R.string.selector_differs,
+                    locale.str(selectorPresetString(currentPreset))), size = 11.sp)
+            }
+            QuietButton(locale.str(R.string.selector_apply),
+                onClick = { onApplyPreset(decision.preset) },
+                modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/** El texto de cada preajuste (recursos `game_profile_preset_*`). */
+private fun selectorPresetString(preset: GameProfilePreset): Int = when (preset) {
+    GameProfilePreset.COMPATIBILITY -> R.string.game_profile_preset_compatibility
+    GameProfilePreset.BALANCED -> R.string.game_profile_preset_balanced
+    GameProfilePreset.QUALITY -> R.string.game_profile_preset_quality
+}
+
+/** El texto de cada presentación del selector (recursos `selector_presentation_*`). */
+private fun selectorPresentationString(presentation: ConfigSelector.Presentation): Int = when (presentation) {
+    ConfigSelector.Presentation.FIFO -> R.string.selector_presentation_fifo
+    ConfigSelector.Presentation.MAILBOX -> R.string.selector_presentation_mailbox
+    ConfigSelector.Presentation.IMMEDIATE -> R.string.selector_presentation_immediate
+}
+
+/** El texto de cada razón del selector (recursos `selector_reason_*`). */
+private fun selectorReasonString(reason: ConfigSelector.Reason): Int = when (reason) {
+    ConfigSelector.Reason.VULKAN_11 -> R.string.selector_reason_vulkan11
+    ConfigSelector.Reason.UNKNOWN_VULKAN -> R.string.selector_reason_unknown_vulkan
+    ConfigSelector.Reason.LOW_MEMORY -> R.string.selector_reason_low_memory
+    ConfigSelector.Reason.BIG_SCREEN -> R.string.selector_reason_big_screen
+    ConfigSelector.Reason.BOOT_FAILURES -> R.string.selector_reason_boot_failures
+    ConfigSelector.Reason.UNKNOWN_GPU -> R.string.selector_reason_unknown_gpu
+    ConfigSelector.Reason.CAPPED_BY_STABLE -> R.string.selector_reason_capped_stable
+}
+
+/**
+ * Arranque seguro (Fase 3): el último arranque de este juego, el modo seguro
+ * (valores mínimos para este arranque), deshacer la recuperación automática
+ * y el informe de diagnóstico (ver y compartir).
+ *
+ * El modo seguro aplica el preajuste de Compatibilidad y lanza el juego en
+ * el mismo toque. Deshacer solo aparece cuando hay una recuperación que
+ * deshacer; el informe solo cuando hay un arranque registrado. Nada de esto
+ * toca otros juegos: el libro y el perfil son por Title ID.
+ */
+@Composable
 private fun SafeBootSection(
     ledger: BootLedgerEntry?,
     reportText: String,
