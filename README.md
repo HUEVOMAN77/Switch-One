@@ -209,6 +209,7 @@ Esto es lo que cambió este fork respecto al proyecto original. Todo lo demás, 
 - **Logo visible en la interfaz:** el "1" de Switch One mide 40dp en la cabecera principal y 56dp en la configuración inicial, junto a Switch One + NATIVE.
 - **Link de GitHub en la app:** [https://github.com/HUEVOMAN77](https://github.com/HUEVOMAN77) está en Ajustes > Acerca de, última fila, en la esquina inferior derecha. Al tocarlo se abre el perfil en el navegador.
 - **Este README:** todo en español latino, con la lista de juegos que funcionan, que está acá abajo.
+- **Actualizaciones solo de Switch One:** la app revisa actualizaciones únicamente en los Releases de Switch One (`HUEVOMAN77/Switch-One`), nunca en el repositorio original. Los tags de los releases tienen que seguir la forma `v0.4.1-alpha06-es-latino` para que la app los detecte; el release instalado nunca se ofrece como su propia actualización.
 
 ## Juegos 100% funcionales (playable) — Switch One
 
@@ -300,6 +301,15 @@ Fuente: [docs/PORT_CHECKLIST.md](docs/PORT_CHECKLIST.md) — ahí están tambié
 Empezá acá: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md): las herramientas para instalar, los dos ciclos de trabajo (la herramienta de escritorio y la app del teléfono), las pruebas y los pasos para publicar.
 
 Correr desde el repositorio, la línea de comandos, el mapa del repositorio, compilar el paquete, las pruebas y los mensajes de commit: [docs/DEVELOPMENT_GUIDE.md](docs/DEVELOPMENT_GUIDE.md). Cómo está armado por dentro: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### Actualizaciones: solo desde Switch One (leer antes de compilar y publicar)
+
+Switch One es un fork independiente también en las actualizaciones. La revisión de actualizaciones **no** mira el repositorio original:
+
+- El código está en `android/app/src/main/java/com/nx/android/domain/UpdateVersion.kt`: `UPDATE_REPO_URL = https://github.com/HUEVOMAN77/Switch-One` alimenta `RELEASES_LATEST_URL` y `RELEASES_FEED_URL`. `REPO_URL` sigue en `zFitness/nx2androidX` solo para el enlace al código fuente (créditos), no para actualizar.
+- **Forma obligatoria del tag del release:** `v0.4.1-alpha06-es-latino` (base + etapa + sufijo `-es-latino`). El lector de versiones acepta ese sufijo y lo ignora: ese tag es la misma versión que `0.4.1-alpha06`. Si el tag no sigue esa forma, la app no lo detecta como actualización y se queda callada.
+- El release instalado nunca se ofrece como su propia actualización.
+- Verificación: `android/app/src/test/java/com/nx/android/domain/UpdateVersionTest.kt` tiene los tests de esto (sufijo, comparación y URLs).
 
 ## Cómo contribuir
 
