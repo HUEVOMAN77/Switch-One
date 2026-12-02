@@ -115,7 +115,12 @@ import com.nx.android.domain.GAME_FILE_EXTENSIONS
 import com.nx.android.domain.GameCleanup
 import com.nx.android.domain.GameEntry
 import com.nx.android.domain.GameApkExport
+import com.nx.android.domain.GameProfilePreset
 import com.nx.android.domain.GameStatus
+import com.nx.android.domain.GameTechnicalProfile
+import com.nx.android.domain.PresentationMode
+import com.nx.android.domain.ResolutionScale
+import com.nx.android.domain.ShaderMode
 import com.nx.android.domain.ChannelState
 import com.nx.android.domain.GameApkExportService
 import com.nx.android.domain.ApkMeta
@@ -152,6 +157,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 
 @Composable
@@ -246,7 +254,7 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
                      onExportGamespec: ((String) -> Unit)? = null) {
     val viewModel: GameDetailViewModel = hiltViewModel(key = "game-detail-${e.key}")
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    LaunchedEffect(e.titleId, e.pack?.pack) { viewModel.open(e.titleId, e.pack?.pack) }
+    LaunchedEffect(e.titleId, e.pack?.pack) { viewModel.open(e.titleId, e.pack?.pack, e.pack?.display ?: "") }
     DisposableEffect(viewModel, e.titleId) {
         onDispose { viewModel.close(e.titleId) }
     }
@@ -256,6 +264,8 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         viewModel::selectFpsTarget, viewModel::selectMenuButton, viewModel::selectMovieFast,
         viewModel::selectExternalDisplay,
         viewModel::selectMod, viewModel::importMod, viewModel::deleteMod,
+        viewModel::selectPreset, viewModel::updateProfile,
+        viewModel::restoreRecommended, viewModel::restoreLastWorking, viewModel::markWorking,
         actions, onGoBuilds, onRequest, onClose,
         navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible,
         onExportGamespec = onExportGamespec)
@@ -275,6 +285,10 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         onSelectExternalDisplay: (Boolean) -> Unit,
                         onSelectMod: (String?) -> Unit, onImportMod: (File) -> Unit,
                         onDeleteMod: (String) -> Unit,
+                        onSelectPreset: (GameProfilePreset) -> Unit,
+                        onUpdateProfile: (GameTechnicalProfile) -> Unit,
+                        onRestoreRecommended: () -> Unit, onRestoreLastWorking: () -> Unit,
+                        onMarkWorking: () -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
                         onRequest: (PickerRequest) -> Unit, onClose: () -> Unit,
                         navActive: Boolean = false, onOpenAgent: () -> Unit = {},
@@ -903,6 +917,13 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                           // Switch One: el chequeo de compatibilidad — la chapita del detalle:
                           // si este juego va a correr en este teléfono.
                           CompatCard(compat, modifier = Modifier.fillMaxWidth())
+                          // Fase 1: el perfil pide intentar con Vulkan 1.1 aunque el
+                          // chequeo diga que no corre (el veredicto no cambia: es
+                          // la elección del jugador, no una promesa).
+                          if (detailState.gameProfile?.vulkan11Fallback == true &&
+                              compat.verdict == CompatibilityCheck.Verdict.NO) {
+                              Hint(locale.str(R.string.game_profile_vulkan11_note), size = 11.sp)
+                          }
                           Column(
                             Modifier
                                 .fillMaxWidth()
@@ -946,6 +967,16 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                           }
                         }
                         DetailTab.RUN -> {
+                            // Fase 1: el perfil técnico de este juego (por Title ID),
+                            // encima de las opciones de ejecución de siempre. Sin
+                            // paquete todavía, el perfil igual se guarda y se aplica
+                            // al portar (la nota lo dice en la sección).
+                            detailState.gameProfile?.let { profile ->
+                                GameProfileSection(profile, detailState.profileApplyFailed,
+                                    onSelectPreset, onUpdateProfile,
+                                    onRestoreRecommended, onRestoreLastWorking, onMarkWorking,
+                                    hasPack = ported != null)
+                            }
                             if (status == GameStatus.DONE && ported != null) {
                                 RunOptions(installedDrivers, detailState.runOptions, detailState.runOptionsFailure,
                                     detailState.fpsTarget,
@@ -1430,6 +1461,140 @@ private fun removeBlockedText(outcome: GameCleanup.Outcome): Int = when (outcome
     GameCleanup.Outcome.BUSY_RUNNING -> R.string.lib_remove_busy_running
     GameCleanup.Outcome.BUSY_MOVING -> R.string.lib_pack_busy_moving
     else -> R.string.lib_remove_failed
+}
+
+/**
+ * Fase 1: el perfil técnico de este juego (pestaña Ejecutar, encima de las
+ * opciones de siempre). Cada cambio se guarda para este juego (por Title ID) y
+ * se aplica a su paquete; otro juego no se entera. Sin paquete todavía, los
+ * valores quedan guardados y se aplican al portar.
+ */
+@Composable
+private fun GameProfileSection(
+    profile: GameTechnicalProfile,
+    applyFailed: Boolean,
+    onSelectPreset: (GameProfilePreset) -> Unit,
+    onUpdateProfile: (GameTechnicalProfile) -> Unit,
+    onRestoreRecommended: () -> Unit,
+    onRestoreLastWorking: () -> Unit,
+    onMarkWorking: () -> Unit,
+    hasPack: Boolean,
+) {
+    val locale = LocalAppLocale.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.game_profile_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        PickRow(locale.str(R.string.game_profile_preset),
+            listOf(
+                GameProfilePreset.COMPATIBILITY.name to locale.str(R.string.game_profile_preset_compatibility),
+                GameProfilePreset.BALANCED.name to locale.str(R.string.game_profile_preset_balanced),
+                GameProfilePreset.QUALITY.name to locale.str(R.string.game_profile_preset_quality),
+            ),
+            profile.preset.name,
+            onSelect = { v ->
+                onSelectPreset(when (v) {
+                    GameProfilePreset.BALANCED.name -> GameProfilePreset.BALANCED
+                    GameProfilePreset.QUALITY.name -> GameProfilePreset.QUALITY
+                    else -> GameProfilePreset.COMPATIBILITY
+                })
+            },
+            fallback = locale.str(R.string.game_profile_preset_compatibility),
+            hint = locale.str(R.string.game_profile_preset_hint))
+        PickRow(locale.str(R.string.game_profile_resolution),
+            listOf(
+                ResolutionScale.OFF.name to locale.str(R.string.game_profile_resolution_off),
+                ResolutionScale.LOW.name to locale.str(R.string.game_profile_resolution_low),
+                ResolutionScale.MEDIUM.name to locale.str(R.string.game_profile_resolution_medium),
+                ResolutionScale.HIGH.name to locale.str(R.string.game_profile_resolution_high),
+            ),
+            profile.resolutionScale.name,
+            onSelect = { v ->
+                onUpdateProfile(profile.copy(resolutionScale = when (v) {
+                    ResolutionScale.OFF.name -> ResolutionScale.OFF
+                    ResolutionScale.MEDIUM.name -> ResolutionScale.MEDIUM
+                    ResolutionScale.HIGH.name -> ResolutionScale.HIGH
+                    else -> ResolutionScale.LOW
+                }))
+            },
+            fallback = locale.str(R.string.game_profile_resolution_low),
+            hint = locale.str(R.string.game_profile_resolution_hint))
+        PickRow(locale.str(R.string.game_profile_fps_limit),
+            listOf("0" to locale.str(R.string.lib_fps_target_game), "60" to "60", "30" to "30"),
+            profile.fpsLimit.toString(),
+            onSelect = { v -> onUpdateProfile(profile.copy(fpsLimit = v.toIntOrNull() ?: 30)) },
+            fallback = locale.str(R.string.lib_fps_target_game),
+            hint = locale.str(R.string.lib_fps_target_hint))
+        PickRow(locale.str(R.string.game_profile_presentation),
+            listOf(
+                PresentationMode.FIT.name to locale.str(R.string.game_profile_presentation_fit),
+                PresentationMode.FILL.name to locale.str(R.string.game_profile_presentation_fill),
+            ),
+            profile.presentationMode.name,
+            onSelect = { v ->
+                onUpdateProfile(profile.copy(presentationMode =
+                    if (v == PresentationMode.FILL.name) PresentationMode.FILL else PresentationMode.FIT))
+            },
+            fallback = locale.str(R.string.game_profile_presentation_fit),
+            hint = locale.str(R.string.game_profile_presentation_hint))
+        PickRow(locale.str(R.string.game_profile_shader_mode),
+            listOf(
+                ShaderMode.FOLLOW.name to locale.str(R.string.game_profile_shader_follow),
+                ShaderMode.PRELOAD.name to locale.str(R.string.game_profile_shader_preload),
+                ShaderMode.ON_DEMAND.name to locale.str(R.string.game_profile_shader_on_demand),
+            ),
+            profile.shaderMode.name,
+            onSelect = { v ->
+                onUpdateProfile(profile.copy(shaderMode = when (v) {
+                    ShaderMode.PRELOAD.name -> ShaderMode.PRELOAD
+                    ShaderMode.ON_DEMAND.name -> ShaderMode.ON_DEMAND
+                    else -> ShaderMode.FOLLOW
+                }))
+            },
+            fallback = locale.str(R.string.game_profile_shader_follow),
+            hint = locale.str(R.string.game_profile_shader_hint))
+        SwitchRow(locale.str(R.string.game_profile_shader_cache), profile.shaderCache,
+            note = locale.str(R.string.game_profile_shader_cache_hint),
+            onChange = { onUpdateProfile(profile.copy(shaderCache = it)) })
+        SwitchRow(locale.str(R.string.game_profile_vulkan11_fallback), profile.vulkan11Fallback,
+            note = locale.str(R.string.game_profile_vulkan11_fallback_hint),
+            onChange = { onUpdateProfile(profile.copy(vulkan11Fallback = it)) })
+        SwitchRow(locale.str(R.string.game_profile_advanced), profile.advancedFeatures,
+            note = locale.str(R.string.game_profile_advanced_hint),
+            onChange = { onUpdateProfile(profile.copy(advancedFeatures = it)) })
+        PickRow(locale.str(R.string.game_profile_touch),
+            listOf(
+                GameTechnicalProfile.TOUCH_AUTO to locale.str(R.string.game_profile_touch_auto),
+                GameTechnicalProfile.TOUCH_ERGO to locale.str(R.string.game_profile_touch_ergo),
+                GameTechnicalProfile.TOUCH_UNI2CELES to locale.str(R.string.game_profile_touch_uni2celes),
+            ) + (GameTechnicalProfile.TOUCH_PACKS -
+                setOf(GameTechnicalProfile.TOUCH_ERGO, GameTechnicalProfile.TOUCH_UNI2CELES))
+                .sorted().map { it to it },
+            profile.touchProfile,
+            onSelect = { v ->
+                onUpdateProfile(profile.copy(touchProfile =
+                    if (GameTechnicalProfile.validTouchProfile(v)) v else GameTechnicalProfile.TOUCH_AUTO))
+            },
+            fallback = locale.str(R.string.game_profile_touch_auto),
+            hint = locale.str(R.string.game_profile_touch_hint))
+        if (profile.modifiedAt > 0) {
+            Hint(locale.str(R.string.game_profile_modified,
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(profile.modifiedAt))), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.game_profile_modified_never), size = 11.sp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            QuietButton(locale.str(R.string.game_profile_restore_recommended), onClick = onRestoreRecommended,
+                modifier = Modifier.weight(1f))
+            QuietButton(locale.str(R.string.game_profile_restore_last_working), onClick = onRestoreLastWorking,
+                modifier = Modifier.weight(1f), enabled = profile.lastWorking != null)
+        }
+        QuietButton(locale.str(R.string.game_profile_mark_working), onClick = onMarkWorking,
+            modifier = Modifier.fillMaxWidth())
+        if (profile.lastWorking == null) Hint(locale.str(R.string.game_profile_no_last_working), size = 11.sp)
+        if (applyFailed) Hint(locale.str(R.string.game_profile_apply_failed), size = 11.sp)
+        if (!hasPack) Hint(locale.str(R.string.game_profile_no_pack), size = 11.sp)
+        Hint(locale.str(R.string.game_profile_applied_hint), size = 11.sp)
+    }
 }
 
 /**
