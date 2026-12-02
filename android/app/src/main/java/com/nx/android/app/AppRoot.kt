@@ -94,6 +94,7 @@ import com.nx.android.data.AppLocale
 import com.nx.android.data.AppVersion
 import com.nx.android.data.PrefsStore
 import com.nx.android.data.StorageVolumes
+import com.nx.android.domain.AppliedRecovery
 import com.nx.android.domain.EnvCheck
 import com.nx.android.domain.GAME_FILE_EXTENSIONS
 import com.nx.android.domain.GameConfig
@@ -229,6 +230,9 @@ fun AppRoot(
     onAgentFull: (Boolean) -> Unit = {},
     crash: CrashReport? = null,
     onCrashHandled: () -> Unit = {},
+    /** Fase 3: lo que se recuperó solo tras el fallo (null = nada o todavía analizando). */
+    bootRecovery: AppliedRecovery? = null,
+    onUndoBootRecovery: () -> Unit = {},
     /** 导出一局的攻关档案（库页选中的那局） */
     onExportGamespec: ((String) -> Unit)? = null,
 ) {
@@ -287,6 +291,8 @@ fun AppRoot(
                                 onEnvCheck = { envCheckOpen = true },
                         crash = crash,
                         onCrashHandled = onCrashHandled,
+                        bootRecovery = bootRecovery,
+                        onUndoBootRecovery = onUndoBootRecovery,
                         onExportGamespec = onExportGamespec,
                     )
                 }
@@ -501,6 +507,9 @@ fun MainScreen(
     onEnvCheck: () -> Unit,
     crash: CrashReport? = null,
     onCrashHandled: () -> Unit = {},
+    /** Fase 3: lo que se recuperó solo tras el fallo (null = nada o todavía analizando). */
+    bootRecovery: AppliedRecovery? = null,
+    onUndoBootRecovery: () -> Unit = {},
     /** 导出一局的攻关档案（库页选中的那局） */
     onExportGamespec: ((String) -> Unit)? = null,
 ) {
@@ -840,6 +849,16 @@ fun MainScreen(
                     )
                 },
                 onClose = onCrashHandled,
+                // Fase 3: qué se recuperó solo (si se recuperó algo) y deshacerlo.
+                recovery = bootRecovery,
+                onUndoRecovery = if (bootRecovery?.actions?.isNotEmpty() == true) {
+                    {
+                        onCrashHandled()
+                        onUndoBootRecovery()
+                    }
+                } else {
+                    null
+                },
             )
         }
     }

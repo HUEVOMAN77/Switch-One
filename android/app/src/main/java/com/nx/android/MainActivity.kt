@@ -54,10 +54,12 @@ import com.nx.android.appstate.PortState
 import com.nx.android.data.AppLocale
 import com.nx.android.data.AppLog
 import com.nx.android.data.AppVersion
+import com.nx.android.data.BootFailureAnalyzer
 import com.nx.android.data.Gamespec
 import com.nx.android.data.LogBundle
 import com.nx.android.data.Player
 import com.nx.android.data.PrefsStore
+import com.nx.android.data.playback.GameTechnicalProfileApplier
 import com.nx.android.data.porting.BuildSessionRepository
 import com.nx.android.core.storage.AppPaths
 import androidx.core.content.FileProvider
@@ -66,6 +68,12 @@ import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.LaunchDecision
 import com.nx.android.domain.LibraryLogic
 import com.nx.android.domain.Ported
+import com.nx.android.domain.AppliedRecovery
+import com.nx.android.domain.BootLedgerRepository
+import com.nx.android.domain.BootOutcome
+import com.nx.android.domain.NoRecoveryReason
+import com.nx.android.domain.SafeBootRecovery
+import com.nx.android.domain.library.GameTechnicalProfileRepository
 import androidx.compose.runtime.snapshotFlow
 import com.nx.android.app.AppActions
 import com.nx.android.app.AppRoot
@@ -135,6 +143,10 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var agentConversation: AgentConversationState
     /** 页面状态快照：助手想知道玩家此刻在哪一局，就读它 */
     @Inject lateinit var pageState: PageStateStore
+    /** Los perfiles técnicos por juego (Fase 1): la recuperación los cambia. */
+    @Inject lateinit var profileRepository: GameTechnicalProfileRepository
+    /** El libro de arranques por juego (Fase 3): etapas y recuperaciones. */
+    @Inject lateinit var bootLedgerRepository: BootLedgerRepository
 
     /** 界面语言：toast 与分享面板的标题从这里取词 */
     /** Which tab the screen opens on (the notification's tap says the builds page) */
@@ -151,6 +163,9 @@ class MainActivity : ComponentActivity() {
 
     /** 上一次那个游戏闪退了：弹框把那三条路摆出来（重新构建 / 重新移植 / 反馈） */
     private var crash by mutableStateOf<CrashReport?>(null)
+
+    /** Fase 3: lo que se recuperó solo tras el fallo (para el diálogo). */
+    private var bootRecovery by mutableStateOf<AppliedRecovery?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -183,7 +198,8 @@ class MainActivity : ComponentActivity() {
             AppRoot(prefs, locale, port, library, onboarding, drivers, environmentSetup, actions,
                 launchTab, launchBuildId, agentSetup, agentConversation, pageState,
                 agentFullOpen = agentFullOpen, onAgentFull = { agentFullOpen = it },
-                crash = crash, onCrashHandled = { crash = null },
+                crash = crash, onCrashHandled = { crash = null; bootRecovery = null },
+                bootRecovery = bootRecovery, onUndoBootRecovery = { undoBootRecovery() },
                 onExportGamespec = { titleId -> exportGamespec(titleId) })
         }
         // The chat page is portrait: while it is open the screen turns; closed, the sensor landscape lock
@@ -399,8 +415,17 @@ class MainActivity : ComponentActivity() {
             toast(locale.str(R.string.runtime_busy))
             return
         }
-        prefs.put(PrefsStore.PLAYER_LAST_START, System.currentTimeMillis().toString())
+        val startedAt = System.currentTimeMillis()
+        prefs.put(PrefsStore.PLAYER_LAST_START, startedAt.toString())
         player.markLaunched(ported.titleId, name)   // 冷启动读回的身份（进程活着时它就是答案）
+        bootRecovery = null   // un arranque nuevo deja atrás la recuperación anterior
+        // Fase 3: el arranque queda registrado (etapa: solicitado). Si el jugador
+        // tocó "modo seguro" en el detalle, este arranque es ese (el aviso
+        // caduca a los 60 s si no se lanza).
+        val safeMode = runCatching {
+            bootLedgerRepository.consumeSafeModeArmed(ported.titleId, startedAt)
+        }.getOrDefault(false)
+        runCatching { bootLedgerRepository.beginAttempt(ported.titleId, startedAt, safeMode) }
         Player.run(this, ported, name, rebuild) { ok ->
             if (!ok) toast(locale.str(R.string.main_cannot_run_no_host, ported.pack.name) + "\n" + locale.str(R.string.runtime_play_failed))
         }
@@ -436,6 +461,16 @@ class MainActivity : ComponentActivity() {
                         Gamespec.EXIT,
                         "process exited abnormally (${exits.first().reason})",
                     )
+                    // Fase 3: en qué etapa se quedó y qué se recupera (en segundo
+                    // plano: el registro puede pesar megabytes; el diálogo ya está).
+                    handleBootEnd(player.currentTitleId(), started, crashed = true)
+                } else {
+                    // Sin cierre anormal: el juego terminó por las buenas (o lo
+                    // cerró el jugador). Se registra igual: un arranque bueno
+                    // marca su configuración como funcional, y uno que se quedó
+                    // a medias sin llegar a tiempo también se recupera.
+                    prefs.put(PrefsStore.PLAYER_LAST_START, null)
+                    handleBootEnd(player.currentTitleId(), started, crashed = false)
                 }
             }
         }
@@ -459,6 +494,142 @@ class MainActivity : ComponentActivity() {
         ApplicationExitInfo.REASON_EXIT_SELF -> status >= 128 || status == EXIT_GAME_FATAL
         ApplicationExitInfo.REASON_SIGNALED -> status != SIGNALED_KILL && status != SIGNALED_TERM
         else -> false
+    }
+
+    /**
+     * Fase 3: qué pasó en el arranque que acaba de terminar (en segundo plano:
+     * leer el registro del juego es IO). Solo registra y recupera ESTE juego:
+     * el perfil que se guarda y la caché que se limpia son los de su Title ID.
+     *
+     * - Arranque bueno: su configuración queda marcada como funcional (la
+     *   última que funcionó de la Fase 1, sin que el jugador tenga que
+     *   pulsarlo) y la racha de recuperaciones se reinicia (en el libro).
+     * - Fallo (cierre anormal o no llegó a tiempo): se calcula el plan de
+     *   recuperación y se aplica (perfil + caché de ese juego); el diálogo
+     *   lo cuenta si todavía está abierto para este juego. Sin plan (fallo de
+     *   controlador, sombreadores rotos, límite de intentos o rechazo del
+     *   jugador), el diálogo solo dice por qué.
+     * - Salida temprana sin fallo: no se toca nada (no se puede decir que
+     *   fallara).
+     *
+     * La guarda del libro (`recordEnd` solo vale para este arranque) evita
+     * que este trabajo pise un arranque nuevo si el jugador ya lanzó el juego
+     * otra vez antes de que terminara el análisis.
+     */
+    private fun handleBootEnd(titleId: String, started: Long, crashed: Boolean) {
+        if (titleId.isBlank()) return
+        val entry = library.games.firstOrNull { it.titleId.equals(titleId, ignoreCase = true) }
+        val pack = entry?.pack?.pack
+        val gameVersion = entry?.pack?.display ?: ""
+        lifecycleScope.launch(Dispatchers.IO) {
+            val analysis = runCatching {
+                BootFailureAnalyzer.analyze(pack, titleId, started, System.currentTimeMillis(), crashed, paths.nxHome)
+            }.getOrNull() ?: return@launch
+            val endedAt = System.currentTimeMillis()
+            val recorded = runCatching {
+                bootLedgerRepository.recordEnd(titleId, started, analysis.stage, analysis.outcome,
+                    endedAt, analysis.elapsedMs, analysis.fatalKind, analysis.fatalLine)
+            }.getOrNull()
+            if (analysis.outcome == BootOutcome.OK) {
+                // Arrancó bien con estos ajustes: quedan como los últimos que funcionaron.
+                // Solo si el renglón sigue siendo de este arranque: si el jugador ya
+                // lanzó el juego otra vez, este análisis es viejo y no se marca nada.
+                if (recorded?.lastStartedAt == started) {
+                    runCatching { profileRepository.markWorking(titleId) }
+                }
+                return@launch
+            }
+            if (analysis.outcome != BootOutcome.CRASHED && analysis.outcome != BootOutcome.STALLED) return@launch
+            val ledgerNow = runCatching { bootLedgerRepository.entryFor(titleId) }.getOrNull()
+                ?: return@launch
+            // El mismo guarda que el de arriba: un análisis viejo no recupera
+            // el arranque nuevo (el perfil que cambiaría es el que está usando).
+            if (ledgerNow.lastStartedAt != started) return@launch
+            val current = runCatching { profileRepository.profileFor(titleId, gameVersion) }.getOrNull()
+                ?: return@launch
+            val plan = SafeBootRecovery.plan(current, current.lastWorking, analysis.stage,
+                analysis.fatalKind, ledgerNow.consecutiveRecoveries, ledgerNow.recoveryDeclined)
+            val info = AppliedRecovery(
+                titleId = titleId,
+                actions = plan.actions,
+                cacheCleared = false,
+                applyFailed = false,
+                consecutive = ledgerNow.consecutiveRecoveries,
+                limitReached = plan.reason == NoRecoveryReason.LIMIT_REACHED,
+                noRecoveryReason = plan.reason,
+            )
+            if (!plan.applies) {
+                // Nada que aplicar, pero al jugador le conviene saber por qué
+                // (límite, controlador o sombreadores rotos): se muestra si
+                // hay algo que decir.
+                if (info.actions.isNotEmpty() || info.limitReached ||
+                    info.noRecoveryReason == NoRecoveryReason.DRIVER ||
+                    info.noRecoveryReason == NoRecoveryReason.SHADER_BUNDLE) {
+                    withContext(Dispatchers.Main) {
+                        if (crash?.titleId.equals(titleId, ignoreCase = true)) bootRecovery = info
+                    }
+                }
+                return@launch
+            }
+            runCatching { profileRepository.save(plan.profile) }
+            val applyOk = if (pack != null) {
+                runCatching { GameTechnicalProfileApplier.apply(pack, plan.profile) }.getOrDefault(false)
+            } else {
+                false
+            }
+            val cacheCleared = if (plan.clearPipelineCache) {
+                runCatching { BootFailureAnalyzer.clearPipelineCache(pack) }.getOrDefault(false)
+            } else {
+                false
+            }
+            runCatching { bootLedgerRepository.recordRecovery(titleId, current, plan.actions, endedAt) }
+            runCatching {
+                Gamespec.appendEvent(paths.nxHome, titleId, Gamespec.RECOVERY,
+                    "safe boot: " + plan.actions.joinToString(", "))
+            }
+            withContext(Dispatchers.Main) {
+                // Solo si el diálogo de este juego sigue abierto: si el jugador
+                // ya lo cerró (o lanzó otro juego), no se muestra una
+                // recuperación vieja en el próximo diálogo.
+                if (crash?.titleId.equals(titleId, ignoreCase = true)) {
+                    bootRecovery = info.copy(
+                        cacheCleared = cacheCleared,
+                        applyFailed = !applyOk,
+                        consecutive = ledgerNow.consecutiveRecoveries + 1,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Fase 3: deshacer la última recuperación automática (desde el diálogo de
+     * fallo o desde el detalle del juego). Vuelve el perfil que había antes
+     * de la recuperación (la última funcional guardada no se toca) y marca
+     * que no se vuelva a aplicar sola hasta el próximo arranque bueno.
+     */
+    private fun undoBootRecovery() {
+        val titleId = player.currentTitleId()
+        if (titleId.isBlank()) return
+        val entry = library.games.firstOrNull { it.titleId.equals(titleId, ignoreCase = true) }
+        val pack = entry?.pack?.pack
+        val gameVersion = entry?.pack?.display ?: ""
+        lifecycleScope.launch(Dispatchers.IO) {
+            val restored = runCatching { bootLedgerRepository.undoRecovery(titleId) }.getOrNull()
+                ?: return@launch
+            val current = runCatching { profileRepository.profileFor(titleId, gameVersion) }.getOrNull()
+            val profile = restored.copy(
+                titleId = titleId,
+                gameVersion = current?.gameVersion ?: gameVersion,
+                lastWorking = current?.lastWorking,
+            )
+            runCatching { profileRepository.save(profile) }
+            if (pack != null) runCatching { GameTechnicalProfileApplier.apply(pack, profile) }
+            withContext(Dispatchers.Main) {
+                bootRecovery = null
+                toast(locale.str(R.string.safeboot_undo_done))
+            }
+        }
     }
 
     /**
