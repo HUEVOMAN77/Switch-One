@@ -1222,4 +1222,23 @@
     <string name="comptest_fatal">What failed: %1$s</string>
     <string name="comptest_tested_on">Tested on %1$s</string>
     <string name="comptest_clear">Forget test reports</string>
+    <!-- Fase 6 de "Fases 1 a 10": recomendaciones por dispositivo. -->
+    <string name="devrec_title">Recommendations for this phone</string>
+    <string name="devrec_hint">Settings for THIS phone, not for every Vulkan 1.1 phone: each recommendation only shows when this phone's own history backs it (tests and last attempts saved here). The rules are editable data, not fixed conditions in the code.</string>
+    <string name="devrec_no_recommendations">No recommendations for this phone yet: with no local history (tests or recorded attempts) nothing is suggested. The selector recommendation above still applies.</string>
+    <string name="devrec_reason">Why: %1$s</string>
+    <string name="devrec_evidence">Local backing: %1$s</string>
+    <string name="devrec_apply">Apply recommendation</string>
+    <string name="devrec_applied">The recommendation is already applied.</string>
+    <string name="devrec_reason_good_history">On this phone the game already booted well at Balanced: the local history backs it.</string>
+    <string name="devrec_reason_failed_above">On this phone the game failed at a higher preset: going down is what the history backs.</string>
+    <string name="devrec_reason_flicker">Flicker was noted for this game: presentation with vertical sync avoids tearing.</string>
+    <string name="devrec_reason_shader_crash">The last attempt closed while building shaders: the saved cache helps avoid starting from zero.</string>
+    <string name="devrec_reason_black_screen">The last attempt ended on a black screen: the lightest preset is what the history backs.</string>
+    <string name="devrec_reason_good_boot">The last boot was good on this phone: the local history backs it.</string>
+    <string name="devrec_evidence_passed">Tests that passed at %1$s or higher: %2$s</string>
+    <string name="devrec_evidence_failed">Tests that failed above %1$s: %2$s</string>
+    <string name="devrec_evidence_record">Latest result: %1$s</string>
+    <string name="devrec_evidence_issue">Noted issue: %1$s</string>
+    <string name="devrec_evidence_good_boot">Latest boot was good</string>
 </resources>

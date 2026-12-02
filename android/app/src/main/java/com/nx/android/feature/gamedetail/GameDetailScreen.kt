@@ -75,6 +75,10 @@ import com.nx.android.domain.CompatTestReport
 import com.nx.android.domain.CompatTestSession
 import com.nx.android.domain.ConfigSelector
 import com.nx.android.domain.DeviceCapabilityCheck
+import com.nx.android.domain.DeviceRecEvidenceKind
+import com.nx.android.domain.DeviceRecReason
+import com.nx.android.domain.DeviceRecRulesJson
+import com.nx.android.domain.DeviceRecs
 import com.nx.android.domain.MemoryCheck
 import com.nx.android.domain.MemorySnapshot
 import androidx.compose.runtime.DisposableEffect
@@ -438,6 +442,44 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
             screenHeightPx = deviceCaps.screenHeightPx,
             boot = detailState.bootLedger,
             currentProfile = detailState.gameProfile,
+        ))
+    }
+    // Fase 6 de "Fases 1 a 10": las recomendaciones por dispositivo. El
+    // selector de la Fase 3 es la base; estas reglas (datos en JSON, no
+    // condiciones en el código) la afinan solo cuando el historial local
+    // las respalda: los informes de la Fase 5, el registro de la Fase 4 y
+    // el último arranque del libro. Sin respaldo no hay recomendación.
+    // Las reglas se leen de `assets/device_recommendation_rules.json` y,
+    // si ese archivo no está o no se entiende, de las reglas por defecto
+    // ([DeviceRecRulesJson.DEFAULT_JSON], el mismo contenido).
+    val deviceRecRules = remember(context) {
+        runCatching {
+            context.assets.open("device_recommendation_rules.json")
+                .bufferedReader().use { it.readText() }
+        }.getOrNull()?.let { DeviceRecRulesJson.decode(it) }
+            ?.takeIf { it.isNotEmpty() } ?: DeviceRecRulesJson.defaultRules()
+    }
+    val deviceRecResult = remember(deviceRecRules, selectorDecision, deviceCaps,
+        detailState.bootLedger, detailState.compatDb,
+        detailState.compatTestReports, detailState.gameProfile, selectedTurnip) {
+        DeviceRecs.recommend(DeviceRecs.Input(
+            base = selectorDecision,
+            gpuFamily = deviceCaps.gpuFamily,
+            vulkanVersion = deviceCaps.vulkanVersion,
+            turnipAvailable = deviceCaps.turnipInstalled || selectedTurnip,
+            totalRamBytes = deviceCaps.totalRamBytes,
+            screenPixels = if (deviceCaps.screenWidthPx > 0 && deviceCaps.screenHeightPx > 0) {
+                deviceCaps.screenWidthPx.toLong() * deviceCaps.screenHeightPx
+            } else {
+                0L
+            },
+            record = detailState.compatDb?.takeIf { !it.isEmpty },
+            reports = detailState.compatTestReports,
+            lastBootOk = detailState.bootLedger?.let {
+                it.lastOutcome == BootOutcome.OK && it.consecutiveRecoveries == 0
+            } ?: false,
+            lastWorkingPreset = detailState.gameProfile?.lastWorking?.preset,
+            rules = deviceRecRules,
         ))
     }
     // Fase 4 de "Fases 1 a 10": la base local de compatibilidad. Cuando el
@@ -1152,6 +1194,16 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                           // preajuste recomendado; no aplicarla no cambia
                           // nada (el preajuste se cambia a mano en Ejecutar).
                           SelectorSection(selectorDecision,
+                              currentPreset = detailState.gameProfile?.preset,
+                              onApplyPreset = onSelectPreset)
+                          // Fase 6 de "Fases 1 a 10": las recomendaciones
+                          // por dispositivo: la decisión del selector
+                          // afinada para ESTE teléfono, solo cuando el
+                          // historial local la respalda, con su razón y su
+                          // respaldo. Sin historial no se muestra nada.
+                          // Aplicarla pone el preajuste afinado; no
+                          // aplicarla no cambia nada.
+                          DeviceRecSection(deviceRecResult,
                               currentPreset = detailState.gameProfile?.preset,
                               onApplyPreset = onSelectPreset)
                           // Fase 4 de "Fases 1 a 10": la base local de
@@ -2234,6 +2286,89 @@ private fun selectorReasonString(reason: ConfigSelector.Reason): Int = when (rea
     ConfigSelector.Reason.BOOT_FAILURES -> R.string.selector_reason_boot_failures
     ConfigSelector.Reason.UNKNOWN_GPU -> R.string.selector_reason_unknown_gpu
     ConfigSelector.Reason.CAPPED_BY_STABLE -> R.string.selector_reason_capped_stable
+}
+
+/** El texto de cada razón de recomendación por dispositivo (recursos `devrec_reason_*`). */
+private fun deviceRecReasonString(reason: DeviceRecReason): Int = when (reason) {
+    DeviceRecReason.GOOD_HISTORY -> R.string.devrec_reason_good_history
+    DeviceRecReason.FAILED_ABOVE -> R.string.devrec_reason_failed_above
+    DeviceRecReason.FLICKER -> R.string.devrec_reason_flicker
+    DeviceRecReason.SHADER_CRASH -> R.string.devrec_reason_shader_crash
+    DeviceRecReason.BLACK_SCREEN -> R.string.devrec_reason_black_screen
+    DeviceRecReason.GOOD_BOOT -> R.string.devrec_reason_good_boot
+}
+
+/**
+ * Las recomendaciones por dispositivo (Fase 6 de "Fases 1 a 10"): la
+ * decisión del selector afinada para ESTE teléfono, en la vista general.
+ *
+ * Muestra la decisión afinada (preajuste, resolución, FPS, presentación,
+ * sombreadores) y, por cada recomendación, su razón y su respaldo local
+ * (qué pruebas o intentos la sostienen). Sin recomendaciones no inventa
+ * nada: dice que todavía no hay historial que respalde ninguna y la
+ * recomendación del selector sigue valiendo. Aplicarla pone el preajuste
+ * afinado, como en el selector; no aplicarla no cambia nada.
+ */
+@Composable
+private fun DeviceRecSection(
+    result: DeviceRecs.Result,
+    currentPreset: GameProfilePreset?,
+    onApplyPreset: (GameProfilePreset) -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.devrec_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.devrec_hint), size = 11.sp)
+        if (result.recommendations.isEmpty()) {
+            Hint(locale.str(R.string.devrec_no_recommendations), size = 11.sp)
+            return@Column
+        }
+        Hint(locale.str(R.string.selector_decision_preset,
+            locale.str(selectorPresetString(result.refined.preset))), size = 11.sp)
+        Hint(locale.str(R.string.selector_resolution,
+            result.refined.resolutionPercent.toString()), size = 11.sp)
+        Hint(locale.str(R.string.selector_fps,
+            if (result.refined.fpsLimit == 0) locale.str(R.string.selector_fps_unlimited)
+            else result.refined.fpsLimit.toString()), size = 11.sp)
+        Hint(locale.str(R.string.selector_presentation,
+            locale.str(selectorPresentationString(result.refined.presentation))), size = 11.sp)
+        Hint(locale.str(if (result.refined.shaderCache) R.string.selector_shaders_on
+            else R.string.selector_shaders_off), size = 11.sp)
+        result.recommendations.forEach { rec ->
+            Hint(locale.str(R.string.devrec_reason,
+                locale.str(deviceRecReasonString(rec.reason))), size = 11.sp)
+            val evidenceText = when (rec.evidence.kind) {
+                DeviceRecEvidenceKind.PASSED_TESTS -> locale.str(R.string.devrec_evidence_passed,
+                    locale.str(selectorPresetString(
+                        rec.evidence.preset ?: GameProfilePreset.COMPATIBILITY)),
+                    rec.evidence.count.toString())
+                DeviceRecEvidenceKind.FAILED_TESTS -> locale.str(R.string.devrec_evidence_failed,
+                    locale.str(selectorPresetString(
+                        rec.evidence.preset ?: GameProfilePreset.COMPATIBILITY)),
+                    rec.evidence.count.toString())
+                DeviceRecEvidenceKind.RECORD_OUTCOME -> locale.str(R.string.devrec_evidence_record,
+                    locale.str(compatDbOutcomeString(
+                        rec.evidence.outcome ?: CompatDbOutcome.NOT_COMPATIBLE)))
+                DeviceRecEvidenceKind.ISSUE -> locale.str(R.string.devrec_evidence_issue,
+                    locale.str(compatDbIssueString(
+                        rec.evidence.issue ?: CompatGraphicsIssue.FLICKER)))
+                DeviceRecEvidenceKind.GOOD_BOOT -> locale.str(R.string.devrec_evidence_good_boot)
+            }
+            Hint(locale.str(R.string.devrec_evidence, evidenceText), size = 11.sp)
+        }
+        if (currentPreset == result.refined.preset) {
+            Hint(locale.str(R.string.devrec_applied), size = 11.sp)
+        } else {
+            if (currentPreset != null) {
+                Hint(locale.str(R.string.selector_differs,
+                    locale.str(selectorPresetString(currentPreset))), size = 11.sp)
+            }
+            QuietButton(locale.str(R.string.devrec_apply),
+                onClick = { onApplyPreset(result.refined.preset) },
+                modifier = Modifier.fillMaxWidth())
+        }
+    }
 }
 
 /** El texto de cada resultado de la base local (recursos `compatdb_outcome_*`). */

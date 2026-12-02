@@ -1270,4 +1270,23 @@
     <string name="comptest_fatal">Qué falló: %1$s</string>
     <string name="comptest_tested_on">Probado el %1$s</string>
     <string name="comptest_clear">Olvidar los informes</string>
+    <!-- Fase 6 de "Fases 1 a 10": recomendaciones por dispositivo. -->
+    <string name="devrec_title">Recomendaciones para este teléfono</string>
+    <string name="devrec_hint">Ajustes para ESTE teléfono, no para todos los Vulkan 1.1: cada recomendación solo aparece cuando el historial de este teléfono la respalda (pruebas e intentos guardados aquí). Las reglas son datos editables, no condiciones fijas en el código.</string>
+    <string name="devrec_no_recommendations">Todavía no hay recomendaciones para este teléfono: sin historial local (pruebas o intentos registrados) no se sugiere nada. La recomendación del selector de arriba sigue valiendo.</string>
+    <string name="devrec_reason">Por qué: %1$s</string>
+    <string name="devrec_evidence">Respaldo local: %1$s</string>
+    <string name="devrec_apply">Aplicar recomendación</string>
+    <string name="devrec_applied">La recomendación ya está puesta.</string>
+    <string name="devrec_reason_good_history">En este teléfono el juego ya arrancó bien en Equilibrado: el historial local lo respalda.</string>
+    <string name="devrec_reason_failed_above">En este teléfono el juego falló en un preajuste más alto: bajar es lo que respalda el historial.</string>
+    <string name="devrec_reason_flicker">Hay parpadeo anotado en este juego: la presentación con sincronización vertical evita tirones.</string>
+    <string name="devrec_reason_shader_crash">El último intento se cerró compilando sombreadores: la caché guardada ayuda a no empezar de cero.</string>
+    <string name="devrec_reason_black_screen">El último intento se quedó en pantalla negra: el preajuste más ligero es lo que respalda el historial.</string>
+    <string name="devrec_reason_good_boot">El último arranque fue bueno en este teléfono: el historial local lo respalda.</string>
+    <string name="devrec_evidence_passed">Pruebas que pasaron en %1$s o más alto: %2$s</string>
+    <string name="devrec_evidence_failed">Pruebas que fallaron por encima de %1$s: %2$s</string>
+    <string name="devrec_evidence_record">Último resultado: %1$s</string>
+    <string name="devrec_evidence_issue">Incidencia anotada: %1$s</string>
+    <string name="devrec_evidence_good_boot">Último arranque bueno</string>
 </resources>
