@@ -37,6 +37,16 @@ import com.nx.android.domain.BootLedgerEntry
 
 import com.nx.android.domain.BootLedgerRepository
 
+import com.nx.android.domain.BootOutcome
+
+import com.nx.android.domain.CompatTest
+
+import com.nx.android.domain.CompatTestReport
+
+import com.nx.android.domain.CompatTestRepository
+
+import com.nx.android.domain.CompatTestSession
+
 import com.nx.android.domain.CompatDb
 
 import com.nx.android.domain.CompatDbEntry
@@ -144,6 +154,14 @@ data class GameDetailUiState(
      *  registre un intento. */
     val compatDb: CompatDbEntry? = null,
 
+    /** La prueba de compatibilidad en marcha de este juego (Fase 5 de
+     *  "Fases 1 a 10"): null cuando no hay ninguna. */
+    val compatTest: CompatTestSession? = null,
+
+    /** Los informes guardados de las pruebas de este juego (Fase 5 de
+     *  "Fases 1 a 10"): los últimos primero, como mucho 3 por preajuste. */
+    val compatTestReports: List<CompatTestReport> = emptyList(),
+
 )
 
 
@@ -219,6 +237,10 @@ class GameDetailViewModel @Inject constructor(
 
     private val compatDbRepository: CompatDbRepository,
 
+    /** La prueba automática de compatibilidad por juego (Fase 5 de "Fases 1 a 10"). */
+
+    private val compatTestRepository: CompatTestRepository,
+
 ) : ViewModel() {
 
     private val mutableUiState = MutableStateFlow(
@@ -240,6 +262,10 @@ class GameDetailViewModel @Inject constructor(
     /** La versión del juego abierto (para el perfil: `Ported.display`). */
 
     private var profileGameVersion: String = ""
+
+    /** La prueba en marcha, con lo observado en vivo (Fase 5 de "Fases 1 a
+     *  10"): los ticks no escriben en disco, solo la pantalla en memoria. */
+    private var liveCompatTest: CompatTestSession? = null
 
 
     fun open(titleId: String, pack: File?, gameVersion: String = "") {
@@ -298,6 +324,25 @@ class GameDetailViewModel @Inject constructor(
                 // registro; el registro se deriva del libro al abrir, en
                 // refreshCompatDb, cuando hay un arranque nuevo).
                 compatDb = compatDbRepository.recordFor(titleId),
+            )
+        }
+
+        // Fase 5 de "Fases 1 a 10": la prueba en marcha de este juego (si
+        // la hay y no caducó: una sesión caducada se olvida en silencio,
+        // sin informe, como un intento abandonado) y sus informes
+        // guardados (para comparar los tres preajustes).
+        if (titleId.isNotBlank()) {
+            val now = System.currentTimeMillis()
+            val session = compatTestRepository.sessionFor(titleId)
+            liveCompatTest = if (session != null && session.isExpired(now)) {
+                compatTestRepository.removeSession(titleId)
+                null
+            } else {
+                session
+            }
+            mutableUiState.value = mutableUiState.value.copy(
+                compatTest = liveCompatTest,
+                compatTestReports = compatTestRepository.reportsFor(titleId),
             )
         }
 
@@ -681,6 +726,152 @@ menuButton, movieFast, value)
         mutableUiState.value = mutableUiState.value.copy(compatDb = null)
     }
 
+    // ---- Prueba automática de compatibilidad (Fase 5 de "Fases 1 a 10") ----
+
+    /**
+     * Arma la prueba de este juego y la deja en marcha: la pantalla lanza
+     * el juego justo después (con la configuración actual, sin tocar los
+     * controles). La prueba solo observa: registra si aparece la primera
+     * imagen, el tiempo de arranque, los sombreadores compilados y la
+     * memoria aproximada. Dura como mucho 60 segundos y se puede cancelar
+     * en cualquier momento.
+     *
+     * No hace nada si ya hay una prueba en marcha o si todavía no hay
+     * perfil técnico (sin preajuste no hay nada que comparar).
+     *
+     * @param gpuRenderer la GPU de este teléfono (`GL_RENDERER`).
+     * @param freeRamBytes la RAM libre antes de arrancar.
+     * @param cacheBytesBefore el tamaño de `vk_pipeline_cache.bin` antes de arrancar.
+     */
+    fun startCompatTest(gpuRenderer: String, freeRamBytes: Long, cacheBytesBefore: Long) {
+        val titleId = mutableUiState.value.titleId ?: return
+        val profile = mutableUiState.value.gameProfile ?: return
+        if (liveCompatTest != null) return
+        val now = System.currentTimeMillis()
+        val session = CompatTestSession(
+            titleId = titleId,
+            preset = profile.preset,
+            gameVersion = profileGameVersion,
+            gpu = gpuRenderer,
+            startedAt = now,
+            deadlineMs = now + CompatTest.MAX_DURATION_MS,
+            freeRamBeforeBytes = freeRamBytes.coerceAtLeast(0L),
+            cacheBytesBefore = cacheBytesBefore.coerceAtLeast(0L),
+        )
+        liveCompatTest = session
+        compatTestRepository.saveSession(session)
+        mutableUiState.value = mutableUiState.value.copy(compatTest = session)
+    }
+
+    /**
+     * Un tick de observación mientras el juego corre (la pantalla lo llama
+     * cada 5 segundos con el registro del host, la caché y la RAM libre de
+     * ahora). Actualiza lo observado en vivo y cierra la prueba cuando
+     * toca, sin tocar el juego:
+     * - El juego llegó a presentar imágenes (READY con algo dibujado): se
+     *   cierra como PASSED en ese momento, sin esperar a que el jugador
+     *   salga del juego.
+     * - Pasaron los 60 segundos: se cierra sola como TIMED_OUT con lo
+     *   observado hasta ahí (el juego sigue corriendo; su salida después
+     *   la registra el flujo normal, sin reescribir este informe).
+     * Sin prueba en marcha, no hace nada.
+     */
+    fun observeCompatTest(
+        logText: String,
+        cacheBytesNow: Long,
+        freeRamNowBytes: Long,
+        lowMemoryNow: Boolean,
+        now: Long,
+    ) {
+        val titleId = mutableUiState.value.titleId ?: return
+        val session = liveCompatTest ?: return
+        if (session.titleId != titleId) return
+        val signals = CompatTest.parseLog(logText)
+        if (now >= session.deadlineMs) {
+            closeCompatTest(CompatTest.finishTimeout(session, signals, cacheBytesNow,
+                freeRamNowBytes, lowMemoryNow, now))
+            return
+        }
+        val updated = CompatTest.observed(session, signals)
+        if (signals.reachedReady) {
+            closeCompatTest(CompatTest.finishReady(updated, signals, cacheBytesNow,
+                freeRamNowBytes, lowMemoryNow, now))
+            return
+        }
+        liveCompatTest = updated
+        mutableUiState.value = mutableUiState.value.copy(compatTest = updated)
+    }
+
+    /**
+     * Cierra la prueba porque el proceso del juego terminó (la pantalla lo
+     * llama cuando el libro trae el final de este arranque). El informe se
+     * guarda solo si el libro trae un resultado que registrar: un intento
+     * abandonado cierra la prueba sin informe (salir no es fallar, igual
+     * que la Fase 4) y un final que no es de este arranque no toca nada.
+     */
+    fun finishCompatTest(
+        logText: String,
+        cacheBytesNow: Long,
+        freeRamNowBytes: Long,
+        lowMemoryNow: Boolean,
+        now: Long,
+    ) {
+        val titleId = mutableUiState.value.titleId ?: return
+        val session = liveCompatTest ?: return
+        if (session.titleId != titleId) return
+        val ledger = bootLedgerRepository.entryFor(titleId)
+        val signals = CompatTest.parseLog(logText)
+        val report = CompatTest.finishFromLedger(session, ledger, signals, cacheBytesNow,
+            freeRamNowBytes, lowMemoryNow, now)
+        if (report == null) {
+            // Abandonado: se cierra sin informe. Sin final todavía (o de
+            // otro arranque): la prueba sigue en marcha.
+            if (ledger.lastStartedAt == session.startedAt &&
+                ledger.lastOutcome == BootOutcome.ABANDONED
+            ) {
+                compatTestRepository.removeSession(titleId)
+                liveCompatTest = null
+                mutableUiState.value = mutableUiState.value.copy(compatTest = null)
+            }
+            return
+        }
+        closeCompatTest(report)
+    }
+
+    /**
+     * Cancela la prueba en marcha: solo deja de observar. No se guarda
+     * informe, no se borra nada y el juego sigue corriendo como siempre,
+     * sin tocar. Sin prueba en marcha, no hace nada.
+     */
+    fun cancelCompatTest() {
+        val titleId = mutableUiState.value.titleId ?: return
+        if (liveCompatTest == null) return
+        compatTestRepository.removeSession(titleId)
+        liveCompatTest = null
+        mutableUiState.value = mutableUiState.value.copy(compatTest = null)
+    }
+
+    /** Olvida los informes guardados de este juego (el jugador los borró). */
+    fun clearCompatTestReports() {
+        val titleId = mutableUiState.value.titleId ?: return
+        compatTestRepository.clearReports(titleId)
+        mutableUiState.value = mutableUiState.value.copy(compatTestReports = emptyList())
+    }
+
+    /** Guarda el informe, olvida la sesión y actualiza la pantalla. */
+    private fun closeCompatTest(report: CompatTestReport) {
+        val titleId = report.titleId
+        compatTestRepository.saveReport(report)
+        compatTestRepository.removeSession(titleId)
+        liveCompatTest = null
+        if (mutableUiState.value.titleId == titleId) {
+            mutableUiState.value = mutableUiState.value.copy(
+                compatTest = null,
+                compatTestReports = compatTestRepository.reportsFor(titleId),
+            )
+        }
+    }
+
     /**
      * Aplica el perfil al paquete (en IO: son varios archivos). Sin paquete no hay
      * nada que aplicar: el perfil queda guardado y se aplica al guardar de nuevo.
@@ -865,6 +1056,8 @@ menuButton, movieFast, value)
         activePack = null
 
         profileGameVersion = ""
+
+        liveCompatTest = null
 
         savedStateHandle[KEY_TITLE_ID] = null
 
