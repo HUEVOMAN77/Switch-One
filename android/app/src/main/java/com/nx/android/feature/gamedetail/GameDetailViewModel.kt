@@ -31,6 +31,12 @@ import com.nx.android.domain.GameProfilePreset
 
 import com.nx.android.domain.GameTechnicalProfile
 
+import com.nx.android.domain.BootLedgerEntry
+
+import com.nx.android.domain.BootLedgerRepository
+
+import com.nx.android.domain.SafeBootRecovery
+
 import com.nx.android.domain.PresentationMode
 
 import com.nx.android.domain.library.GameTechnicalProfileRepository
@@ -93,6 +99,10 @@ data class GameDetailUiState(
     /** La última aplicación del perfil al paquete falló (el perfil quedó guardado). */
 
     val profileApplyFailed: Boolean = false,
+
+    /** El renglón de arranque de este juego (Fase 3): etapa, resultado, recuperaciones. */
+
+    val bootLedger: BootLedgerEntry? = null,
 
 )
 
@@ -157,6 +167,10 @@ class GameDetailViewModel @Inject constructor(
 
     private val profileRepository: GameTechnicalProfileRepository,
 
+    /** El libro de arranques por juego (Fase 3): etapas y recuperaciones. */
+
+    private val bootLedgerRepository: BootLedgerRepository,
+
 ) : ViewModel() {
 
     private val mutableUiState = MutableStateFlow(
@@ -215,7 +229,12 @@ class GameDetailViewModel @Inject constructor(
                 )
                 GameTechnicalProfileApplier.readDynScale(pack)?.let { profile = profile.copy(resolutionScale = it) }
             }
-            mutableUiState.value = mutableUiState.value.copy(gameProfile = profile)
+            mutableUiState.value = mutableUiState.value.copy(
+                gameProfile = profile,
+                // Fase 3: el renglón de arranque de este juego (etapa, resultado,
+                // recuperaciones): se lee al abrir el detalle.
+                bootLedger = bootLedgerRepository.entryFor(titleId),
+            )
         }
 
         refreshMods()
@@ -371,6 +390,43 @@ menuButton, movieFast, value)
         profileRepository.markWorking(titleId)
         mutableUiState.value = mutableUiState.value.copy(
             gameProfile = profileRepository.profileFor(titleId, profileGameVersion))
+    }
+
+    // ---- Arranque seguro (Fase 3) ----
+
+    /**
+     * Arma el modo seguro para el próximo arranque: el perfil pasa a los
+     * valores mínimos (preajuste Compatibilidad) y el lanzamiento que sigue
+     * queda marcado como seguro en el libro. La pantalla lanza el juego
+     * justo después (el aviso caduca a los 60 s si no se lanza).
+     */
+    fun prepareSafeMode() {
+        val titleId = mutableUiState.value.titleId ?: return
+        val current = mutableUiState.value.gameProfile ?: return
+        updateProfile(SafeBootRecovery.safeProfile(current))
+        bootLedgerRepository.armSafeMode(titleId, System.currentTimeMillis())
+        mutableUiState.value = mutableUiState.value.copy(
+            bootLedger = bootLedgerRepository.entryFor(titleId))
+    }
+
+    /**
+     * Deshace la última recuperación automática: vuelve el perfil que había
+     * antes de la recuperación (la última funcional guardada no se toca) y
+     * marca que no se vuelva a aplicar sola hasta el próximo arranque bueno.
+     * Sin recuperación que deshacer, no hace nada.
+     */
+    fun undoRecovery() {
+        val titleId = mutableUiState.value.titleId ?: return
+        val restored = bootLedgerRepository.undoRecovery(titleId) ?: return
+        val current = mutableUiState.value.gameProfile
+        val profile = restored.copy(
+            titleId = titleId,
+            gameVersion = profileGameVersion,
+            lastWorking = current?.lastWorking,
+        )
+        updateProfile(profile)
+        mutableUiState.value = mutableUiState.value.copy(
+            bootLedger = bootLedgerRepository.entryFor(titleId))
     }
 
     /**

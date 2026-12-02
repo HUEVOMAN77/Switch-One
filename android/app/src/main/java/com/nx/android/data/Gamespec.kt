@@ -13,10 +13,11 @@ import java.io.File
  */
 object Gamespec {
 
-    /** 事件的三种：进程异常退出、运行库重建、启动失败 */
+    /** 事件的四种：进程异常退出、运行库重建、启动失败、recuperación de arranque */
     const val EXIT = "process_exit"
     const val REBUILD = "runtime_rebuild"
     const val LAUNCH_FAILED = "launch_failed"
+    const val RECOVERY = "boot_recovery"
 
     /** 流水的文件名 */
     const val EVENTS_FILE = "events.jsonl"

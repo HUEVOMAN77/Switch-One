@@ -17,6 +17,9 @@ import androidx.compose.ui.unit.dp
 import com.nx.android.R
 import com.nx.android.core.ui.LocalAppLocale
 import com.nx.android.core.ui.theme.NxPalette
+import com.nx.android.domain.AppliedRecovery
+import com.nx.android.domain.NoRecoveryReason
+import com.nx.android.domain.RecoveryAction
 
 /**
  * 闪退的那个游戏：标题 ID 与名字（从账本里读回的「上一次启动」是谁）。
@@ -28,6 +31,12 @@ data class CrashReport(val titleId: String, val name: String)
  *
  * 重新构建（重编运行库再进一次）→ 重新移植（回构建页）→ 反馈（去仓库的 issue）。
  * 弹框只负责把路摆出来，走哪条由玩家定。
+ *
+ * Fase 3: cuando el arranque falló y se aplicó una recuperación automática
+ * (`recovery`), el diálogo dice qué se cambió (para que "Reintentar" no sea
+ * un misterio) y ofrece deshacerla (`onUndoRecovery`). "Reintentar" usa el
+ * perfil ya recuperado: el perfil se aplicó al paquete antes de mostrar el
+ * diálogo. Sin recuperación, el diálogo es el de siempre.
  */
 @Composable
 fun CrashDialog(
@@ -37,6 +46,8 @@ fun CrashDialog(
     onPortAgain: () -> Unit,
     onReport: () -> Unit,
     onClose: () -> Unit,
+    recovery: AppliedRecovery? = null,
+    onUndoRecovery: (() -> Unit)? = null,
 ) {
     val locale = LocalAppLocale.current
     AlertDialog(
@@ -50,6 +61,24 @@ fun CrashDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(locale.str(R.string.crash_text, crash.name),
                      style = MaterialTheme.typography.bodyMedium)
+                recovery?.let {
+                    when {
+                        it.actions.isNotEmpty() -> Text(
+                            locale.str(R.string.safeboot_recovered,
+                                it.actions.joinToString(", ") { action -> locale.str(action.stringRes) }),
+                            style = MaterialTheme.typography.bodyMedium)
+                        it.limitReached -> Text(locale.str(R.string.safeboot_limit),
+                            style = MaterialTheme.typography.bodyMedium)
+                        it.noRecoveryReason == NoRecoveryReason.DRIVER -> Text(
+                            locale.str(R.string.safeboot_driver_note),
+                            style = MaterialTheme.typography.bodyMedium)
+                        it.noRecoveryReason == NoRecoveryReason.SHADER_BUNDLE -> Text(
+                            locale.str(R.string.safeboot_bundle_note),
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (it.applyFailed) Text(locale.str(R.string.safeboot_apply_failed),
+                        style = MaterialTheme.typography.bodyMedium)
+                }
             }
         },
         confirmButton = {
@@ -63,9 +92,29 @@ fun CrashDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onReport) {
-                Text(locale.str(R.string.crash_report))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (onUndoRecovery != null && recovery?.actions?.isNotEmpty() == true) {
+                    TextButton(onClick = onUndoRecovery) {
+                        Text(locale.str(R.string.safeboot_undo))
+                    }
+                }
+                TextButton(onClick = onReport) {
+                    Text(locale.str(R.string.crash_report))
+                }
             }
         },
     )
 }
+
+/** El texto de cada cambio de recuperación (recursos `safeboot_action_*`). */
+private val RecoveryAction.stringRes: Int
+    get() = when (this) {
+        RecoveryAction.RESTORED_LAST_WORKING -> R.string.safeboot_action_restored
+        RecoveryAction.SAFE_PRESET -> R.string.safeboot_action_preset
+        RecoveryAction.LOWERED_RESOLUTION -> R.string.safeboot_action_resolution
+        RecoveryAction.FPS_30 -> R.string.safeboot_action_fps
+        RecoveryAction.FIT_PRESENTATION -> R.string.safeboot_action_presentation
+        RecoveryAction.ON_DEMAND_SHADERS -> R.string.safeboot_action_shaders
+        RecoveryAction.DISABLED_ADVANCED -> R.string.safeboot_action_advanced
+        RecoveryAction.CLEARED_PIPELINE_CACHE -> R.string.safeboot_action_cache
+    }

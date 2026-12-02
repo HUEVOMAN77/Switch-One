@@ -19,7 +19,13 @@ import com.nx.android.domain.GameProfilePreset
 
 import com.nx.android.domain.GameRef
 
+import com.nx.android.domain.BootLedgerEntry
+import com.nx.android.domain.BootLedgerRepository
+import com.nx.android.domain.BootOutcome
+import com.nx.android.domain.BootStage
+import com.nx.android.domain.FatalKind
 import com.nx.android.domain.GameTechnicalProfile
+import com.nx.android.domain.RecoveryAction
 
 import com.nx.android.domain.GameEntry
 
@@ -52,6 +58,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 
 import org.junit.Assert.assertNull
 
@@ -79,10 +86,10 @@ class GameDetailViewModelTest {
         try {
 
             val first = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options, FakeExportService(), 
-com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles)
+com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository())
 
             val second = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options, FakeExportService(), 
-com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles)
+com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository())
 
             store.put("detail-one", first)
 
@@ -145,7 +152,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
 
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options,
             FakeExportService(), com.nx.android.appstate.ExportState(), FakeApkMetaStore(),
-            Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, FakeProfileRepository())
+            Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, FakeProfileRepository(), FakeBootLedgerRepository())
 
         try {
 
@@ -203,7 +210,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(
             SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), FakeRunOptionsRepository(),
             FakeExportService(), com.nx.android.appstate.ExportState(), FakeApkMetaStore(),
-            Gamespec.Presence(home), { _ -> null }, FakeProfileRepository(),
+            Gamespec.Presence(home), { _ -> null }, FakeProfileRepository(), FakeBootLedgerRepository(),
         )
 
         try {
@@ -243,7 +250,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
 
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
-            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles)
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository())
 
         try {
 
@@ -298,7 +305,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository())
 
         try {
 
@@ -351,7 +358,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository())
 
         try {
 
@@ -392,6 +399,95 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
     }
 
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `safe mode applies the minimum profile and arms the boot`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val ledger = FakeBootLedgerRepository()
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), ledger)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"))
+            advanceUntilIdle()
+            vm.selectPreset(GameProfilePreset.QUALITY)
+            advanceUntilIdle()
+            assertEquals(GameProfilePreset.QUALITY, vm.uiState.value.gameProfile?.preset)
+
+            vm.prepareSafeMode()
+            advanceUntilIdle()
+
+            assertEquals(GameProfilePreset.COMPATIBILITY, vm.uiState.value.gameProfile?.preset)
+            assertEquals(30, vm.uiState.value.gameProfile?.fpsLimit)
+            assertTrue((vm.uiState.value.bootLedger?.safeModeArmedAt ?: 0L) > 0L)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `undoing a recovery brings back the previous profile`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val ledger = FakeBootLedgerRepository()
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), ledger)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"))
+            advanceUntilIdle()
+            vm.selectPreset(GameProfilePreset.QUALITY)
+            advanceUntilIdle()
+            // La recuperación cambió el perfil a Compatibilidad; el que
+            // había antes era Equilibrado.
+            val before = GameTechnicalProfile(titleId = TITLE_ONE, preset = GameProfilePreset.BALANCED)
+            ledger.recordRecovery(TITLE_ONE, before,
+                listOf(RecoveryAction.LOWERED_RESOLUTION, RecoveryAction.FPS_30), at = 2000L)
+
+            vm.undoRecovery()
+            advanceUntilIdle()
+
+            assertEquals(GameProfilePreset.BALANCED, vm.uiState.value.gameProfile?.preset)
+            assertTrue(vm.uiState.value.bootLedger?.recoveryDeclined == true)
+            assertTrue(vm.uiState.value.bootLedger?.canUndoRecovery == false)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `the boot ledger row shows when opening the detail`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val ledger = FakeBootLedgerRepository()
+        ledger.beginAttempt(TITLE_ONE, startedAt = 1000L, safeMode = false)
+        ledger.recordEnd(TITLE_ONE, startedAt = 1000L, stage = BootStage.SHADERS,
+            outcome = BootOutcome.CRASHED, endedAt = 2000L, elapsedMs = 1000L,
+            fatalKind = FatalKind.SHADER_COMPILE, fatalLine = "FATAL [vk] x")
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), ledger)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"))
+            advanceUntilIdle()
+            assertEquals(BootStage.SHADERS, vm.uiState.value.bootLedger?.lastStage)
+            assertEquals(BootOutcome.CRASHED, vm.uiState.value.bootLedger?.lastOutcome)
+            assertEquals(1000L, vm.uiState.value.bootLedger?.lastStartedAt)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+
     private class FakeRunOptionsRepository : RunOptionsRepository {
 
         val readPacks = mutableListOf<File>()
@@ -414,6 +510,54 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
             RunOptionsSnapshot(language = language, driver = driver, replay = replay,
                 menuButton = menuButton, movieFast = movieFast, externalDisplay = externalDisplay).also { values[pack.path] = it }
 
+    }
+
+    /** El libro de arranques por juego, en memoria: el falso del repositorio (Fase 3). */
+    private class FakeBootLedgerRepository : BootLedgerRepository {
+
+        private val stored = HashMap<String, BootLedgerEntry>()
+
+        override fun entryFor(titleId: String): BootLedgerEntry =
+            stored[titleId] ?: BootLedgerEntry(titleId = titleId)
+
+        override fun save(entry: BootLedgerEntry) {
+            if (entry.titleId.isNotEmpty()) stored[entry.titleId] = entry
+        }
+
+        override fun beginAttempt(titleId: String, startedAt: Long, safeMode: Boolean): BootLedgerEntry =
+            entryFor(titleId).withAttempt(startedAt, safeMode).also { save(it) }
+
+        override fun recordEnd(
+            titleId: String, startedAt: Long, stage: BootStage, outcome: BootOutcome,
+            endedAt: Long, elapsedMs: Long, fatalKind: FatalKind, fatalLine: String,
+        ): BootLedgerEntry =
+            entryFor(titleId).withEnd(startedAt, stage, outcome, endedAt, elapsedMs, fatalKind, fatalLine)
+                .also { save(it) }
+
+        override fun recordRecovery(
+            titleId: String, preRecoveryProfile: GameTechnicalProfile,
+            actions: List<RecoveryAction>, at: Long,
+        ): BootLedgerEntry =
+            entryFor(titleId).withRecovery(preRecoveryProfile, actions, at).also { save(it) }
+
+        override fun undoRecovery(titleId: String): GameTechnicalProfile? {
+            val current = stored[titleId] ?: return null
+            val pre = current.preRecovery ?: return null
+            save(current.withoutRecovery())
+            return pre
+        }
+
+        override fun armSafeMode(titleId: String, at: Long) {
+            save(entryFor(titleId).copy(safeModeArmedAt = at))
+        }
+
+        override fun consumeSafeModeArmed(titleId: String, now: Long): Boolean {
+            val current = stored[titleId] ?: return false
+            val armedAt = current.safeModeArmedAt
+            if (armedAt <= 0L) return false
+            save(current.copy(safeModeArmedAt = 0L))
+            return now - armedAt < com.nx.android.domain.BootTimeouts.SAFE_MODE_ARM_MS
+        }
     }
 
     /** Los perfiles por juego, en memoria: el falso del repositorio (sin preferencias). */

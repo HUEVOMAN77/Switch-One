@@ -122,6 +122,11 @@ import com.nx.android.domain.GameApkExport
 import com.nx.android.domain.GameProfilePreset
 import com.nx.android.domain.GameStatus
 import com.nx.android.domain.GameTechnicalProfile
+import com.nx.android.domain.BootLedgerEntry
+import com.nx.android.domain.BootOutcome
+import com.nx.android.domain.BootStage
+import com.nx.android.domain.DiagnosticReport
+import com.nx.android.domain.RecoveryAction
 import com.nx.android.domain.PresentationMode
 import com.nx.android.domain.ResolutionScale
 import com.nx.android.domain.ShaderMode
@@ -270,6 +275,7 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         viewModel::selectMod, viewModel::importMod, viewModel::deleteMod,
         viewModel::selectPreset, viewModel::updateProfile,
         viewModel::restoreRecommended, viewModel::restoreLastWorking, viewModel::markWorking,
+        viewModel::prepareSafeMode, viewModel::undoRecovery,
         actions, onGoBuilds, onRequest, onClose,
         navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible,
         onExportGamespec = onExportGamespec)
@@ -293,6 +299,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         onUpdateProfile: (GameTechnicalProfile) -> Unit,
                         onRestoreRecommended: () -> Unit, onRestoreLastWorking: () -> Unit,
                         onMarkWorking: () -> Unit,
+                        onPrepareSafeMode: () -> Unit, onUndoRecovery: () -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
                         onRequest: (PickerRequest) -> Unit, onClose: () -> Unit,
                         navActive: Boolean = false, onOpenAgent: () -> Unit = {},
@@ -336,6 +343,32 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
             experimental = e.pack?.status == "experimental",
         )
     }
+    // Fase 3: el informe de diagnóstico de este juego (etapa que falló, qué se
+    // recuperó, capacidades del teléfono, versión del juego). Sin rutas ni
+    // claves: solo lo que se ve aquí (ver DiagnosticReport).
+    val bootReportText = detailState.bootLedger?.let { entry ->
+        DiagnosticReport.build(
+            gameName = e.label,
+            titleId = titleId,
+            gameVersion = e.pack?.display ?: "",
+            entry = entry,
+            stageLabel = locale.str(bootStageString(entry.lastStage)),
+            outcomeLabel = locale.str(bootOutcomeString(entry.lastOutcome)),
+            recoveryLabels = entry.lastRecoveryActions.map { locale.str(recoveryActionString(it)) },
+            model = deviceCaps.model,
+            androidRelease = deviceCaps.androidRelease,
+            gpuRenderer = deviceCaps.glRenderer,
+            vulkanVersion = deviceCaps.vulkanVersionString(),
+            totalRamBytes = deviceCaps.totalRamBytes,
+            verdictLabel = locale.str(when (deviceCheck.verdict) {
+                DeviceCapabilityCheck.Verdict.COMPATIBLE -> R.string.devcap_verdict_compatible
+                DeviceCapabilityCheck.Verdict.LIMITED -> R.string.devcap_verdict_limited
+                DeviceCapabilityCheck.Verdict.COMPAT_MODE -> R.string.devcap_verdict_compat_mode
+                DeviceCapabilityCheck.Verdict.INCOMPATIBLE -> R.string.devcap_verdict_incompatible
+            }),
+            appVersion = actions.version(),
+        )
+    } ?: ""
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(DetailTab.OVERVIEW.ordinal) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -999,6 +1032,16 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                     onRestoreRecommended, onRestoreLastWorking, onMarkWorking,
                                     hasPack = ported != null)
                             }
+                            // Fase 3: arranque seguro (modo seguro, deshacer la
+                            // recuperación, informe de diagnóstico), debajo del
+                            // perfil técnico.
+                            SafeBootSection(detailState.bootLedger, bootReportText,
+                                hasPack = ported != null,
+                                onSafeMode = {
+                                    onPrepareSafeMode()
+                                    actions.onRunByTitleId(titleId)
+                                },
+                                onUndoRecovery = onUndoRecovery)
                             if (status == GameStatus.DONE && ported != null) {
                                 RunOptions(installedDrivers, detailState.runOptions, detailState.runOptionsFailure,
                                     detailState.fpsTarget,
@@ -1616,6 +1659,125 @@ private fun GameProfileSection(
         if (applyFailed) Hint(locale.str(R.string.game_profile_apply_failed), size = 11.sp)
         if (!hasPack) Hint(locale.str(R.string.game_profile_no_pack), size = 11.sp)
         Hint(locale.str(R.string.game_profile_applied_hint), size = 11.sp)
+    }
+}
+
+/** El texto de cada etapa de arranque (recursos `safeboot_stage_*`). */
+private fun bootStageString(stage: BootStage): Int = when (stage) {
+    BootStage.REQUESTED -> R.string.safeboot_stage_requested
+    BootStage.RUNTIME -> R.string.safeboot_stage_runtime
+    BootStage.SHADERS -> R.string.safeboot_stage_shaders
+    BootStage.FIRST_IMAGE -> R.string.safeboot_stage_first_image
+    BootStage.READY -> R.string.safeboot_stage_ready
+}
+
+/** El texto de cada resultado de arranque (recursos `safeboot_outcome_*`). */
+private fun bootOutcomeString(outcome: BootOutcome): Int = when (outcome) {
+    BootOutcome.UNKNOWN -> R.string.safeboot_outcome_unknown
+    BootOutcome.OK -> R.string.safeboot_outcome_ok
+    BootOutcome.CRASHED -> R.string.safeboot_outcome_crashed
+    BootOutcome.STALLED -> R.string.safeboot_outcome_stalled
+    BootOutcome.ABANDONED -> R.string.safeboot_outcome_abandoned
+    BootOutcome.FAILED -> R.string.safeboot_outcome_failed
+}
+
+/** El texto de cada cambio de recuperación (recursos `safeboot_action_*`). */
+private fun recoveryActionString(action: RecoveryAction): Int = when (action) {
+    RecoveryAction.RESTORED_LAST_WORKING -> R.string.safeboot_action_restored
+    RecoveryAction.SAFE_PRESET -> R.string.safeboot_action_preset
+    RecoveryAction.LOWERED_RESOLUTION -> R.string.safeboot_action_resolution
+    RecoveryAction.FPS_30 -> R.string.safeboot_action_fps
+    RecoveryAction.FIT_PRESENTATION -> R.string.safeboot_action_presentation
+    RecoveryAction.ON_DEMAND_SHADERS -> R.string.safeboot_action_shaders
+    RecoveryAction.DISABLED_ADVANCED -> R.string.safeboot_action_advanced
+    RecoveryAction.CLEARED_PIPELINE_CACHE -> R.string.safeboot_action_cache
+}
+
+/**
+ * Arranque seguro (Fase 3): el último arranque de este juego, el modo seguro
+ * (valores mínimos para este arranque), deshacer la recuperación automática
+ * y el informe de diagnóstico (ver y compartir).
+ *
+ * El modo seguro aplica el preajuste de Compatibilidad y lanza el juego en
+ * el mismo toque. Deshacer solo aparece cuando hay una recuperación que
+ * deshacer; el informe solo cuando hay un arranque registrado. Nada de esto
+ * toca otros juegos: el libro y el perfil son por Title ID.
+ */
+@Composable
+private fun SafeBootSection(
+    ledger: BootLedgerEntry?,
+    reportText: String,
+    hasPack: Boolean,
+    onSafeMode: () -> Unit,
+    onUndoRecovery: () -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    val context = LocalContext.current
+    var showReport by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.safeboot_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.safeboot_hint), size = 11.sp)
+        if (ledger == null || ledger.isEmpty) {
+            Hint(locale.str(R.string.safeboot_never), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.safeboot_last_boot,
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(ledger.lastStartedAt)),
+                locale.str(bootStageString(ledger.lastStage)),
+                locale.str(bootOutcomeString(ledger.lastOutcome))), size = 11.sp)
+            if (ledger.lastRecoveryActions.isNotEmpty()) {
+                Hint(locale.str(R.string.safeboot_last_recovery,
+                    ledger.lastRecoveryActions.joinToString(", ") { locale.str(recoveryActionString(it)) }),
+                    size = 11.sp)
+            }
+            if (ledger.consecutiveRecoveries > 0) {
+                Hint(locale.str(R.string.safeboot_consecutive, ledger.consecutiveRecoveries), size = 11.sp)
+            }
+        }
+        QuietButton(locale.str(R.string.safeboot_safe_mode), onClick = onSafeMode,
+            modifier = Modifier.fillMaxWidth(), enabled = hasPack)
+        Hint(locale.str(R.string.safeboot_safe_mode_hint), size = 11.sp)
+        QuietButton(locale.str(R.string.safeboot_undo), onClick = onUndoRecovery,
+            modifier = Modifier.fillMaxWidth(), enabled = ledger?.canUndoRecovery == true)
+        if (ledger?.canUndoRecovery != true) Hint(locale.str(R.string.safeboot_no_recovery), size = 11.sp)
+        QuietButton(locale.str(R.string.safeboot_report), onClick = { showReport = true },
+            modifier = Modifier.fillMaxWidth(), enabled = ledger != null && !ledger.isEmpty)
+    }
+    if (showReport) {
+        AlertDialog(
+            onDismissRequest = { showReport = false },
+            modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth(),
+            title = {
+                Text(locale.str(R.string.safeboot_report_title), fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(reportText, style = MaterialTheme.typography.bodyMedium)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, locale.str(R.string.safeboot_report_share_subject))
+                        putExtra(Intent.EXTRA_TEXT, reportText)
+                    }
+                    try {
+                        context.startActivity(
+                            Intent.createChooser(send, locale.str(R.string.safeboot_report_share_title)))
+                    } catch (_: ActivityNotFoundException) {
+                        // Sin app para compartir: el informe ya se ve en el diálogo.
+                    }
+                }) {
+                    Text(locale.str(R.string.safeboot_report_share))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReport = false }) {
+                    Text(locale.str(R.string.common_cancel))
+                }
+            },
+        )
     }
 }
 
