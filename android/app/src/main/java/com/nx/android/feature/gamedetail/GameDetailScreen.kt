@@ -59,8 +59,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import com.nx.android.core.ui.components.CompatCard
+import com.nx.android.core.ui.components.DeviceCheckCard
+import com.nx.android.data.DeviceCapabilitiesStore
 import com.nx.android.data.DeviceCapsReader
+import com.nx.android.data.PrefsStore
 import com.nx.android.domain.CompatibilityCheck
+import com.nx.android.domain.DeviceCapabilityCheck
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -313,6 +317,21 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
             profile = lib.profileOf(titleId),
             info = null,
             caps = caps,
+            selectedDriverIsTurnip = selectedTurnip,
+            experimental = e.pack?.status == "experimental",
+        )
+    }
+    // Fase 2: el diagnóstico de capacidades (modelo, GPU, Vulkan, RAM, pantalla)
+    // contra lo que pide este juego y su perfil técnico. Se lee de la caché
+    // (la primera vez sondea el teléfono) y se vuelve a calcular cuando cambia
+    // el perfil técnico: activar "Intentar con Vulkan 1.1" cambia el veredicto.
+    // Solo informa: el botón de ejecutar no lee este resultado.
+    val deviceCaps = remember { DeviceCapabilitiesStore(PrefsStore(context)).get(context) }
+    val deviceCheck = remember(titleId, selectedDriver, e.pack?.status, detailState.gameProfile) {
+        DeviceCapabilityCheck.check(
+            profile = lib.profileOf(titleId),
+            technicalProfile = detailState.gameProfile,
+            caps = deviceCaps,
             selectedDriverIsTurnip = selectedTurnip,
             experimental = e.pack?.status == "experimental",
         )
@@ -917,6 +936,9 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                           // Switch One: el chequeo de compatibilidad — la chapita del detalle:
                           // si este juego va a correr en este teléfono.
                           CompatCard(compat, modifier = Modifier.fillMaxWidth())
+                          // Fase 2: el diagnóstico de capacidades del teléfono contra
+                          // lo que pide este juego (debajo del chequeo de siempre).
+                          DeviceCheckCard(deviceCheck, modifier = Modifier.fillMaxWidth())
                           // Fase 1: el perfil pide intentar con Vulkan 1.1 aunque el
                           // chequeo diga que no corre (el veredicto no cambia: es
                           // la elección del jugador, no una promesa).

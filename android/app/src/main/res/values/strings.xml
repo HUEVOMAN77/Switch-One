@@ -1010,4 +1010,35 @@
     <string name="agent_copied">Copied</string>
     <string name="agent_panel_collapse">Collapse the assistant</string>
     <string name="agent_panel_expand">Open the full chat</string>
+    <!-- Fase 2: diagnóstico de capacidades del teléfono (DeviceCapabilityCheck) -->
+    <string name="devcap_title">What this phone can do</string>
+    <string name="devcap_verdict_compatible">Compatible</string>
+    <string name="devcap_verdict_limited">Compatible, with limits</string>
+    <string name="devcap_verdict_compat_mode">Needs compatibility mode</string>
+    <string name="devcap_verdict_incompatible">Not compatible</string>
+    <string name="devcap_missing_title">What is missing</string>
+    <string name="devcap_missing_vulkan13">Vulkan 1.3 (this phone has %1$s)</string>
+    <string name="devcap_missing_bc">BC texture compression: the host decodes them on the CPU instead</string>
+    <string name="devcap_missing_dynrender">Dynamic rendering or imageless framebuffers: without either, the host cannot start</string>
+    <string name="devcap_missing_ram">RAM: %1$s</string>
+    <string name="devcap_missing_space">Free space: %1$s</string>
+    <string name="devcap_missing_arm64">64-bit (arm64)</string>
+    <string name="devcap_unverified_title">Could not be checked</string>
+    <string name="devcap_unverified_vulkan13">Whether this phone has Vulkan 1.3</string>
+    <string name="devcap_unverified_bc">Whether the GPU compresses BC textures</string>
+    <string name="devcap_unverified_dynrender">Whether the driver has dynamic rendering or imageless framebuffers</string>
+    <string name="devcap_unverified_abi">Whether this phone is 64-bit</string>
+    <string name="devcap_unverified_turnip">Whether the installed Turnip fits this GPU (the host checks it when the game starts)</string>
+    <string name="devcap_unverified_gpu">Which GPU this phone has</string>
+    <string name="devcap_note_turnip_only">This game needs Vulkan 1.3: it only runs with Turnip, in compatibility mode.</string>
+    <string name="devcap_note_try_vulkan11">It will be tried with the system driver (Vulkan 1.1): it may fail or look wrong.</string>
+    <string name="devcap_note_turnip_not_for_gpu">Turnip only runs on Adreno: on this GPU there is no driver route to Vulkan 1.3.</string>
+    <string name="devcap_note_mali">This phone is Mali: some game has shown drawing issues on Mali.</string>
+    <string name="devcap_note_powervr">This phone is PowerVR: it is less tested than Adreno and Mali.</string>
+    <string name="devcap_note_xclipse">This phone is Xclipse: it is less tested than Adreno and Mali.</string>
+    <string name="devcap_note_unknown_gpu">The GPU could not be identified, so the Turnip route cannot be confirmed.</string>
+    <string name="devcap_note_adreno6xx">Adreno 6xx: its factory driver is Vulkan 1.1; Turnip is the route to 1.3.</string>
+    <string name="devcap_note_imageless_only">No dynamic rendering: passes use render pass objects.</string>
+    <string name="devcap_recommended_preset">Recommended for this phone: %1$s</string>
+    <string name="devcap_never_blocks">This only informs: it never stops a game from starting.</string>
 </resources>

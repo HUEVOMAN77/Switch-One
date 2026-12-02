@@ -212,6 +212,30 @@ class GameTechnicalProfileTest {
         assertEquals(0, ShaderMode.ON_DEMAND.warmMaxValue)
     }
 
+    // Fase 2: el recomendado con un preajuste pedido (el del teléfono).
+    @Test
+    fun `the recommended profile takes the requested preset`() {
+        val quality = GameTechnicalProfile.recommended(TITLE_ONE, "1.2.1", GameProfilePreset.QUALITY)
+
+        assertEquals(TITLE_ONE, quality.titleId)
+        assertEquals("1.2.1", quality.gameVersion)
+        assertEquals(GameProfilePreset.QUALITY, quality.preset)
+        assertEquals(ResolutionScale.OFF, quality.resolutionScale)
+        assertEquals(0, quality.fpsLimit)
+        assertEquals(ShaderMode.PRELOAD, quality.shaderMode)
+        assertTrue(quality.advancedFeatures)
+        assertNull(quality.lastWorking)
+    }
+
+    @Test
+    fun `the recommended profile without a preset is still compatibility`() {
+        val p = GameTechnicalProfile.recommended(TITLE_ONE, "1.2.1")
+
+        assertEquals(GameProfilePreset.COMPATIBILITY, p.preset)
+        assertEquals(ResolutionScale.LOW, p.resolutionScale)
+        assertEquals(30, p.fpsLimit)
+    }
+
     private companion object {
         const val TITLE_ONE = "0100000000010000"
         const val TITLE_TWO = "010015100B514000"
