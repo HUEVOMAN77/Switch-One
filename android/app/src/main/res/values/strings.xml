@@ -1224,7 +1224,7 @@
     <string name="comptest_clear">Forget test reports</string>
     <!-- Fase 6 de "Fases 1 a 10": recomendaciones por dispositivo. -->
     <string name="devrec_title">Recommendations for this phone</string>
-    <string name="devrec_hint">Settings for THIS phone, not for every Vulkan 1.1 phone: each recommendation only shows when this phone's own history backs it (tests and last attempts saved here). The rules are editable data, not fixed conditions in the code.</string>
+    <string name="devrec_hint">Settings for THIS phone, not for every Vulkan 1.1 phone: each recommendation only shows when this phone\'s own history backs it (tests and last attempts saved here). The rules are editable data, not fixed conditions in the code.</string>
     <string name="devrec_no_recommendations">No recommendations for this phone yet: with no local history (tests or recorded attempts) nothing is suggested. The selector recommendation above still applies.</string>
     <string name="devrec_reason">Why: %1$s</string>
     <string name="devrec_evidence">Local backing: %1$s</string>
