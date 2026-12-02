@@ -106,7 +106,8 @@ fun BuildsRoute(viewModel: BuildsViewModel, keys: String, envReady: Boolean,
     val locale = LocalAppLocale.current
     // Switch One: lo que este teléfono tiene (Vulkan, Turnip, RAM, espacio): se lee una
     // sola vez al entrar a la página y se pasa hacia abajo, hasta la tarjeta del juego.
-    val caps = remember { DeviceCapsReader.read(LocalContext.current) }
+    val context = LocalContext.current
+    val caps = remember { DeviceCapsReader.read(context) }
     LaunchedEffect(uiState.running) { if (uiState.running) viewModel.buildStarted() }
     // 档案：玩家可能刚导入过，进页面时读一次回执
     LaunchedEffect(Unit) { viewModel.refreshProfiles() }
@@ -120,8 +121,8 @@ fun BuildsRoute(viewModel: BuildsViewModel, keys: String, envReady: Boolean,
             null -> Unit
         }
     }
-    BuildsScreen(viewModel.library, viewModel, uiState, keys, envReady, actions, onRequest, onLog,
-        caps = caps,
+    BuildsScreen(viewModel.library, viewModel, uiState, keys, envReady, actions,
+        caps = caps, onRequest = onRequest, onLog = onLog,
         onImportProfiles = onOpenProfiles, onOpenGameList = onOpenGameList,
         onOpenAgent = onOpenAgent, onOpenSettings = onOpenSettings, agentVisible = agentVisible)
 }
