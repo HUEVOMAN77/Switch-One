@@ -62,9 +62,12 @@ import com.nx.android.core.ui.components.CompatCard
 import com.nx.android.core.ui.components.DeviceCheckCard
 import com.nx.android.data.DeviceCapabilitiesStore
 import com.nx.android.data.DeviceCapsReader
+import com.nx.android.data.MemoryReader
 import com.nx.android.data.PrefsStore
 import com.nx.android.domain.CompatibilityCheck
 import com.nx.android.domain.DeviceCapabilityCheck
+import com.nx.android.domain.MemoryCheck
+import com.nx.android.domain.MemorySnapshot
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -364,6 +367,34 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         }
     }
     LaunchedEffect(cacheKey) { cacheKey?.let { onRefreshShaderCache(it) } }
+    // Fase 2 de "Fases 1 a 10": la memoria de ahora mismo (RAM libre y
+    // total, si Android marca poca memoria, espacio libre) y el temporal
+    // sin terminar del paquete. Se lee una sola vez al abrir el detalle y
+    // se vuelve a leer el temporal cuando cambia la inspección de la caché
+    // (al limpiar, el `.tmp` ya no está). La recomendación de preajuste
+    // sale de aquí ([MemoryCheck.advise]) y se muestra en la vista general,
+    // junto al chequeo de compatibilidad.
+    val liveMemory = remember(titleId) { MemoryReader.read(context) }
+    val memoryTempBytes = remember(titleId, e.pack?.pack, detailState.shaderCache) {
+        MemoryReader.tempBytes(e.pack?.pack)
+    }
+    val memorySnapshot = remember(liveMemory, memoryTempBytes, detailState.shaderCache,
+        detailState.totalShaderCacheBytes) {
+        MemorySnapshot(
+            availRamBytes = liveMemory.availRamBytes,
+            totalRamBytes = liveMemory.totalRamBytes,
+            lowMemory = liveMemory.lowMemory,
+            freeSpaceBytes = liveMemory.freeSpaceBytes,
+            thisGameCacheBytes = detailState.shaderCache
+                ?.takeIf { it.status != ShaderCacheStatus.MISSING && it.status != ShaderCacheStatus.UNKNOWN }
+                ?.sizeBytes ?: 0L,
+            totalCachesBytes = detailState.totalShaderCacheBytes,
+            tempBytes = memoryTempBytes,
+        )
+    }
+    val memoryAdvice = remember(memorySnapshot, detailState.gameProfile?.preset) {
+        MemoryCheck.advise(memorySnapshot, detailState.gameProfile?.preset)
+    }
     // Fase 3: el informe de diagnóstico de este juego (etapa que falló, qué se
     // recuperó, capacidades del teléfono, versión del juego). Sin rutas ni
     // claves: solo lo que se ve aquí (ver DiagnosticReport).
@@ -398,6 +429,12 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(DetailTab.OVERVIEW.ordinal) }
     var menuOpen by remember { mutableStateOf(false) }
+    // Fase 2 de "Fases 1 a 10": la recomendación de memoria que el jugador
+    // descartó (vuelve a aparecer si cambia el preajuste o se abre otro
+    // juego; si ya se aplicó, no hay nada que recomendar).
+    var memoryAdviceDismissed by rememberSaveable(titleId, detailState.gameProfile?.preset) {
+        mutableStateOf(false)
+    }
     // 导出 AI 修复包：这一局有档案才给这个条目，二次确认后才导出
     var exportFixConfirm by remember { mutableStateOf(false) }
     if (exportFixConfirm) {
@@ -998,6 +1035,18 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                           // Fase 2: el diagnóstico de capacidades del teléfono contra
                           // lo que pide este juego (debajo del chequeo de siempre).
                           DeviceCheckCard(deviceCheck, modifier = Modifier.fillMaxWidth())
+                          // Fase 2 de "Fases 1 a 10": la memoria de ahora
+                          // mismo (RAM libre, espacio, cachés) y la
+                          // recomendación de preajuste con su razón, junto
+                          // al chequeo de compatibilidad. Aceptarla cambia
+                          // solo el perfil de este juego; descartarla la
+                          // esconde hasta cambiar de preajuste o de juego.
+                          MemorySection(memorySnapshot, memoryAdvice,
+                              hasPack = ported != null,
+                              dismissed = memoryAdviceDismissed,
+                              onDismiss = { memoryAdviceDismissed = true },
+                              onApplyPreset = onSelectPreset,
+                              onClearCache = onClearShaderCache)
                           // Fase 1: el perfil pide intentar con Vulkan 1.1 aunque el
                           // chequeo diga que no corre (el veredicto no cambia: es
                           // la elección del jugador, no una promesa).
@@ -1824,6 +1873,127 @@ private fun shaderCacheStatusString(status: ShaderCacheStatus): Int = when (stat
     ShaderCacheStatus.LEGACY -> R.string.shadercache_status_legacy
     ShaderCacheStatus.MISSING -> R.string.shadercache_missing
     ShaderCacheStatus.UNKNOWN -> R.string.shadercache_status_unknown
+}
+
+/**
+ * La memoria (Fase 2 de "Fases 1 a 10"): la RAM libre y total, el espacio
+ * libre y las cachés de los juegos, con la recomendación de preajuste y la
+ * oferta de limpieza. Se muestra en la vista general, junto al chequeo de
+ * compatibilidad, antes de arrancar el juego.
+ *
+ * La recomendación solo se aplica si el jugador la acepta (cambia solo el
+ * perfil de ESTE juego, por el camino de siempre: `onApplyPreset`) y se
+ * puede descartar. La limpieza es solo la caché de sombreadores de este
+ * juego (la de la Fase 1) y siempre pide confirmación: nunca se borra
+ * nada solo, nunca se tocan las partidas, el paquete de sombreadores, las
+ * cachés de otros juegos ni los procesos de otras apps.
+ */
+@Composable
+private fun MemorySection(
+    snapshot: MemorySnapshot,
+    advice: MemoryCheck.Advice,
+    hasPack: Boolean,
+    dismissed: Boolean,
+    onDismiss: () -> Unit,
+    onApplyPreset: (GameProfilePreset) -> Unit,
+    onClearCache: () -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    var cleanupConfirm by remember { mutableStateOf(false) }
+    if (cleanupConfirm) {
+        AlertDialog(
+            onDismissRequest = { cleanupConfirm = false },
+            title = { Text(locale.str(R.string.memory_cleanup_confirm_title)) },
+            text = {
+                Text(locale.str(R.string.memory_cleanup_confirm,
+                    formatCacheSize(advice.cleanupBytes)),
+                    style = MaterialTheme.typography.bodyMedium)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    cleanupConfirm = false
+                    onClearCache()
+                }) { Text(locale.str(R.string.memory_cleanup_confirm_yes)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { cleanupConfirm = false }) {
+                    Text(locale.str(R.string.memory_cleanup_cancel))
+                }
+            },
+        )
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.memory_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.memory_hint), size = 11.sp)
+        if (snapshot.totalRamBytes > 0L) {
+            Hint(locale.str(R.string.memory_ram,
+                formatCacheSize(snapshot.availRamBytes),
+                formatCacheSize(snapshot.totalRamBytes)), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.memory_ram_unknown), size = 11.sp)
+        }
+        if (snapshot.lowMemory) Hint(locale.str(R.string.memory_low_memory), size = 11.sp)
+        if (snapshot.freeSpaceBytes > 0L) {
+            Hint(locale.str(R.string.memory_space,
+                formatCacheSize(snapshot.freeSpaceBytes)), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.memory_space_unknown), size = 11.sp)
+        }
+        if (snapshot.thisGameCacheBytes > 0L) {
+            Hint(locale.str(R.string.memory_cache_this_game,
+                formatCacheSize(snapshot.thisGameCacheBytes)), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.memory_cache_this_game_none), size = 11.sp)
+        }
+        if (snapshot.totalCachesBytes > 0L) {
+            Hint(locale.str(R.string.memory_cache_total,
+                formatCacheSize(snapshot.totalCachesBytes)), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.memory_cache_total_none), size = 11.sp)
+        }
+        if (snapshot.tempBytes > 0L) Hint(locale.str(R.string.memory_tmp_note), size = 11.sp)
+        if (advice.reasons.isEmpty()) {
+            Hint(locale.str(R.string.memory_ok), size = 11.sp)
+        }
+        val recommended = advice.recommendedPreset
+        if (recommended != null && !dismissed) {
+            Text(locale.str(R.string.memory_recommend_title),
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            advice.reasons.forEach { reason ->
+                when (reason) {
+                    MemoryCheck.Reason.LOW_FREE_RAM -> Hint(locale.str(
+                        R.string.memory_recommend_reason_low_free_ram,
+                        formatCacheSize(snapshot.availRamBytes)), size = 11.sp)
+                    MemoryCheck.Reason.LOW_MEMORY_FLAG ->
+                        Hint(locale.str(R.string.memory_low_memory), size = 11.sp)
+                    MemoryCheck.Reason.LOW_TOTAL_RAM -> Hint(locale.str(
+                        R.string.memory_recommend_reason_low_total_ram,
+                        formatCacheSize(snapshot.totalRamBytes)), size = 11.sp)
+                    MemoryCheck.Reason.LOW_SPACE -> Hint(locale.str(
+                        R.string.memory_recommend_reason_low_space,
+                        formatCacheSize(snapshot.freeSpaceBytes)), size = 11.sp)
+                    // Las razones de limpieza no son razones de preajuste:
+                    // la oferta de limpieza las dice en su propio renglón.
+                    MemoryCheck.Reason.LARGE_CACHE,
+                    MemoryCheck.Reason.LARGE_TOTAL_CACHES -> { }
+                }
+            }
+            QuietButton(locale.str(R.string.memory_apply),
+                onClick = { onApplyPreset(recommended) },
+                modifier = Modifier.fillMaxWidth())
+            QuietButton(locale.str(R.string.memory_dismiss),
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth())
+        }
+        if (advice.suggestCleanup && hasPack) {
+            Hint(locale.str(R.string.memory_cleanup_offer,
+                formatCacheSize(advice.cleanupBytes)), size = 11.sp)
+            QuietButton(locale.str(R.string.memory_cleanup_button),
+                onClick = { cleanupConfirm = true },
+                modifier = Modifier.fillMaxWidth())
+        }
+    }
 }
 
 private fun SafeBootSection(

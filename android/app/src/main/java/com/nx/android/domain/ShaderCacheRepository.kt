@@ -16,6 +16,13 @@ interface ShaderCacheRepository {
     /** El registro de este juego, o null si nunca se inspeccionó su caché. */
     fun recordFor(titleId: String): ShaderCacheRecord?
 
+    /**
+     * Todos los registros (Fase 2 de "Fases 1 a 10": la memoria suma los
+     * tamaños de las cachés de todos los juegos). Vacío cuando ningún juego
+     * se inspeccionó todavía.
+     */
+    fun allRecords(): List<ShaderCacheRecord>
+
     /** Guarda (o actualiza) el registro de un juego. */
     fun save(record: ShaderCacheRecord)
 

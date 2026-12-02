@@ -31,6 +31,8 @@ import com.nx.android.domain.GameProfilePreset
 
 import com.nx.android.domain.GameTechnicalProfile
 
+import com.nx.android.domain.MemoryCheck
+
 import com.nx.android.domain.BootLedgerEntry
 
 import com.nx.android.domain.BootLedgerRepository
@@ -119,6 +121,14 @@ data class GameDetailUiState(
     /** La última limpieza de la caché falló (el archivo sigue ahí). */
 
     val shaderCacheClearFailed: Boolean = false,
+
+    /**
+     * Lo que suman las cachés de sombreadores de TODOS los juegos (Fase 2
+     * de "Fases 1 a 10": los registros de la Fase 1, 0 cuando ningún juego
+     * se inspeccionó todavía). La sección de memoria lo muestra junto a la
+     * caché de este juego.
+     */
+    val totalShaderCacheBytes: Long = 0L,
 
 )
 
@@ -261,6 +271,10 @@ class GameDetailViewModel @Inject constructor(
                     ShaderCacheInfo.fromRecord(it, System.currentTimeMillis())
                 },
                 shaderCacheClearFailed = false,
+                // Fase 2 de "Fases 1 a 10": lo que suman las cachés de todos
+                // los juegos (sus registros; un juego sin registro no suma).
+                totalShaderCacheBytes = MemoryCheck.totalCacheBytes(
+                    shaderCacheRepository.allRecords()),
             )
         }
 
@@ -475,7 +489,13 @@ menuButton, movieFast, value)
             if (info.record != null) shaderCacheRepository.save(info.record)
             else shaderCacheRepository.remove(titleId)
             if (mutableUiState.value.titleId == titleId) {
-                mutableUiState.value = mutableUiState.value.copy(shaderCache = info)
+                mutableUiState.value = mutableUiState.value.copy(
+                    shaderCache = info,
+                    // Fase 2 de "Fases 1 a 10": el total cambia si la
+                    // inspección guardó o borró un registro.
+                    totalShaderCacheBytes = MemoryCheck.totalCacheBytes(
+                        shaderCacheRepository.allRecords()),
+                )
             }
         }
     }
@@ -500,7 +520,12 @@ menuButton, movieFast, value)
         shaderCacheRepository.remove(titleId)
         mutableUiState.value = mutableUiState.value.copy(
             shaderCache = ShaderCacheInfo.missing(titleId),
-            shaderCacheClearFailed = false)
+            shaderCacheClearFailed = false,
+            // Fase 2 de "Fases 1 a 10": sin el registro de este juego, el
+            // total baja lo que pesaba su caché.
+            totalShaderCacheBytes = MemoryCheck.totalCacheBytes(
+                shaderCacheRepository.allRecords()),
+        )
     }
 
     /**
