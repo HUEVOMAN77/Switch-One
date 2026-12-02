@@ -1238,4 +1238,36 @@
     <string name="compatdb_outcome_crash_shaders">Cierre durante shaders</string>
     <string name="compatdb_outcome_crash_memory">Cierre por memoria</string>
     <string name="compatdb_outcome_not_compatible">No compatible</string>
+    <!-- Fase 5 de "Fases 1 a 10": la prueba automática de compatibilidad -->
+    <string name="comptest_title">Prueba de compatibilidad</string>
+    <string name="comptest_hint">Arranca el juego una vez y observa el arranque: primera imagen, tiempo de arranque, sombreadores compilados y memoria usada. Solo observa: nunca toca los controles ni juega por ustedes.</string>
+    <string name="comptest_local_only">Nada sale del teléfono: el informe se guarda solo aquí.</string>
+    <string name="comptest_run">Probar este juego</string>
+    <string name="comptest_run_hint">Arranca el juego una vez con la configuración actual (60 segundos como mucho).</string>
+    <string name="comptest_running">Probando…</string>
+    <string name="comptest_running_stage">Etapa: %1$s</string>
+    <string name="comptest_running_deadline">La prueba se corta sola a los 60 segundos.</string>
+    <string name="comptest_cancel">Cancelar la prueba</string>
+    <string name="comptest_cancel_hint">Cancelar solo deja de observar: el juego sigue como siempre y no se borra nada.</string>
+    <string name="comptest_no_preset">Todavía no hay configuración: elijan un preajuste primero.</string>
+    <string name="comptest_compare_title">Comparar por preajuste</string>
+    <string name="comptest_compare_hint">El último informe de cada preajuste, con el mismo formato.</string>
+    <string name="comptest_no_report">Sin prueba todavía.</string>
+    <string name="comptest_outcome">Resultado: %1$s</string>
+    <string name="comptest_outcome_passed">Arrancó bien</string>
+    <string name="comptest_outcome_failed">No arrancó</string>
+    <string name="comptest_outcome_timed_out">No arrancó en 60 segundos</string>
+    <string name="comptest_stage">Etapa alcanzada: %1$s</string>
+    <string name="comptest_first_image">Primera imagen: %1$s</string>
+    <string name="comptest_first_image_none">Sin primera imagen.</string>
+    <string name="comptest_boot_time">Tiempo de arranque: %1$s</string>
+    <string name="comptest_shaders">Sombreadores compilados: %1$s</string>
+    <string name="comptest_shaders_of">Sombreadores compilados: %1$s de %2$s</string>
+    <string name="comptest_presents">Imágenes mostradas: %1$s</string>
+    <string name="comptest_memory">RAM usada (aprox.): %1$s</string>
+    <string name="comptest_memory_unknown">RAM usada desconocida.</string>
+    <string name="comptest_cache_growth">La caché creció: %1$s</string>
+    <string name="comptest_fatal">Qué falló: %1$s</string>
+    <string name="comptest_tested_on">Probado el %1$s</string>
+    <string name="comptest_clear">Olvidar los informes</string>
 </resources>

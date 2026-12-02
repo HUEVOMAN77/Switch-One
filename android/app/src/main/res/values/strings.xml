@@ -1190,4 +1190,36 @@
     <string name="compatdb_outcome_crash_shaders">Closes during shaders</string>
     <string name="compatdb_outcome_crash_memory">Closes for lack of memory</string>
     <string name="compatdb_outcome_not_compatible">Not compatible</string>
+    <!-- Phase 5 of "Fases 1 a 10": the automatic compatibility test -->
+    <string name="comptest_title">Compatibility test</string>
+    <string name="comptest_hint">Starts the game once and watches the boot: first image, boot time, shaders built and memory used. It only watches: it never touches the controls and never plays for you.</string>
+    <string name="comptest_local_only">Nothing leaves the phone: the report is saved only here.</string>
+    <string name="comptest_run">Test this game</string>
+    <string name="comptest_run_hint">Runs the game once with the current setup (60 seconds at most).</string>
+    <string name="comptest_running">Testing…</string>
+    <string name="comptest_running_stage">Stage: %1$s</string>
+    <string name="comptest_running_deadline">The test ends on its own at 60 seconds.</string>
+    <string name="comptest_cancel">Cancel the test</string>
+    <string name="comptest_cancel_hint">Cancelling only stops watching: the game keeps running as usual and nothing is deleted.</string>
+    <string name="comptest_no_preset">No setup yet: pick a preset first.</string>
+    <string name="comptest_compare_title">Compare by preset</string>
+    <string name="comptest_compare_hint">The latest report for each preset, in the same format.</string>
+    <string name="comptest_no_report">No test yet.</string>
+    <string name="comptest_outcome">Result: %1$s</string>
+    <string name="comptest_outcome_passed">Booted fine</string>
+    <string name="comptest_outcome_failed">Did not boot</string>
+    <string name="comptest_outcome_timed_out">Did not boot in 60 seconds</string>
+    <string name="comptest_stage">Stage reached: %1$s</string>
+    <string name="comptest_first_image">First image: %1$s</string>
+    <string name="comptest_first_image_none">No first image.</string>
+    <string name="comptest_boot_time">Boot time: %1$s</string>
+    <string name="comptest_shaders">Shaders built: %1$s</string>
+    <string name="comptest_shaders_of">Shaders built: %1$s of %2$s</string>
+    <string name="comptest_presents">Images shown: %1$s</string>
+    <string name="comptest_memory">RAM used (approx.): %1$s</string>
+    <string name="comptest_memory_unknown">RAM used unknown.</string>
+    <string name="comptest_cache_growth">Shader cache grew: %1$s</string>
+    <string name="comptest_fatal">What failed: %1$s</string>
+    <string name="comptest_tested_on">Tested on %1$s</string>
+    <string name="comptest_clear">Forget test reports</string>
 </resources>

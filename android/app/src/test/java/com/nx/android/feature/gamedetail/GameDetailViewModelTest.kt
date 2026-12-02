@@ -27,6 +27,12 @@ import com.nx.android.domain.CompatDbEntry
 import com.nx.android.domain.CompatDbOutcome
 import com.nx.android.domain.CompatDbRepository
 import com.nx.android.domain.CompatGraphicsIssue
+import com.nx.android.domain.CompatTest
+import com.nx.android.domain.CompatTestOutcome
+import com.nx.android.domain.CompatTestReport
+import com.nx.android.domain.CompatTestRepository
+import com.nx.android.domain.CompatTestSession
+import com.nx.android.domain.CompatTestStore
 import com.nx.android.domain.FatalKind
 import com.nx.android.domain.GameTechnicalProfile
 import com.nx.android.domain.RecoveryAction
@@ -97,10 +103,10 @@ class GameDetailViewModelTest {
         try {
 
             val first = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options, FakeExportService(), 
-com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository())
+com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
 
             val second = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options, FakeExportService(), 
-com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository())
+com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
 
             store.put("detail-one", first)
 
@@ -163,7 +169,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
 
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options,
             FakeExportService(), com.nx.android.appstate.ExportState(), FakeApkMetaStore(),
-            Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository())
+            Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
 
         try {
 
@@ -221,7 +227,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(
             SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), FakeRunOptionsRepository(),
             FakeExportService(), com.nx.android.appstate.ExportState(), FakeApkMetaStore(),
-            Gamespec.Presence(home), { _ -> null }, FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(),
+            Gamespec.Presence(home), { _ -> null }, FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository(),
         )
 
         try {
@@ -261,7 +267,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
 
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
-            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
 
         try {
 
@@ -316,7 +322,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
 
         try {
 
@@ -369,7 +375,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
 
         try {
 
@@ -417,7 +423,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()
@@ -459,7 +465,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()
@@ -494,7 +500,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()
@@ -542,7 +548,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()
@@ -581,7 +587,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()
@@ -619,7 +625,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()
@@ -658,7 +664,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()
@@ -687,7 +693,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()
@@ -724,7 +730,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()
@@ -748,7 +754,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), caches, FakeCompatDbRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), caches, FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
             advanceUntilIdle()
@@ -775,7 +781,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, one, "1.2.1")
             advanceUntilIdle()
@@ -803,7 +809,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), caches, FakeCompatDbRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), caches, FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
             advanceUntilIdle()
@@ -833,7 +839,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), caches, FakeCompatDbRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), caches, FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
             advanceUntilIdle()
@@ -864,7 +870,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), caches, FakeCompatDbRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), caches, FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, one, "1.2.1")
             advanceUntilIdle()
@@ -896,7 +902,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), db)
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), db, FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
             advanceUntilIdle()
@@ -925,7 +931,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), db)
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), db, FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
             advanceUntilIdle()
@@ -967,7 +973,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), db)
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), db, FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
             advanceUntilIdle()
@@ -1005,7 +1011,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), db)
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), db, FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
             advanceUntilIdle()
@@ -1032,7 +1038,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), db)
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), db, FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
             advanceUntilIdle()
@@ -1064,7 +1070,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
             FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(),
-            FakeCompatDbRepository())
+            FakeCompatDbRepository(), FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
             advanceUntilIdle()
@@ -1094,7 +1100,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), db)
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository(), db, FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
             advanceUntilIdle()
@@ -1126,7 +1132,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), db)
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(), db, FakeCompatTestRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
             advanceUntilIdle()
@@ -1189,6 +1195,34 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
 
         override fun remove(titleId: String) {
             stored.remove(titleId)
+        }
+    }
+
+    private class FakeCompatTestRepository : CompatTestRepository {
+
+        private val store = CompatTestStore()
+
+        override fun sessionFor(titleId: String): CompatTestSession? = store.sessionFor(titleId)
+
+        override fun saveSession(session: CompatTestSession) {
+            store.putSession(session)
+        }
+
+        override fun removeSession(titleId: String) {
+            store.removeSession(titleId)
+        }
+
+        override fun reportsFor(titleId: String): List<CompatTestReport> = store.reportsFor(titleId)
+
+        override fun latestPerPreset(titleId: String): Map<GameProfilePreset, CompatTestReport> =
+            store.latestPerPreset(titleId)
+
+        override fun saveReport(report: CompatTestReport) {
+            store.putReport(report)
+        }
+
+        override fun clearReports(titleId: String) {
+            store.clearReports(titleId)
         }
     }
 
@@ -1413,6 +1447,285 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
 
         override fun recordUsed(titleId: String, versionName: String) { used.add(0, versionName) }
 
+    }
+
+
+    // ---- Prueba automática de compatibilidad (Fase 5 de "Fases 1 a 10") ----
+
+    private val goodTestLog = """
+        [dm] 1.0s NX2A host on Android: files foo, RomFS bar, saves baz
+        [dm] 2.0s GPU Adreno (TM) 642L (vendor 123, device 456), Vulkan 1.1
+        [dm] 3.0s shader bundle foo: version 1, 100 shaders here
+        [dm] 4.0s prewarm: 500 of 1200 pipelines
+        [dm] 8.0s prewarm: 1200 of 1200 pipelines
+        [dm] 9.0s swapchain foo format 1, 3 images here
+        [dm] 12.5s replay up to present 600: draws 100
+    """.trimIndent()
+
+    private fun testVm(
+        ledger: FakeBootLedgerRepository = FakeBootLedgerRepository(),
+        tests: FakeCompatTestRepository = FakeCompatTestRepository(),
+    ) = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+        FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+        FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+        FakeProfileRepository(), ledger, FakeShaderCacheRepository(),
+        FakeCompatDbRepository(), tests)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `starting a test arms a session with the current preset and a 60 second deadline`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val tests = FakeCompatTestRepository()
+        val vm = testVm(tests = tests)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.compatTest)
+
+            vm.startCompatTest("Adreno (TM) 642L", 2_000_000_000L, 10_000_000L)
+            val session = vm.uiState.value.compatTest
+            assertEquals(GameProfilePreset.COMPATIBILITY, session?.preset)
+            assertEquals("1.2.1", session?.gameVersion)
+            assertEquals("Adreno (TM) 642L", session?.gpu)
+            assertEquals(CompatTest.MAX_DURATION_MS,
+                (session?.deadlineMs ?: 0L) - (session?.startedAt ?: 0L))
+            assertEquals(2_000_000_000L, session?.freeRamBeforeBytes)
+            assertEquals(10_000_000L, session?.cacheBytesBefore)
+            assertEquals(session, tests.sessionFor(TITLE_ONE))
+
+            // Una segunda prueba encima no hace nada: la primera sigue.
+            vm.startCompatTest("Adreno (TM) 642L", 1_000_000_000L, 0L)
+            assertEquals(session, vm.uiState.value.compatTest)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `observing READY closes the test as PASSED`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val tests = FakeCompatTestRepository()
+        val vm = testVm(tests = tests)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.startCompatTest("Adreno (TM) 642L", 2_000_000_000L, 10_000_000L)
+            val started = vm.uiState.value.compatTest?.startedAt ?: 0L
+            assertTrue(started > 0L)
+
+            vm.observeCompatTest(goodTestLog, 48_000_000L, 1_500_000_000L, false, started + 14_000L)
+            assertNull(vm.uiState.value.compatTest)
+            assertNull(tests.sessionFor(TITLE_ONE))
+            val reports = vm.uiState.value.compatTestReports
+            assertEquals(1, reports.size)
+            assertEquals(CompatTestOutcome.PASSED, reports[0].outcome)
+            assertEquals(BootStage.READY, reports[0].stage)
+            assertEquals(12_500L, reports[0].firstImageMs)
+            assertEquals(14_000L, reports[0].bootMs)
+            assertEquals(1_200L, reports[0].shadersCompiled)
+            assertEquals(600L, reports[0].presents)
+            assertEquals(500_000_000L, reports[0].memoryApproxBytes)
+            assertEquals(38_000_000L, reports[0].cacheGrowthBytes)
+            assertEquals(reports, tests.reportsFor(TITLE_ONE))
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `observing past the deadline closes the test as TIMED_OUT`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val tests = FakeCompatTestRepository()
+        val vm = testVm(tests = tests)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.startCompatTest("Adreno (TM) 642L", 2_000_000_000L, 10_000_000L)
+            val started = vm.uiState.value.compatTest?.startedAt ?: 0L
+
+            val shadersLog = "[dm] 3.0s shader bundle foo: version 1, 100 shaders here\n" +
+                "[dm] 4.0s prewarm: 100 of 1200 pipelines"
+            vm.observeCompatTest(shadersLog, 12_000_000L, 1_800_000_000L, false, started + 61_000L)
+            assertNull(vm.uiState.value.compatTest)
+            val reports = vm.uiState.value.compatTestReports
+            assertEquals(1, reports.size)
+            assertEquals(CompatTestOutcome.TIMED_OUT, reports[0].outcome)
+            assertEquals(CompatTest.MAX_DURATION_MS, reports[0].bootMs)
+            assertEquals(BootStage.SHADERS, reports[0].stage)
+            assertEquals(100L, reports[0].shadersCompiled)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `finishing from a good ledger closes the test as PASSED`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val ledger = FakeBootLedgerRepository()
+        val tests = FakeCompatTestRepository()
+        val vm = testVm(ledger = ledger, tests = tests)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.startCompatTest("Adreno (TM) 642L", 2_000_000_000L, 10_000_000L)
+            val started = vm.uiState.value.compatTest?.startedAt ?: 0L
+
+            ledger.beginAttempt(TITLE_ONE, startedAt = started, safeMode = false)
+            ledger.recordEnd(TITLE_ONE, startedAt = started, stage = BootStage.READY,
+                outcome = BootOutcome.OK, endedAt = started + 45_000L, elapsedMs = 45_000L,
+                fatalKind = FatalKind.NONE, fatalLine = "")
+            vm.finishCompatTest(goodTestLog, 48_000_000L, 1_500_000_000L, false, started + 46_000L)
+            assertNull(vm.uiState.value.compatTest)
+            val reports = vm.uiState.value.compatTestReports
+            assertEquals(1, reports.size)
+            assertEquals(CompatTestOutcome.PASSED, reports[0].outcome)
+            assertEquals(45_000L, reports[0].bootMs)
+            assertEquals(started, reports[0].startedAt)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `finishing from an abandoned boot closes the test without a report`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val ledger = FakeBootLedgerRepository()
+        val tests = FakeCompatTestRepository()
+        val vm = testVm(ledger = ledger, tests = tests)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.startCompatTest("Adreno (TM) 642L", 2_000_000_000L, 10_000_000L)
+            val started = vm.uiState.value.compatTest?.startedAt ?: 0L
+
+            ledger.beginAttempt(TITLE_ONE, startedAt = started, safeMode = false)
+            ledger.recordEnd(TITLE_ONE, startedAt = started, stage = BootStage.RUNTIME,
+                outcome = BootOutcome.ABANDONED, endedAt = started + 5_000L, elapsedMs = 5_000L,
+                fatalKind = FatalKind.NONE, fatalLine = "")
+            vm.finishCompatTest("", 10_000_000L, 2_000_000_000L, false, started + 6_000L)
+            assertNull(vm.uiState.value.compatTest)
+            assertTrue(vm.uiState.value.compatTestReports.isEmpty())
+            assertTrue(tests.reportsFor(TITLE_ONE).isEmpty())
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `cancelling a test leaves no report and touches nothing else`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val ledger = FakeBootLedgerRepository()
+        val tests = FakeCompatTestRepository()
+        val vm = testVm(ledger = ledger, tests = tests)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.startCompatTest("Adreno (TM) 642L", 2_000_000_000L, 10_000_000L)
+            assertTrue(vm.uiState.value.compatTest != null)
+
+            vm.cancelCompatTest()
+            assertNull(vm.uiState.value.compatTest)
+            assertNull(tests.sessionFor(TITLE_ONE))
+            assertTrue(vm.uiState.value.compatTestReports.isEmpty())
+            assertTrue(vm.uiState.value.gameProfile != null)
+            assertTrue(vm.uiState.value.bootLedger != null)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an expired session is dropped silently when opening the detail`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val tests = FakeCompatTestRepository()
+        val now = System.currentTimeMillis()
+        tests.saveSession(CompatTestSession(titleId = TITLE_ONE,
+            preset = GameProfilePreset.QUALITY, gameVersion = "1.2.1",
+            gpu = "Adreno (TM) 642L", startedAt = now - 120_000L,
+            deadlineMs = now - 60_000L, freeRamBeforeBytes = 2_000_000_000L,
+            cacheBytesBefore = 10_000_000L))
+        val vm = testVm(tests = tests)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.compatTest)
+            assertNull(tests.sessionFor(TITLE_ONE))
+            assertTrue(vm.uiState.value.compatTestReports.isEmpty())
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `clearing test reports forgets only this game`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val tests = FakeCompatTestRepository()
+        tests.saveReport(CompatTestReport(titleId = TITLE_ONE,
+            preset = GameProfilePreset.COMPATIBILITY, startedAt = 1L,
+            outcome = CompatTestOutcome.PASSED))
+        tests.saveReport(CompatTestReport(titleId = TITLE_TWO,
+            preset = GameProfilePreset.COMPATIBILITY, startedAt = 2L,
+            outcome = CompatTestOutcome.FAILED))
+        val vm = testVm(tests = tests)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertEquals(1, vm.uiState.value.compatTestReports.size)
+
+            vm.clearCompatTestReports()
+            assertTrue(vm.uiState.value.compatTestReports.isEmpty())
+            assertTrue(tests.reportsFor(TITLE_ONE).isEmpty())
+            assertEquals(1, tests.reportsFor(TITLE_TWO).size)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a live session survives reopening the detail before its deadline`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val tests = FakeCompatTestRepository()
+        val vm = testVm(tests = tests)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.startCompatTest("Adreno (TM) 642L", 2_000_000_000L, 10_000_000L)
+            val session = vm.uiState.value.compatTest
+            assertTrue(session != null)
+
+            vm.close(TITLE_ONE)
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertEquals(session, vm.uiState.value.compatTest)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
     }
 
 

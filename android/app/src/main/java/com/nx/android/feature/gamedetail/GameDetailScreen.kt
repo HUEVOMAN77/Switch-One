@@ -69,6 +69,10 @@ import com.nx.android.domain.CompatDb
 import com.nx.android.domain.CompatDbEntry
 import com.nx.android.domain.CompatDbOutcome
 import com.nx.android.domain.CompatGraphicsIssue
+import com.nx.android.domain.CompatTest
+import com.nx.android.domain.CompatTestOutcome
+import com.nx.android.domain.CompatTestReport
+import com.nx.android.domain.CompatTestSession
 import com.nx.android.domain.ConfigSelector
 import com.nx.android.domain.DeviceCapabilityCheck
 import com.nx.android.domain.MemoryCheck
@@ -115,6 +119,7 @@ import com.nx.android.appstate.LibraryState
 import com.nx.android.appstate.PortState
 import com.nx.android.domain.drivers.Driver
 import com.nx.android.data.GameIcon
+import com.nx.android.data.BootFailureAnalyzer
 import com.nx.android.data.GameLog
 import com.nx.android.ExportService
 import com.nx.android.data.AdbPairing
@@ -293,6 +298,8 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         viewModel::prepareSafeMode, viewModel::undoRecovery,
         viewModel::refreshShaderCache, viewModel::clearShaderCache,
         viewModel::refreshCompatDb, viewModel::toggleGraphicsIssue, viewModel::clearCompatDb,
+        viewModel::startCompatTest, viewModel::observeCompatTest, viewModel::finishCompatTest,
+        viewModel::cancelCompatTest, viewModel::clearCompatTestReports,
         actions, onGoBuilds, onRequest, onClose,
         navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible,
         onExportGamespec = onExportGamespec)
@@ -324,6 +331,11 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         onRefreshCompatDb: (String, Boolean) -> Unit,
                         onToggleGraphicsIssue: (CompatGraphicsIssue) -> Unit,
                         onClearCompatDb: () -> Unit,
+                        onStartCompatTest: (String, Long, Long) -> Unit,
+                        onObserveCompatTest: (String, Long, Long, Boolean, Long) -> Unit,
+                        onFinishCompatTest: (String, Long, Long, Boolean, Long) -> Unit,
+                        onCancelCompatTest: () -> Unit,
+                        onClearCompatTestReports: () -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
                         onRequest: (PickerRequest) -> Unit, onClose: () -> Unit,
                         navActive: Boolean = false, onOpenAgent: () -> Unit = {},
@@ -439,6 +451,48 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     }
     LaunchedEffect(detailState.bootLedger?.lastStartedAt) {
         onRefreshCompatDb(deviceCaps.glRenderer, memoryPressure)
+    }
+    // Fase 5 de "Fases 1 a 10": la prueba automática de compatibilidad.
+    // Lo que la prueba lee mientras el juego corre: el registro del host
+    // (acotado, como el analizador de la Fase 3), la caché de este juego
+    // y la RAM libre de ahora. Solo lee: nunca escribe en el paquete ni
+    // toca el juego.
+    val testPack = e.pack?.pack
+    fun testLogText(): String = testPack?.let { File(it, GameLog.FILE) }
+        ?.takeIf { it.isFile }
+        ?.let { runCatching { BootFailureAnalyzer.readBounded(it) }.getOrDefault("") } ?: ""
+    fun testCacheBytes(): Long = testPack
+        ?.let { File(it, BootFailureAnalyzer.PIPELINE_CACHE_FILE) }
+        ?.takeIf { it.isFile }?.length() ?: 0L
+    fun testLiveMemory() = runCatching { MemoryReader.read(context) }.getOrNull()
+    // El proceso terminó: el libro trae el final de este arranque y la
+    // prueba se cierra con su informe (o sin informe, si el jugador salió
+    // antes de que se pudiera decir nada).
+    LaunchedEffect(detailState.bootLedger?.lastStartedAt, detailState.bootLedger?.lastOutcome) {
+        val session = detailState.compatTest
+        val ledger = detailState.bootLedger
+        if (session != null && ledger != null && ledger.lastStartedAt == session.startedAt &&
+            ledger.lastOutcome != BootOutcome.UNKNOWN
+        ) {
+            val live = testLiveMemory()
+            onFinishCompatTest(testLogText(), testCacheBytes(),
+                live?.availRamBytes ?: 0L, live?.lowMemory ?: false,
+                System.currentTimeMillis())
+        }
+    }
+    // Mientras la prueba está en marcha, se mira el registro cada 5
+    // segundos: si el juego llegó a presentar, la prueba se cierra como
+    // que arrancó bien; si pasan los 60 segundos, se corta sola. El
+    // efecto muere cuando la sesión se cierra (o se cancela).
+    LaunchedEffect(detailState.compatTest) {
+        if (detailState.compatTest == null) return@LaunchedEffect
+        while (true) {
+            delay(CompatTest.POLL_MS)
+            val live = testLiveMemory()
+            onObserveCompatTest(testLogText(), testCacheBytes(),
+                live?.availRamBytes ?: 0L, live?.lowMemory ?: false,
+                System.currentTimeMillis())
+        }
     }
     // Fase 3: el informe de diagnóstico de este juego (etapa que falló, qué se
     // recuperó, capacidades del teléfono, versión del juego). Sin rutas ni
@@ -1201,6 +1255,24 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                     actions.onRunByTitleId(titleId)
                                 },
                                 onUndoRecovery = onUndoRecovery)
+                            // Fase 5 de "Fases 1 a 10": la prueba automática
+                            // de compatibilidad: arranca el juego una vez y
+                            // observa el arranque (primera imagen, tiempo,
+                            // sombreadores, memoria), sin tocar los
+                            // controles ni jugar. El informe es el mismo
+                            // para los tres preajustes, para compararlos.
+                            CompatTestSection(detailState.compatTest,
+                                detailState.compatTestReports,
+                                hasPack = ported != null,
+                                hasProfile = detailState.gameProfile != null,
+                                onStart = {
+                                    onStartCompatTest(deviceCaps.glRenderer,
+                                        memorySnapshot.availRamBytes,
+                                        detailState.shaderCache?.sizeBytes ?: 0L)
+                                    actions.onRunByTitleId(titleId)
+                                },
+                                onCancel = onCancelCompatTest,
+                                onClear = onClearCompatTestReports)
                             if (status == GameStatus.DONE && ported != null) {
                                 RunOptions(installedDrivers, detailState.runOptions, detailState.runOptionsFailure,
                                     detailState.fpsTarget,
@@ -2258,6 +2330,133 @@ private fun CompatDbSection(
         QuietButton(locale.str(R.string.compatdb_clear),
             onClick = onClear,
             modifier = Modifier.fillMaxWidth())
+    }
+}
+
+private fun comptestOutcomeString(outcome: CompatTestOutcome): Int = when (outcome) {
+    CompatTestOutcome.PASSED -> R.string.comptest_outcome_passed
+    CompatTestOutcome.FAILED -> R.string.comptest_outcome_failed
+    CompatTestOutcome.TIMED_OUT -> R.string.comptest_outcome_timed_out
+}
+
+/**
+ * La prueba automática de compatibilidad (Fase 5 de "Fases 1 a 10"): arranca
+ * el juego una vez y observa el arranque, sin tocar los controles ni jugar.
+ * Mientras está en marcha muestra la etapa y el aviso de los 60 segundos,
+ * con el botón para cancelarla (cancelar solo deja de observar: el juego
+ * sigue como siempre y no se borra nada). Debajo, la comparación: el último
+ * informe de cada preajuste, con las mismas filas en los tres.
+ */
+@Composable
+private fun CompatTestSection(
+    session: CompatTestSession?,
+    reports: List<CompatTestReport>,
+    hasPack: Boolean,
+    hasProfile: Boolean,
+    onStart: () -> Unit,
+    onCancel: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.comptest_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.comptest_hint), size = 11.sp)
+        Hint(locale.str(R.string.comptest_local_only), size = 11.sp)
+        if (session != null) {
+            Hint(locale.str(R.string.comptest_running), size = 11.sp)
+            Hint(locale.str(R.string.comptest_running_stage,
+                locale.str(bootStageString(session.lastStage))), size = 11.sp)
+            CompatTest.formatDuration(session.lastFirstImageMs)?.let {
+                Hint(locale.str(R.string.comptest_first_image, it), size = 11.sp)
+            }
+            Hint(locale.str(R.string.comptest_running_deadline), size = 11.sp)
+            QuietButton(locale.str(R.string.comptest_cancel),
+                onClick = onCancel,
+                modifier = Modifier.fillMaxWidth())
+            Hint(locale.str(R.string.comptest_cancel_hint), size = 11.sp)
+        } else {
+            QuietButton(locale.str(R.string.comptest_run), onClick = onStart,
+                modifier = Modifier.fillMaxWidth(), enabled = hasPack && hasProfile)
+            if (!hasPack) {
+                Hint(locale.str(R.string.lib_run_options_unavailable), size = 11.sp)
+            } else if (!hasProfile) {
+                Hint(locale.str(R.string.comptest_no_preset), size = 11.sp)
+            } else {
+                Hint(locale.str(R.string.comptest_run_hint), size = 11.sp)
+            }
+        }
+        Text(locale.str(R.string.comptest_compare_title),
+            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.comptest_compare_hint), size = 11.sp)
+        // Los tres preajustes, cada uno con su último informe y las mismas
+        // filas: comparar es leer los tres.
+        val latest = reports.sortedByDescending { it.startedAt }
+            .groupBy { it.preset }
+            .mapValues { it.value.first() }
+        listOf(GameProfilePreset.COMPATIBILITY, GameProfilePreset.BALANCED, GameProfilePreset.QUALITY)
+            .forEach { preset ->
+                Text(locale.str(selectorPresetString(preset)),
+                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                val report = latest[preset]
+                if (report == null) {
+                    Hint(locale.str(R.string.comptest_no_report), size = 11.sp)
+                } else {
+                    CompatTestReportRows(report)
+                }
+            }
+        if (reports.isNotEmpty()) {
+            QuietButton(locale.str(R.string.comptest_clear),
+                onClick = onClear,
+                modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/**
+ * Las filas de UN informe: las mismas para los tres preajustes, para que
+ * los informes se comparen tal cual (mismo juego, mismo formato).
+ */
+@Composable
+private fun CompatTestReportRows(report: CompatTestReport) {
+    val locale = LocalAppLocale.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Hint(locale.str(R.string.comptest_outcome,
+            locale.str(comptestOutcomeString(report.outcome))), size = 11.sp)
+        Hint(locale.str(R.string.comptest_stage,
+            locale.str(bootStageString(report.stage))), size = 11.sp)
+        val firstImage = CompatTest.formatDuration(report.firstImageMs)
+        if (firstImage != null) {
+            Hint(locale.str(R.string.comptest_first_image, firstImage), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.comptest_first_image_none), size = 11.sp)
+        }
+        CompatTest.formatDuration(report.bootMs)?.let {
+            Hint(locale.str(R.string.comptest_boot_time, it), size = 11.sp)
+        }
+        if (report.shadersTotal > 0L) {
+            Hint(locale.str(R.string.comptest_shaders_of,
+                report.shadersCompiled.toString(), report.shadersTotal.toString()), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.comptest_shaders, report.shadersCompiled.toString()), size = 11.sp)
+        }
+        Hint(locale.str(R.string.comptest_presents, report.presents.toString()), size = 11.sp)
+        if (report.memoryKnown) {
+            Hint(locale.str(R.string.comptest_memory, formatCacheSize(report.memoryApproxBytes)), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.comptest_memory_unknown), size = 11.sp)
+        }
+        if (report.cacheGrowthBytes > 0L) {
+            Hint(locale.str(R.string.comptest_cache_growth, formatCacheSize(report.cacheGrowthBytes)), size = 11.sp)
+        }
+        if (report.fatalLine.isNotEmpty()) {
+            Hint(locale.str(R.string.comptest_fatal, report.fatalLine), size = 11.sp)
+        }
+        if (report.endedAt > 0L) {
+            Hint(locale.str(R.string.comptest_tested_on,
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(report.endedAt))),
+                size = 11.sp)
+        }
     }
 }
 

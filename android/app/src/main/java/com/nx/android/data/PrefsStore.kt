@@ -44,6 +44,8 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         const val LIB_SHADER_CACHES = "lib.shadercaches"
         // title ID → the local compatibility record (Phase 4 of "Fases 1 a 10": last result, setup used, boot time)
         const val LIB_COMPAT_DB = "lib.compatdb"
+        // the automatic compatibility tests (Phase 5 of "Fases 1 a 10": running session + saved reports per title ID)
+        const val LIB_COMP_TEST = "lib.comptest"
         const val LIB_PORTS = "lib.ports"
         // title ID → the data pack's path the last time it was seen (for the storage page's "out of reach")
         const val LIB_PACKS = "lib.packs"
