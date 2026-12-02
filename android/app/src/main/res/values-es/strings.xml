@@ -1209,4 +1209,33 @@
     <string name="selector_discard_quality">Descartar calidad guardada</string>
     <string name="selector_discard_experimental">Descartar experimental guardada</string>
     <string name="selector_slots_hint">La estable, la de calidad y la experimental se guardan aparte: probar una experimental nunca sobrescribe la última que funcionó.</string>
+    <!-- Fase 4 de "Fases 1 a 10": la base local de compatibilidad -->
+    <string name="compatdb_title">Registro de compatibilidad</string>
+    <string name="compatdb_hint">Qué pasó la última vez que se probó este juego en este teléfono: la configuración usada, el resultado y cuánto tardó el arranque. Es solo el último resultado registrado, no una promesa.</string>
+    <string name="compatdb_no_record">Todavía no hay ningún arranque registrado para este juego.</string>
+    <string name="compatdb_result">Último resultado registrado: %1$s</string>
+    <string name="compatdb_recorded_on">Registrado el %1$s</string>
+    <string name="compatdb_boot_time">Tiempo de arranque: %1$s</string>
+    <string name="compatdb_boot_time_unknown">Tiempo de arranque desconocido.</string>
+    <string name="compatdb_gpu">GPU: %1$s</string>
+    <string name="compatdb_gpu_unknown">GPU desconocida.</string>
+    <string name="compatdb_preset_used">Configuración usada: %1$s</string>
+    <string name="compatdb_version">Versión del juego: %1$s</string>
+    <string name="compatdb_version_unknown">Versión del juego desconocida.</string>
+    <string name="compatdb_issues_title">Incidencias gráficas</string>
+    <string name="compatdb_issue_flicker">Parpadeo</string>
+    <string name="compatdb_issue_missing_textures">Texturas que faltan</string>
+    <string name="compatdb_issue_wrong_colors">Colores mal</string>
+    <string name="compatdb_issues_none">Sin incidencias gráficas anotadas.</string>
+    <string name="compatdb_recommend_last_working">Última configuración que funcionó: %1$s</string>
+    <string name="compatdb_recommend_none">Todavía no hay ninguna configuración marcada como funcional.</string>
+    <string name="compatdb_recommend_apply">Volver a la última que funcionó</string>
+    <string name="compatdb_disclaimer">Esto es el último resultado registrado, no una promesa: un resultado viejo no garantiza que el juego arranque igual ahora.</string>
+    <string name="compatdb_clear">Olvidar este registro</string>
+    <string name="compatdb_outcome_runs_well">Inicia bien</string>
+    <string name="compatdb_outcome_limited">Inicia con limitaciones</string>
+    <string name="compatdb_outcome_black_screen">Pantalla negra</string>
+    <string name="compatdb_outcome_crash_shaders">Cierre durante shaders</string>
+    <string name="compatdb_outcome_crash_memory">Cierre por memoria</string>
+    <string name="compatdb_outcome_not_compatible">No compatible</string>
 </resources>

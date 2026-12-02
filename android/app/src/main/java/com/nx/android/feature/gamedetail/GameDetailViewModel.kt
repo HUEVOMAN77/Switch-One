@@ -37,6 +37,14 @@ import com.nx.android.domain.BootLedgerEntry
 
 import com.nx.android.domain.BootLedgerRepository
 
+import com.nx.android.domain.CompatDb
+
+import com.nx.android.domain.CompatDbEntry
+
+import com.nx.android.domain.CompatDbRepository
+
+import com.nx.android.domain.CompatGraphicsIssue
+
 import com.nx.android.domain.SafeBootRecovery
 
 import com.nx.android.domain.ShaderCacheInfo
@@ -130,6 +138,12 @@ data class GameDetailUiState(
      */
     val totalShaderCacheBytes: Long = 0L,
 
+    /** El registro de compatibilidad de este juego (Fase 4 de "Fases 1 a
+     *  10"): el último resultado registrado en este teléfono, con la
+     *  configuración usada y el tiempo de arranque. Null hasta que se
+     *  registre un intento. */
+    val compatDb: CompatDbEntry? = null,
+
 )
 
 
@@ -200,6 +214,10 @@ class GameDetailViewModel @Inject constructor(
     /** El registro de la caché de sombreadores por juego (Fase 1 de "Fases 1 a 10"). */
 
     private val shaderCacheRepository: ShaderCacheRepository,
+
+    /** La base local de compatibilidad por juego (Fase 4 de "Fases 1 a 10"). */
+
+    private val compatDbRepository: CompatDbRepository,
 
 ) : ViewModel() {
 
@@ -275,6 +293,11 @@ class GameDetailViewModel @Inject constructor(
                 // los juegos (sus registros; un juego sin registro no suma).
                 totalShaderCacheBytes = MemoryCheck.totalCacheBytes(
                     shaderCacheRepository.allRecords()),
+                // Fase 4 de "Fases 1 a 10": el último resultado registrado
+                // de este juego (si lo hay: un juego sin intentos no tiene
+                // registro; el registro se deriva del libro al abrir, en
+                // refreshCompatDb, cuando hay un arranque nuevo).
+                compatDb = compatDbRepository.recordFor(titleId),
             )
         }
 
@@ -585,6 +608,77 @@ menuButton, movieFast, value)
             totalShaderCacheBytes = MemoryCheck.totalCacheBytes(
                 shaderCacheRepository.allRecords()),
         )
+    }
+
+    // ---- Base local de compatibilidad (Fase 4 de "Fases 1 a 10") ----
+
+    /**
+     * Registra el último arranque de este juego en la base local, si trae
+     * un resultado nuevo que registrar. La base UNE el libro y el perfil,
+     * no los copia: el registro es la foto fechada de ese intento (versión,
+     * GPU, preajuste usado, tiempo, resultado) y apunta al arranque del
+     * libro por su hora de inicio.
+     *
+     * No hace nada cuando no hay arranque nuevo (el registro ya describe
+     * el último arranque del libro) ni cuando el libro no trae un resultado
+     * que registrar (nunca se arrancó, o el jugador salió antes de que se
+     * pudiera decir nada: un intento abandonado no pisa el último resultado
+     * conocido). La pantalla la llama al abrir el detalle, con la GPU de
+     * este teléfono y la presión de memoria de ahora mismo.
+     *
+     * @param gpuRenderer la GPU de este teléfono (`GL_RENDERER`).
+     * @param memoryPressure había poca memoria al registrar (RAM libre,
+     *   marca de poca memoria, RAM total o espacio, los umbrales de
+     *   [MemoryCheck]): con poca memoria, un cierre se lee como cierre por
+     *   memoria. Es contexto, no una prueba del motivo del cierre.
+     */
+    fun refreshCompatDb(gpuRenderer: String, memoryPressure: Boolean) {
+        val titleId = mutableUiState.value.titleId ?: return
+        val ledger = bootLedgerRepository.entryFor(titleId)
+        val existing = compatDbRepository.recordFor(titleId)
+        // Ya registrado para este arranque: nada nuevo que anotar.
+        if (existing != null && existing.isCurrentFor(ledger)) {
+            if (mutableUiState.value.compatDb != existing) {
+                mutableUiState.value = mutableUiState.value.copy(compatDb = existing)
+            }
+            return
+        }
+        // Las incidencias de un intento anterior no pasan al nuevo: cada
+        // intento empieza sin incidencias anotadas.
+        val derived = CompatDb.derive(ledger, mutableUiState.value.gameProfile,
+            gpuRenderer, memoryPressure, System.currentTimeMillis()) ?: return
+        compatDbRepository.save(derived)
+        mutableUiState.value = mutableUiState.value.copy(compatDb = derived)
+    }
+
+    /**
+     * Anota (o quita, si ya estaba) una incidencia gráfica en el registro
+     * de este juego. Sin registro no hay nada que anotar. El resultado se
+     * recalcula: una incidencia nueva en un juego que iniciaba bien lo
+     * pasa a "inicia con limitaciones", y quitar la última lo devuelve a
+     * "inicia bien". El libro y el perfil no se tocan.
+     */
+    fun toggleGraphicsIssue(issue: CompatGraphicsIssue) {
+        val titleId = mutableUiState.value.titleId ?: return
+        val current = compatDbRepository.recordFor(titleId) ?: return
+        val updated = CompatDb.reclassify(
+            current.withToggledIssue(issue),
+            bootLedgerRepository.entryFor(titleId),
+        )
+        compatDbRepository.save(updated)
+        mutableUiState.value = mutableUiState.value.copy(compatDb = updated)
+    }
+
+    /**
+     * Olvida el registro de compatibilidad de este juego (el jugador lo
+     * borró). El libro de arranques y el perfil técnico no se tocan: al
+     * abrir el detalle de nuevo, el último arranque se vuelve a registrar
+     * si trae un resultado.
+     */
+    fun clearCompatDb() {
+        val titleId = mutableUiState.value.titleId ?: return
+        compatDbRepository.remove(titleId)
+        mutableUiState.value = mutableUiState.value.copy(compatDb = null)
     }
 
     /**

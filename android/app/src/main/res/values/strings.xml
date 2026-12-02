@@ -1161,4 +1161,33 @@
     <string name="selector_discard_quality">Discard saved quality</string>
     <string name="selector_discard_experimental">Discard saved experimental</string>
     <string name="selector_slots_hint">Stable, quality and experimental are kept apart: trying an experimental setup never overwrites the last one that worked.</string>
+    <!-- Phase 4 of "Fases 1 a 10": the local compatibility database -->
+    <string name="compatdb_title">Compatibility record</string>
+    <string name="compatdb_hint">What happened the last time this game was tried on this phone: the setup used, the result and how long the boot took. It is only the last recorded result, not a promise.</string>
+    <string name="compatdb_no_record">No boot has been recorded for this game yet.</string>
+    <string name="compatdb_result">Last recorded result: %1$s</string>
+    <string name="compatdb_recorded_on">Recorded on %1$s</string>
+    <string name="compatdb_boot_time">Boot time: %1$s</string>
+    <string name="compatdb_boot_time_unknown">Boot time unknown.</string>
+    <string name="compatdb_gpu">GPU: %1$s</string>
+    <string name="compatdb_gpu_unknown">GPU unknown.</string>
+    <string name="compatdb_preset_used">Setup used: %1$s</string>
+    <string name="compatdb_version">Game version: %1$s</string>
+    <string name="compatdb_version_unknown">Game version unknown.</string>
+    <string name="compatdb_issues_title">Graphics issues</string>
+    <string name="compatdb_issue_flicker">Flickering</string>
+    <string name="compatdb_issue_missing_textures">Missing textures</string>
+    <string name="compatdb_issue_wrong_colors">Wrong colours</string>
+    <string name="compatdb_issues_none">No graphics issues noted.</string>
+    <string name="compatdb_recommend_last_working">Last setup that worked: %1$s</string>
+    <string name="compatdb_recommend_none">No setup has been marked as working yet.</string>
+    <string name="compatdb_recommend_apply">Back to the last setup that worked</string>
+    <string name="compatdb_disclaimer">This is the last recorded result, not a promise: an old result does not guarantee the game will boot the same way now.</string>
+    <string name="compatdb_clear">Forget this record</string>
+    <string name="compatdb_outcome_runs_well">Boots fine</string>
+    <string name="compatdb_outcome_limited">Boots with limitations</string>
+    <string name="compatdb_outcome_black_screen">Black screen</string>
+    <string name="compatdb_outcome_crash_shaders">Closes during shaders</string>
+    <string name="compatdb_outcome_crash_memory">Closes for lack of memory</string>
+    <string name="compatdb_outcome_not_compatible">Not compatible</string>
 </resources>

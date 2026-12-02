@@ -65,6 +65,10 @@ import com.nx.android.data.DeviceCapsReader
 import com.nx.android.data.MemoryReader
 import com.nx.android.data.PrefsStore
 import com.nx.android.domain.CompatibilityCheck
+import com.nx.android.domain.CompatDb
+import com.nx.android.domain.CompatDbEntry
+import com.nx.android.domain.CompatDbOutcome
+import com.nx.android.domain.CompatGraphicsIssue
 import com.nx.android.domain.ConfigSelector
 import com.nx.android.domain.DeviceCapabilityCheck
 import com.nx.android.domain.MemoryCheck
@@ -288,6 +292,7 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         viewModel::discardQuality, viewModel::discardExperimental,
         viewModel::prepareSafeMode, viewModel::undoRecovery,
         viewModel::refreshShaderCache, viewModel::clearShaderCache,
+        viewModel::refreshCompatDb, viewModel::toggleGraphicsIssue, viewModel::clearCompatDb,
         actions, onGoBuilds, onRequest, onClose,
         navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible,
         onExportGamespec = onExportGamespec)
@@ -316,6 +321,9 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         onDiscardQuality: () -> Unit, onDiscardExperimental: () -> Unit,
                         onPrepareSafeMode: () -> Unit, onUndoRecovery: () -> Unit,
                         onRefreshShaderCache: (ShaderCacheKey) -> Unit, onClearShaderCache: () -> Unit,
+                        onRefreshCompatDb: (String, Boolean) -> Unit,
+                        onToggleGraphicsIssue: (CompatGraphicsIssue) -> Unit,
+                        onClearCompatDb: () -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
                         onRequest: (PickerRequest) -> Unit, onClose: () -> Unit,
                         navActive: Boolean = false, onOpenAgent: () -> Unit = {},
@@ -419,6 +427,18 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
             boot = detailState.bootLedger,
             currentProfile = detailState.gameProfile,
         ))
+    }
+    // Fase 4 de "Fases 1 a 10": la base local de compatibilidad. Cuando el
+    // libro trae un arranque nuevo, se registra su resultado (con la GPU de
+    // este teléfono y la presión de memoria de ahora mismo, los umbrales de
+    // [MemoryCheck.advise], no otros). Registrar es idempotente: si el
+    // registro ya describe ese arranque, no se toca.
+    val memoryPressure = memoryAdvice.reasons.any {
+        it == MemoryCheck.Reason.LOW_FREE_RAM || it == MemoryCheck.Reason.LOW_MEMORY_FLAG ||
+            it == MemoryCheck.Reason.LOW_TOTAL_RAM || it == MemoryCheck.Reason.LOW_SPACE
+    }
+    LaunchedEffect(detailState.bootLedger?.lastStartedAt) {
+        onRefreshCompatDb(deviceCaps.glRenderer, memoryPressure)
     }
     // Fase 3: el informe de diagnóstico de este juego (etapa que falló, qué se
     // recuperó, capacidades del teléfono, versión del juego). Sin rutas ni
@@ -1080,6 +1100,19 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                           SelectorSection(selectorDecision,
                               currentPreset = detailState.gameProfile?.preset,
                               onApplyPreset = onSelectPreset)
+                          // Fase 4 de "Fases 1 a 10": la base local de
+                          // compatibilidad: el último resultado registrado
+                          // de este juego en este teléfono, con la
+                          // configuración usada y el tiempo de arranque, y
+                          // la recomendación de la última configuración que
+                          // funcionó (la del perfil en vivo, no una foto
+                          // vieja). El resultado es el último registrado,
+                          // no una promesa.
+                          CompatDbSection(detailState.compatDb,
+                              lastWorking = detailState.gameProfile?.lastWorking,
+                              onRestoreLastWorking = onRestoreLastWorking,
+                              onToggleIssue = onToggleGraphicsIssue,
+                              onClear = onClearCompatDb)
                           // Fase 1: el perfil pide intentar con Vulkan 1.1 aunque el
                           // chequeo diga que no corre (el veredicto no cambia: es
                           // la elección del jugador, no una promesa).
@@ -2129,6 +2162,103 @@ private fun selectorReasonString(reason: ConfigSelector.Reason): Int = when (rea
     ConfigSelector.Reason.BOOT_FAILURES -> R.string.selector_reason_boot_failures
     ConfigSelector.Reason.UNKNOWN_GPU -> R.string.selector_reason_unknown_gpu
     ConfigSelector.Reason.CAPPED_BY_STABLE -> R.string.selector_reason_capped_stable
+}
+
+/** El texto de cada resultado de la base local (recursos `compatdb_outcome_*`). */
+private fun compatDbOutcomeString(outcome: CompatDbOutcome): Int = when (outcome) {
+    CompatDbOutcome.RUNS_WELL -> R.string.compatdb_outcome_runs_well
+    CompatDbOutcome.LIMITED -> R.string.compatdb_outcome_limited
+    CompatDbOutcome.BLACK_SCREEN -> R.string.compatdb_outcome_black_screen
+    CompatDbOutcome.CRASH_DURING_SHADERS -> R.string.compatdb_outcome_crash_shaders
+    CompatDbOutcome.CRASH_MEMORY -> R.string.compatdb_outcome_crash_memory
+    CompatDbOutcome.NOT_COMPATIBLE -> R.string.compatdb_outcome_not_compatible
+}
+
+/** El texto de cada incidencia gráfica (recursos `compatdb_issue_*`). */
+private fun compatDbIssueString(issue: CompatGraphicsIssue): Int = when (issue) {
+    CompatGraphicsIssue.FLICKER -> R.string.compatdb_issue_flicker
+    CompatGraphicsIssue.MISSING_TEXTURES -> R.string.compatdb_issue_missing_textures
+    CompatGraphicsIssue.WRONG_COLORS -> R.string.compatdb_issue_wrong_colors
+}
+
+/**
+ * La base local de compatibilidad (Fase 4 de "Fases 1 a 10"): el último
+ * resultado registrado de este juego en este teléfono, en la vista general.
+ *
+ * Muestra la foto del intento (resultado con su fecha, tiempo de arranque,
+ * GPU, configuración usada, versión del juego), las incidencias gráficas
+ * que el jugador puede anotar, y recomienda la última configuración que
+ * funcionó: la del perfil en vivo (`lastWorking`), no la foto vieja del
+ * registro. El resultado es el último registrado, no una promesa: un
+ * resultado viejo no garantiza que el juego arranque igual ahora. Sin
+ * registro, solo dice que todavía no hay ningún intento registrado.
+ */
+@Composable
+private fun CompatDbSection(
+    record: CompatDbEntry?,
+    lastWorking: GameTechnicalProfile?,
+    onRestoreLastWorking: () -> Unit,
+    onToggleIssue: (CompatGraphicsIssue) -> Unit,
+    onClear: () -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.compatdb_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.compatdb_hint), size = 11.sp)
+        if (record == null || record.isEmpty) {
+            Hint(locale.str(R.string.compatdb_no_record), size = 11.sp)
+            return@Column
+        }
+        Hint(locale.str(R.string.compatdb_result,
+            locale.str(compatDbOutcomeString(record.outcome))), size = 11.sp)
+        if (record.recordedAt > 0L) {
+            Hint(locale.str(R.string.compatdb_recorded_on,
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(record.recordedAt))),
+                size = 11.sp)
+        }
+        val bootTime = CompatDb.formatBootTime(record.bootElapsedMs)
+        if (bootTime != null) {
+            Hint(locale.str(R.string.compatdb_boot_time, bootTime), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.compatdb_boot_time_unknown), size = 11.sp)
+        }
+        if (record.gpu.isNotEmpty()) {
+            Hint(locale.str(R.string.compatdb_gpu, record.gpu), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.compatdb_gpu_unknown), size = 11.sp)
+        }
+        Hint(locale.str(R.string.compatdb_preset_used,
+            locale.str(selectorPresetString(record.preset))), size = 11.sp)
+        if (record.gameVersion.isNotEmpty()) {
+            Hint(locale.str(R.string.compatdb_version, record.gameVersion), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.compatdb_version_unknown), size = 11.sp)
+        }
+        Text(locale.str(R.string.compatdb_issues_title),
+            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        CompatGraphicsIssue.values().forEach { issue ->
+            SwitchRow(locale.str(compatDbIssueString(issue)),
+                issue in record.graphicsIssues,
+                onChange = { onToggleIssue(issue) })
+        }
+        if (record.graphicsIssues.isEmpty()) {
+            Hint(locale.str(R.string.compatdb_issues_none), size = 11.sp)
+        }
+        if (lastWorking != null) {
+            Hint(locale.str(R.string.compatdb_recommend_last_working,
+                locale.str(selectorPresetString(lastWorking.preset))), size = 11.sp)
+            QuietButton(locale.str(R.string.compatdb_recommend_apply),
+                onClick = onRestoreLastWorking,
+                modifier = Modifier.fillMaxWidth())
+        } else {
+            Hint(locale.str(R.string.compatdb_recommend_none), size = 11.sp)
+        }
+        Hint(locale.str(R.string.compatdb_disclaimer), size = 11.sp)
+        QuietButton(locale.str(R.string.compatdb_clear),
+            onClick = onClear,
+            modifier = Modifier.fillMaxWidth())
+    }
 }
 
 /**
