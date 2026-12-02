@@ -128,6 +128,10 @@ import com.nx.android.domain.BootStage
 import com.nx.android.domain.DiagnosticReport
 import com.nx.android.domain.RecoveryAction
 import com.nx.android.domain.PresentationMode
+import com.nx.android.domain.ShaderCacheInfo
+import com.nx.android.domain.ShaderCacheKey
+import com.nx.android.domain.ShaderCacheStatus
+import com.nx.android.domain.formatCacheSize
 import com.nx.android.domain.ResolutionScale
 import com.nx.android.domain.ShaderMode
 import com.nx.android.domain.ChannelState
@@ -276,6 +280,7 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         viewModel::selectPreset, viewModel::updateProfile,
         viewModel::restoreRecommended, viewModel::restoreLastWorking, viewModel::markWorking,
         viewModel::prepareSafeMode, viewModel::undoRecovery,
+        viewModel::refreshShaderCache, viewModel::clearShaderCache,
         actions, onGoBuilds, onRequest, onClose,
         navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible,
         onExportGamespec = onExportGamespec)
@@ -300,6 +305,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         onRestoreRecommended: () -> Unit, onRestoreLastWorking: () -> Unit,
                         onMarkWorking: () -> Unit,
                         onPrepareSafeMode: () -> Unit, onUndoRecovery: () -> Unit,
+                        onRefreshShaderCache: (ShaderCacheKey) -> Unit, onClearShaderCache: () -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
                         onRequest: (PickerRequest) -> Unit, onClose: () -> Unit,
                         navActive: Boolean = false, onOpenAgent: () -> Unit = {},
@@ -343,6 +349,21 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
             experimental = e.pack?.status == "experimental",
         )
     }
+    // Fase 1 de "Fases 1 a 10": la clave de la caché de este juego (GPU,
+    // controlador elegido, versión de Switch One, versión del juego y
+    // perfil gráfico). Cuando cambia, la caché se reinspecciona: al abrir
+    // el detalle, al cambiar de controlador o al cambiar el perfil.
+    val cacheDriverLabel = if (selectedDriver.isEmpty()) ShaderCacheKey.SYSTEM_DRIVER else
+        installedDrivers.firstOrNull { it.library.absolutePath == selectedDriver }?.label
+            ?: File(selectedDriver).name
+    val cacheKey = remember(titleId, e.pack?.display, detailState.gameProfile,
+        deviceCaps.glRenderer, cacheDriverLabel) {
+        detailState.gameProfile?.let { profile ->
+            ShaderCacheKey.forGame(titleId, e.pack?.display ?: "", deviceCaps.glRenderer,
+                cacheDriverLabel, actions.version(), profile)
+        }
+    }
+    LaunchedEffect(cacheKey) { cacheKey?.let { onRefreshShaderCache(it) } }
     // Fase 3: el informe de diagnóstico de este juego (etapa que falló, qué se
     // recuperó, capacidades del teléfono, versión del juego). Sin rutas ni
     // claves: solo lo que se ve aquí (ver DiagnosticReport).
@@ -367,6 +388,11 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                 DeviceCapabilityCheck.Verdict.INCOMPATIBLE -> R.string.devcap_verdict_incompatible
             }),
             appVersion = actions.version(),
+            // Fase 1 de "Fases 1 a 10": el estado y el tamaño de la caché.
+            cacheStatus = detailState.shaderCache?.let { locale.str(shaderCacheStatusString(it.status)) },
+            cacheSize = detailState.shaderCache
+                ?.takeIf { it.status != ShaderCacheStatus.MISSING && it.status != ShaderCacheStatus.UNKNOWN }
+                ?.let { formatCacheSize(it.sizeBytes) },
         )
     } ?: ""
     val scope = rememberCoroutineScope()
@@ -1032,6 +1058,21 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                     onRestoreRecommended, onRestoreLastWorking, onMarkWorking,
                                     hasPack = ported != null)
                             }
+                            // Fase 1 de "Fases 1 a 10": la caché de
+                            // sombreadores de este juego (tamaño, estado,
+                            // limpiar solo esta, reconstruir jugando),
+                            // entre el perfil técnico y el arranque seguro.
+                            ShaderCacheSection(detailState.shaderCache,
+                                detailState.shaderCacheClearFailed,
+                                hasPack = ported != null,
+                                onClear = onClearShaderCache,
+                                onRebuild = {
+                                    // La limpieza es síncrona: cuando se
+                                    // arranca el juego, el archivo viejo ya
+                                    // no está y el host reconstruye la caché.
+                                    onClearShaderCache()
+                                    actions.onRunByTitleId(titleId)
+                                })
                             // Fase 3: arranque seguro (modo seguro, deshacer la
                             // recuperación, informe de diagnóstico), debajo del
                             // perfil técnico.
@@ -1704,6 +1745,87 @@ private fun recoveryActionString(action: RecoveryAction): Int = when (action) {
  * toca otros juegos: el libro y el perfil son por Title ID.
  */
 @Composable
+/**
+ * La caché de sombreadores de este juego (Fase 1 de "Fases 1 a 10"): su
+ * tamaño, su estado, limpiar solo esta y reconstruirla jugando. Sin
+ * paquete todavía no hay nada que gestionar. "Reconstruir" limpia y
+ * arranca el juego en el mismo toque: el host vuelve a crear la caché
+ * mientras se juega.
+ */
+private fun ShaderCacheSection(
+    info: ShaderCacheInfo?,
+    clearFailed: Boolean,
+    hasPack: Boolean,
+    onClear: () -> Unit,
+    onRebuild: () -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.shadercache_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.shadercache_hint), size = 11.sp)
+        if (!hasPack) {
+            Hint(locale.str(R.string.shadercache_no_pack), size = 11.sp)
+        } else if (info == null) {
+            Hint(locale.str(R.string.shadercache_checking), size = 11.sp)
+        } else {
+            when (info.status) {
+                ShaderCacheStatus.MISSING ->
+                    Hint(locale.str(R.string.shadercache_missing), size = 11.sp)
+                ShaderCacheStatus.UNKNOWN ->
+                    Hint(locale.str(R.string.shadercache_status_unknown), size = 11.sp)
+                else -> {
+                    Hint(locale.str(R.string.shadercache_size, formatCacheSize(info.sizeBytes)),
+                        size = 11.sp)
+                    Hint(locale.str(shaderCacheStatusString(info.status)), size = 11.sp)
+                    info.key?.let { key ->
+                        val driver = if (key.driverLabel == ShaderCacheKey.SYSTEM_DRIVER) {
+                            locale.str(R.string.driver_system_default)
+                        } else {
+                            key.driverLabel
+                        }
+                        val preset = locale.str(when (key.preset) {
+                            GameProfilePreset.COMPATIBILITY -> R.string.game_profile_preset_compatibility
+                            GameProfilePreset.BALANCED -> R.string.game_profile_preset_balanced
+                            GameProfilePreset.QUALITY -> R.string.game_profile_preset_quality
+                        })
+                        Hint(locale.str(R.string.shadercache_built_for,
+                            listOf(key.gpuRenderer.ifBlank { "?" }, driver, preset)
+                                .joinToString(" · ")), size = 11.sp)
+                    }
+                    if (info.lastModifiedAt > 0L) {
+                        Hint(locale.str(R.string.shadercache_last_seen,
+                            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+                                .format(Date(info.lastModifiedAt))), size = 11.sp)
+                    }
+                    if (info.tmpLeftover) {
+                        Hint(locale.str(R.string.shadercache_tmp_note), size = 11.sp)
+                    }
+                }
+            }
+            if (clearFailed) Hint(locale.str(R.string.shadercache_clear_failed), size = 11.sp)
+            QuietButton(locale.str(R.string.shadercache_clear), onClick = onClear,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = info.tmpLeftover ||
+                    (info.status != ShaderCacheStatus.MISSING &&
+                        info.status != ShaderCacheStatus.UNKNOWN))
+            QuietButton(locale.str(R.string.shadercache_rebuild), onClick = onRebuild,
+                modifier = Modifier.fillMaxWidth(), enabled = hasPack)
+            Hint(locale.str(R.string.shadercache_rebuild_hint), size = 11.sp)
+        }
+    }
+}
+
+private fun shaderCacheStatusString(status: ShaderCacheStatus): Int = when (status) {
+    ShaderCacheStatus.OK -> R.string.shadercache_status_ok
+    ShaderCacheStatus.STALE_DEVICE -> R.string.shadercache_status_stale_device
+    ShaderCacheStatus.STALE_PROFILE -> R.string.shadercache_status_stale_profile
+    ShaderCacheStatus.CORRUPT -> R.string.shadercache_status_corrupt
+    ShaderCacheStatus.LEGACY -> R.string.shadercache_status_legacy
+    ShaderCacheStatus.MISSING -> R.string.shadercache_missing
+    ShaderCacheStatus.UNKNOWN -> R.string.shadercache_status_unknown
+}
+
 private fun SafeBootSection(
     ledger: BootLedgerEntry?,
     reportText: String,

@@ -1130,4 +1130,24 @@
     <string name="safeboot_action_shaders">sombreadores bajo demanda</string>
     <string name="safeboot_action_advanced">funciones avanzadas apagadas</string>
     <string name="safeboot_action_cache">caché de pipelines limpiada</string>
+    <!-- Caché de sombreadores: Fase 1 de "Fases 1 a 10" -->
+    <string name="shadercache_title">Caché de sombreadores</string>
+    <string name="shadercache_hint">Una caché por juego, que el host reconstruye mientras juegas. Limpiarla solo borra el archivo de caché de este juego: nunca tus partidas ni su paquete de sombreadores.</string>
+    <string name="shadercache_no_pack">Todavía no hay paquete: no hay caché que gestionar.</string>
+    <string name="shadercache_checking">Revisando la caché…</string>
+    <string name="shadercache_missing">Todavía no hay caché: se crea la primera vez que juegues.</string>
+    <string name="shadercache_size">Tamaño: %1$s</string>
+    <string name="shadercache_last_seen">Último cambio: %1$s</string>
+    <string name="shadercache_status_ok">Al día para este teléfono, este controlador y este perfil.</string>
+    <string name="shadercache_status_stale_device">De otra GPU, otro controlador u otra versión de Switch One: el host la ignora y la reconstruye.</string>
+    <string name="shadercache_status_stale_profile">De otra versión del juego o de otro perfil: puede que el host la reuse en parte. Borrarla es opcional.</string>
+    <string name="shadercache_status_corrupt">Dañada: el archivo no pasa sus propias comprobaciones. Límpiala y deja que el host la reconstruya.</string>
+    <string name="shadercache_status_legacy">Formato viejo sin cabecera: el host la revisa al arrancar y la actualiza en el próximo guardado.</string>
+    <string name="shadercache_status_unknown">No se pudo revisar la caché.</string>
+    <string name="shadercache_built_for">Creada para: %1$s</string>
+    <string name="shadercache_clear">Limpiar caché</string>
+    <string name="shadercache_clear_failed">No se pudo borrar el archivo de caché.</string>
+    <string name="shadercache_rebuild">Reconstruir caché</string>
+    <string name="shadercache_rebuild_hint">Limpia la caché y arranca el juego: el host la reconstruye mientras juegas. Los primeros minutos pueden tardar más.</string>
+    <string name="shadercache_tmp_note">Quedó un guardado sin terminar: se borra con la caché.</string>
 </resources>

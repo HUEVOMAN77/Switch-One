@@ -37,6 +37,14 @@ import com.nx.android.domain.BootLedgerRepository
 
 import com.nx.android.domain.SafeBootRecovery
 
+import com.nx.android.domain.ShaderCacheInfo
+
+import com.nx.android.domain.ShaderCacheKey
+
+import com.nx.android.domain.ShaderCacheRepository
+
+import com.nx.android.data.ShaderCacheManager
+
 import com.nx.android.domain.PresentationMode
 
 import com.nx.android.domain.library.GameTechnicalProfileRepository
@@ -103,6 +111,14 @@ data class GameDetailUiState(
     /** El renglón de arranque de este juego (Fase 3): etapa, resultado, recuperaciones. */
 
     val bootLedger: BootLedgerEntry? = null,
+
+    /** La caché de sombreadores de este juego (Fase 1 de "Fases 1 a 10"): null hasta que se inspecciona. */
+
+    val shaderCache: ShaderCacheInfo? = null,
+
+    /** La última limpieza de la caché falló (el archivo sigue ahí). */
+
+    val shaderCacheClearFailed: Boolean = false,
 
 )
 
@@ -171,6 +187,10 @@ class GameDetailViewModel @Inject constructor(
 
     private val bootLedgerRepository: BootLedgerRepository,
 
+    /** El registro de la caché de sombreadores por juego (Fase 1 de "Fases 1 a 10"). */
+
+    private val shaderCacheRepository: ShaderCacheRepository,
+
 ) : ViewModel() {
 
     private val mutableUiState = MutableStateFlow(
@@ -234,6 +254,13 @@ class GameDetailViewModel @Inject constructor(
                 // Fase 3: el renglón de arranque de este juego (etapa, resultado,
                 // recuperaciones): se lee al abrir el detalle.
                 bootLedger = bootLedgerRepository.entryFor(titleId),
+                // Fase 1 de "Fases 1 a 10": la última inspección guardada de la
+                // caché de este juego (se revalida al abrir, con la clave
+                // actual, en refreshShaderCache).
+                shaderCache = shaderCacheRepository.recordFor(titleId)?.let {
+                    ShaderCacheInfo.fromRecord(it, System.currentTimeMillis())
+                },
+                shaderCacheClearFailed = false,
             )
         }
 
@@ -427,6 +454,53 @@ menuButton, movieFast, value)
         updateProfile(profile)
         mutableUiState.value = mutableUiState.value.copy(
             bootLedger = bootLedgerRepository.entryFor(titleId))
+    }
+
+    // ---- Caché de sombreadores (Fase 1 de "Fases 1 a 10") ----
+
+    /**
+     * Reinspecciona la caché de este juego con la clave actual (GPU,
+     * controlador, versión de la app, versión del juego y perfil). Corre en
+     * IO: validar el archivo puede hashear hasta 256 MB. El resultado se
+     * guarda en el registro (o se olvida si ya no hay archivo) y se muestra
+     * en el detalle. La pantalla la llama cada vez que cambia la clave
+     * (al abrir el detalle, al cambiar de controlador o de perfil).
+     */
+    fun refreshShaderCache(key: ShaderCacheKey) {
+        val titleId = mutableUiState.value.titleId ?: return
+        if (key.titleId != titleId) return
+        val pack = activePack ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val info = ShaderCacheManager.inspect(pack, key, shaderCacheRepository.recordFor(titleId))
+            if (info.record != null) shaderCacheRepository.save(info.record)
+            else shaderCacheRepository.remove(titleId)
+            if (mutableUiState.value.titleId == titleId) {
+                mutableUiState.value = mutableUiState.value.copy(shaderCache = info)
+            }
+        }
+    }
+
+    /**
+     * Borra la caché de ESTE juego (su `vk_pipeline_cache.bin` y su `.tmp`
+     * si quedó uno): síncrono, es un borrado. Nunca toca `shaders.dmsv`, el
+     * registro, las partidas ni otros juegos. Si no se pudo borrar, la
+     * pantalla lo dice y el registro queda como estaba. La reconstrucción
+     * es jugar: el host vuelve a crear la caché mientras el juego corre
+     * (la pantalla arranca el juego justo después cuando se pide
+     * "Reconstruir").
+     */
+    fun clearShaderCache() {
+        val titleId = mutableUiState.value.titleId ?: return
+        val pack = activePack ?: return
+        val cleared = ShaderCacheManager.clear(pack)
+        if (!cleared) {
+            mutableUiState.value = mutableUiState.value.copy(shaderCacheClearFailed = true)
+            return
+        }
+        shaderCacheRepository.remove(titleId)
+        mutableUiState.value = mutableUiState.value.copy(
+            shaderCache = ShaderCacheInfo.missing(titleId),
+            shaderCacheClearFailed = false)
     }
 
     /**

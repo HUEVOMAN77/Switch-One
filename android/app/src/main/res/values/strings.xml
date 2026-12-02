@@ -1082,4 +1082,24 @@
     <string name="safeboot_action_shaders">on-demand shaders</string>
     <string name="safeboot_action_advanced">advanced features off</string>
     <string name="safeboot_action_cache">pipeline cache cleared</string>
+    <!-- Shader cache: Fase 1 de "Fases 1 a 10" -->
+    <string name="shadercache_title">Shader cache</string>
+    <string name="shadercache_hint">One cache per game, rebuilt by the host while you play. Clearing it only deletes the cache file of this game: never your saves or its shader bundle.</string>
+    <string name="shadercache_no_pack">No pack yet: there is no cache to manage.</string>
+    <string name="shadercache_checking">Checking the cache…</string>
+    <string name="shadercache_missing">No cache yet: it is created the first time you play.</string>
+    <string name="shadercache_size">Size: %1$s</string>
+    <string name="shadercache_last_seen">Last changed: %1$s</string>
+    <string name="shadercache_status_ok">Up to date for this phone, driver and profile.</string>
+    <string name="shadercache_status_stale_device">From another GPU, driver or Switch One version: the host ignores it and rebuilds it.</string>
+    <string name="shadercache_status_stale_profile">From another game version or profile: the host may still reuse part of it. Clearing it is optional.</string>
+    <string name="shadercache_status_corrupt">Damaged: the file fails its own checks. Clear it and let the host rebuild it.</string>
+    <string name="shadercache_status_legacy">Old format without a header: the host checks it when starting and upgrades it on the next save.</string>
+    <string name="shadercache_status_unknown">The cache could not be checked.</string>
+    <string name="shadercache_built_for">Built for: %1$s</string>
+    <string name="shadercache_clear">Clear cache</string>
+    <string name="shadercache_clear_failed">The cache file could not be deleted.</string>
+    <string name="shadercache_rebuild">Rebuild cache</string>
+    <string name="shadercache_rebuild_hint">Clears the cache and starts the game: the host rebuilds it while you play. The first minutes may take longer.</string>
+    <string name="shadercache_tmp_note">An unfinished save was left behind: it is deleted with the cache.</string>
 </resources>
