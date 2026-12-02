@@ -24,7 +24,10 @@ object DiagnosticReport {
 
     /**
      * El informe en texto. `verdictLabel` es null cuando no se calculó el
-     * veredicto de compatibilidad (Fase 2) para este juego.
+     * veredicto de compatibilidad (Fase 2) para este juego. `cacheStatus` y
+     * `cacheSize` son la caché de sombreadores de este juego (Fase 1 de
+     * "Fases 1 a 10"): null cuando no se inspeccionó, y entonces la línea
+     * no sale (los informes viejos y sus pruebas no cambian).
      */
     fun build(
         gameName: String,
@@ -41,6 +44,8 @@ object DiagnosticReport {
         totalRamBytes: Long,
         verdictLabel: String?,
         appVersion: String,
+        cacheStatus: String? = null,
+        cacheSize: String? = null,
     ): String {
         val date = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
         val text = buildString {
@@ -73,6 +78,11 @@ object DiagnosticReport {
                     .append('\n')
                 append("Recuperaciones seguidas sin arrancar bien: ")
                     .append(entry.consecutiveRecoveries).append('\n')
+            }
+            if (cacheStatus != null) {
+                append("Caché de sombreadores: ").append(cacheStatus)
+                if (cacheSize != null) append(" (").append(cacheSize).append(')')
+                append('\n')
             }
             append('\n')
             append("Teléfono:\n")

@@ -193,6 +193,18 @@ class BootFailureAnalyzerTest {
     }
 
     @Test
+    fun `clear pipeline cache also deletes an unfinished save`() {
+        val pack = File(root, "pack").also { it.mkdirs() }
+        File(pack, "vk_pipeline_cache.bin").writeText("cache")
+        File(pack, "vk_pipeline_cache.bin.tmp").writeText("half written")
+        File(pack, "shaders.dmsv").writeText("shaders")
+        assertTrue(BootFailureAnalyzer.clearPipelineCache(pack))
+        assertFalse(File(pack, "vk_pipeline_cache.bin").exists())
+        assertFalse(File(pack, "vk_pipeline_cache.bin.tmp").exists())
+        assertTrue(File(pack, "shaders.dmsv").exists())
+    }
+
+    @Test
     fun `read bounded keeps the head and the tail of a big log`() {
         val pack = File(root, "pack").also { it.mkdirs() }
         val file = File(pack, "log.txt")

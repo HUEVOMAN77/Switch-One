@@ -131,19 +131,28 @@ object BootFailureAnalyzer {
         )
     }
 
+    /** El resto del nombre del guardado sin terminar (`vk_pipeline_cache.bin.tmp`). */
+    const val PIPELINE_CACHE_TMP_SUFFIX = ".tmp"
+
     /**
      * Limpia SOLO la caché de pipelines de este juego: borra
      * `<paquete>/vk_pipeline_cache.bin` (la caché de Vulkan que el host
-     * guarda por juego y reconstruye solo, `gfx_vk_pipeline_cache.inc`).
-     * Devuelve true si se borró. Nunca toca el paquete de sombreadores
-     * (`shaders.dmsv`: es del juego, borrarlo lo dejaría sin dibujar nada),
-     * ni el registro, ni las partidas guardadas (viven fuera del paquete),
-     * ni ningún otro paquete. Sin paquete o sin archivo, false sin lanzar.
+     * guarda por juego y reconstruye solo, `gfx_vk_pipeline_cache.inc`) y
+     * su `.tmp` si quedó un guardado sin terminar (la Fase 1 de "Fases 1 a
+     * 10" lo añade: un `.tmp` nunca es una caché válida, es un guardado
+     * interrumpido). Devuelve true si se borró. Nunca toca el paquete de
+     * sombreadores (`shaders.dmsv`: es del juego, borrarlo lo dejaría sin
+     * dibujar nada), ni el registro, ni las partidas guardadas (viven fuera
+     * del paquete), ni ningún otro paquete. Sin paquete o sin archivo,
+     * false sin lanzar.
      */
     fun clearPipelineCache(pack: File?): Boolean {
         if (pack == null) return false
         val cache = File(pack, PIPELINE_CACHE_FILE)
-        return runCatching { cache.isFile && cache.delete() }.getOrDefault(false)
+        val tmp = File(pack, PIPELINE_CACHE_FILE + PIPELINE_CACHE_TMP_SUFFIX)
+        val deleted = runCatching { cache.isFile && cache.delete() }.getOrDefault(false)
+        runCatching { if (tmp.isFile) tmp.delete() }
+        return deleted
     }
 
     /**

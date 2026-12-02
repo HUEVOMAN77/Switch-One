@@ -151,4 +151,48 @@ class DiagnosticReportTest {
         assertTrue(text.contains("Sin arranques registrados"))
         assertFalse(text.contains("sombreadores"))
     }
+
+    @Test
+    fun `report carries the shader cache status and size when inspected`() {
+        val text = DiagnosticReport.build(
+            gameName = "Mi juego",
+            titleId = titleId,
+            gameVersion = "1.2.1",
+            entry = entry(),
+            stageLabel = "sombreadores",
+            outcomeLabel = "se cerró de forma inesperada",
+            recoveryLabels = emptyList(),
+            model = "HUAWEI NCO-LX3",
+            androidRelease = "13",
+            gpuRenderer = "Adreno (TM) 642L",
+            vulkanVersion = "1.1",
+            totalRamBytes = 8L * 1024 * 1024 * 1024,
+            verdictLabel = null,
+            appVersion = "0.4.1",
+            cacheStatus = "Al día para este teléfono, este controlador y este perfil.",
+            cacheSize = "48.2 MB",
+        )
+        assertTrue(text.contains("Caché de sombreadores: Al día para este teléfono, este controlador y este perfil. (48.2 MB)"))
+    }
+
+    @Test
+    fun `report without a cache inspection has no cache line`() {
+        val text = DiagnosticReport.build(
+            gameName = "Mi juego",
+            titleId = titleId,
+            gameVersion = "1.2.1",
+            entry = entry(),
+            stageLabel = "sombreadores",
+            outcomeLabel = "se cerró de forma inesperada",
+            recoveryLabels = emptyList(),
+            model = "HUAWEI NCO-LX3",
+            androidRelease = "13",
+            gpuRenderer = "Adreno (TM) 642L",
+            vulkanVersion = "1.1",
+            totalRamBytes = 8L * 1024 * 1024 * 1024,
+            verdictLabel = null,
+            appVersion = "0.4.1",
+        )
+        assertFalse(text.contains("Caché de sombreadores"))
+    }
 }

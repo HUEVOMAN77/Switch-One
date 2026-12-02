@@ -26,6 +26,12 @@ import com.nx.android.domain.BootStage
 import com.nx.android.domain.FatalKind
 import com.nx.android.domain.GameTechnicalProfile
 import com.nx.android.domain.RecoveryAction
+import com.nx.android.domain.ResolutionScale
+import com.nx.android.domain.ShaderCacheKey
+import com.nx.android.domain.ShaderCacheRecord
+import com.nx.android.domain.ShaderCacheRepository
+import com.nx.android.domain.ShaderCacheStatus
+import com.nx.android.domain.ShaderMode
 
 import com.nx.android.domain.GameEntry
 
@@ -58,6 +64,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 
 import org.junit.Assert.assertNull
@@ -86,10 +93,10 @@ class GameDetailViewModelTest {
         try {
 
             val first = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options, FakeExportService(), 
-com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository())
+com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository(), FakeShaderCacheRepository())
 
             val second = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options, FakeExportService(), 
-com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository())
+com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository(), FakeShaderCacheRepository())
 
             store.put("detail-one", first)
 
@@ -152,7 +159,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
 
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), options,
             FakeExportService(), com.nx.android.appstate.ExportState(), FakeApkMetaStore(),
-            Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, FakeProfileRepository(), FakeBootLedgerRepository())
+            Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository())
 
         try {
 
@@ -210,7 +217,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(
             SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(), FakeRunOptionsRepository(),
             FakeExportService(), com.nx.android.appstate.ExportState(), FakeApkMetaStore(),
-            Gamespec.Presence(home), { _ -> null }, FakeProfileRepository(), FakeBootLedgerRepository(),
+            Gamespec.Presence(home), { _ -> null }, FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(),
         )
 
         try {
@@ -250,7 +257,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
 
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
-            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository())
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null }, profiles, FakeBootLedgerRepository(), FakeShaderCacheRepository())
 
         try {
 
@@ -305,7 +312,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository())
 
         try {
 
@@ -358,7 +365,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), FakeBootLedgerRepository())
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository())
 
         try {
 
@@ -407,7 +414,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), ledger)
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()
@@ -436,7 +443,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), ledger)
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()
@@ -473,7 +480,7 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
             FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
             FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
-            FakeProfileRepository(), ledger)
+            FakeProfileRepository(), ledger, FakeShaderCacheRepository())
         try {
             vm.open(TITLE_ONE, File("/games/one"))
             advanceUntilIdle()
@@ -484,6 +491,120 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
             vm.close(TITLE_ONE)
             advanceUntilIdle()
             Dispatchers.resetMain()
+        }
+    }
+
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `the shader cache record shows when opening the detail`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val caches = FakeShaderCacheRepository()
+        caches.save(cacheRecord(TITLE_ONE, 48_000_000L))
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), FakeBootLedgerRepository(), caches)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertEquals(ShaderCacheStatus.OK, vm.uiState.value.shaderCache?.status)
+            assertEquals(48_000_000L, vm.uiState.value.shaderCache?.sizeBytes)
+            assertEquals(TITLE_ONE, vm.uiState.value.shaderCache?.titleId)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `clearing the shader cache deletes only this game's file`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val home = File(System.getProperty("java.io.tmpdir"), "nx2a_cache_${System.nanoTime()}")
+        val one = File(home, "one").also { it.mkdirs() }
+        val two = File(home, "two").also { it.mkdirs() }
+        File(one, "vk_pipeline_cache.bin").writeText("cache one")
+        File(one, "shaders.dmsv").writeText("shaders")
+        File(two, "vk_pipeline_cache.bin").writeText("cache two")
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository())
+        try {
+            vm.open(TITLE_ONE, one, "1.2.1")
+            advanceUntilIdle()
+            vm.clearShaderCache()
+            assertFalse(File(one, "vk_pipeline_cache.bin").exists())
+            assertTrue(File(one, "shaders.dmsv").exists())
+            assertTrue(File(two, "vk_pipeline_cache.bin").exists())
+            assertEquals(ShaderCacheStatus.MISSING, vm.uiState.value.shaderCache?.status)
+            assertFalse(vm.uiState.value.shaderCacheClearFailed)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+            home.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `switching games keeps each shader cache separate`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val caches = FakeShaderCacheRepository()
+        caches.save(cacheRecord(TITLE_ONE, 48_000_000L))
+        caches.save(cacheRecord(TITLE_TWO, 12_000_000L))
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), FakeBootLedgerRepository(), caches)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertEquals(48_000_000L, vm.uiState.value.shaderCache?.sizeBytes)
+
+            vm.open(TITLE_TWO, File("/games/two"), "2.0.0")
+            advanceUntilIdle()
+            assertEquals(12_000_000L, vm.uiState.value.shaderCache?.sizeBytes)
+
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertEquals(48_000_000L, vm.uiState.value.shaderCache?.sizeBytes)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    private fun cacheRecord(titleId: String, sizeBytes: Long) = ShaderCacheRecord(
+        titleId = titleId,
+        key = ShaderCacheKey(
+            titleId = titleId, gameVersion = "1.2.1",
+            gpuRenderer = "Adreno (TM) 642L", driverLabel = ShaderCacheKey.SYSTEM_DRIVER,
+            runtimeVersion = "0.4.1", preset = GameProfilePreset.COMPATIBILITY,
+            shaderMode = ShaderMode.ON_DEMAND, resolutionScale = ResolutionScale.LOW),
+        sizeBytes = sizeBytes,
+        lastModifiedAt = 1_700_000_000_000L,
+        structural = ShaderCacheStatus.OK,
+        lastSeenAt = 1_700_000_100_000L,
+    )
+
+    /** El registro de la caché por juego, en memoria: el falso del repositorio. */
+    private class FakeShaderCacheRepository : ShaderCacheRepository {
+
+        private val stored = HashMap<String, ShaderCacheRecord>()
+
+        override fun recordFor(titleId: String): ShaderCacheRecord? = stored[titleId]
+
+        override fun save(record: ShaderCacheRecord) {
+            if (record.titleId.isNotEmpty()) stored[record.titleId] = record
+        }
+
+        override fun remove(titleId: String) {
+            stored.remove(titleId)
         }
     }
 
