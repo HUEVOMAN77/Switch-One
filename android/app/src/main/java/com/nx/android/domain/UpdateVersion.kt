@@ -9,7 +9,9 @@ package com.nx.android.domain
  *     v0.3-android     the fork's first alpha, in the writing the first release used (read, not written)
  *
  * The app only looks at the releases of this repository; another shape is not a release of ours and is
- * not read. Free of Android, so the tests run on the JVM.
+ * not read. Switch One's own releases carry an extra `-es-latino` suffix on the tag
+ * (v0.4.1-alpha05-es-latino); it is read and ignored, so that tag is the same version as 0.4.1-alpha05.
+ * Free of Android, so the tests run on the JVM.
  */
 
 /** How far along the base the fork is: the pre-release stages first, the released one last */
@@ -56,27 +58,36 @@ data class ForkVersion(
 
 object UpdateVersion {
 
-    /** The fork's own page on GitHub: the source, the issues and the releases all live there */
+    /** The original project's page on GitHub: the source-code link (credits) still points there */
     const val REPO_URL = "https://github.com/zFitness/nx2androidX"
 
-    /** The release page of the fork: it redirects to the newest release's tag */
-    const val RELEASES_LATEST_URL = "$REPO_URL/releases/latest"
+    /**
+     * Switch One's own page on GitHub: the updates are checked here and only here, so an update of
+     * the original project never reaches this app. The app only offers an update when Switch One
+     * itself publishes a new release of its own.
+     */
+    const val UPDATE_REPO_URL = "https://github.com/HUEVOMAN77/Switch-One"
+
+    /** The release page of Switch One: it redirects to the newest release's tag */
+    const val RELEASES_LATEST_URL = "$UPDATE_REPO_URL/releases/latest"
 
     /**
-     * The feed of the fork's releases (Atom): a plain page, no API and no rate limit. Every entry carries a
+     * The feed of Switch One's releases (Atom): a plain page, no API and no rate limit. Every entry carries a
      * release's tag and its own notes (the release's text, already rendered into HTML).
      */
-    const val RELEASES_FEED_URL = "$REPO_URL/releases.atom"
+    const val RELEASES_FEED_URL = "$UPDATE_REPO_URL/releases.atom"
 
     /** The fork's own shape: the base with a stage on it (v0.3.0-alpha02), or the base alone (v0.3.0) */
-    private val TAG = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([a-z]+)(\\d+))?$", RegexOption.IGNORE_CASE)
+    private val TAG = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([a-z]+)(\\d+))?(?:-es-latino)?$", RegexOption.IGNORE_CASE)
 
     /** The shape the first release was written in (v0.3-android) */
     private val LEGACY = Regex("^v?(\\d+)\\.(\\d+)-android(?:\\.\\d+)?$", RegexOption.IGNORE_CASE)
 
     /**
      * A tag read as a version; null when it is not the fork's shape. The first release's own writing is
-     * read as the base's first alpha, so it is older than the alphas that came after it.
+     * read as the base's first alpha, so it is older than the alphas that came after it. A Switch One
+     * tag's `-es-latino` suffix is read and ignored: v0.4.1-alpha05-es-latino is the same version as
+     * 0.4.1-alpha05, so the installed release is never offered as its own update.
      */
     fun parse(text: String): ForkVersion? {
         val t = text.trim()

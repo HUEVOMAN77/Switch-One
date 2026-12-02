@@ -77,9 +77,10 @@ fun openRepo(context: Context) {
 }
 
 /**
- * El repositorio de Switch One (HUEVOMAN77): ahí llegan los reportes de los jugadores.
- * El repo original sigue siendo la fuente del código (UpdateVersion.REPO_URL, que también
- * alimenta las revisiones de actualización), pero los reportes van aquí, no allí.
+ * El repositorio de Switch One (HUEVOMAN77): ahí llegan los reportes de los jugadores,
+ * y de ahí salen también las actualizaciones (UpdateVersion.UPDATE_REPO_URL).
+ * El repo original sigue siendo la fuente del código (UpdateVersion.REPO_URL, el enlace
+ * al código fuente), pero los reportes y las actualizaciones van aquí, no allí.
  */
 const val ISSUES_REPO_URL = "https://github.com/HUEVOMAN77/Switch-One"
 

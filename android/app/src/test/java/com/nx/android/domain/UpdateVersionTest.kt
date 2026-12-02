@@ -107,6 +107,35 @@ class UpdateVersionTest {
     }
 
     @Test
+    fun `Switch One's own tags carry the es-latino suffix`() {
+        assertEquals(ForkVersion(0, 4, 1, Stage.ALPHA, 5), UpdateVersion.parse("v0.4.1-alpha05-es-latino"))
+        assertEquals(ForkVersion(0, 4, 1, Stage.ALPHA, 5), UpdateVersion.parse("0.4.1-alpha05-es-latino"))
+        assertEquals(ForkVersion(0, 4, 1, Stage.FINAL, 0), UpdateVersion.parse("v0.4.1-es-latino"))
+    }
+
+    @Test
+    fun `a newer Switch One release is an update, the same one is not`() {
+        assertTrue(UpdateVersion.isNewer("v0.4.1-alpha06-es-latino", "0.4.1-alpha05"))
+        assertTrue(UpdateVersion.isNewer("v0.4.1-alpha05-es-latino", "0.4.1-alpha04"))
+        // the same release written with and without the suffix is the same version
+        assertFalse(UpdateVersion.isNewer("v0.4.1-alpha05-es-latino", "0.4.1-alpha05"))
+        assertFalse(UpdateVersion.isNewer("v0.4.1-alpha05", "0.4.1-alpha05-es-latino"))
+    }
+
+    @Test
+    fun `the tag is read from a Switch One release address`() {
+        assertEquals("0.4.1-alpha05-es-latino", UpdateVersion.tagFromUrl("https://github.com/HUEVOMAN77/Switch-One/releases/tag/v0.4.1-alpha05-es-latino"))
+    }
+
+    @Test
+    fun `updates are checked on Switch One's own repository, not the original's`() {
+        assertEquals("https://github.com/HUEVOMAN77/Switch-One/releases/latest", UpdateVersion.RELEASES_LATEST_URL)
+        assertEquals("https://github.com/HUEVOMAN77/Switch-One/releases.atom", UpdateVersion.RELEASES_FEED_URL)
+        // the source-code link still points at the original project (credits)
+        assertEquals("https://github.com/zFitness/nx2androidX", UpdateVersion.REPO_URL)
+    }
+
+    @Test
     fun `an address without a tag holds none`() {
         assertNull(UpdateVersion.tagFromUrl(""))
         assertNull(UpdateVersion.tagFromUrl("https://github.com/zFitness/nx2androidX/"))
