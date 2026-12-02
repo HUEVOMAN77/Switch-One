@@ -1058,4 +1058,35 @@
     <string name="common_edit">Editar</string>
     <!-- Clave nueva, no existe en el original en inglés: hace falta para que "Español" aparezca en el selector de idioma -->
     <string name="set_language_es">Español</string>
+    <!-- Fase 2: diagnóstico de capacidades del teléfono (DeviceCapabilityCheck) -->
+    <string name="devcap_title">Lo que puede este teléfono</string>
+    <string name="devcap_verdict_compatible">Compatible</string>
+    <string name="devcap_verdict_limited">Compatible, con limitaciones</string>
+    <string name="devcap_verdict_compat_mode">Requiere modo de compatibilidad</string>
+    <string name="devcap_verdict_incompatible">No compatible</string>
+    <string name="devcap_missing_title">Lo que falta</string>
+    <string name="devcap_missing_vulkan13">Vulkan 1.3 (este teléfono tiene %1$s)</string>
+    <string name="devcap_missing_bc">Compresión de texturas BC: el host las decodifica por CPU</string>
+    <string name="devcap_missing_dynrender">Renderizado dinámico o imageless framebuffers: sin uno de los dos, el host no puede arrancar</string>
+    <string name="devcap_missing_ram">RAM: %1$s</string>
+    <string name="devcap_missing_space">Espacio libre: %1$s</string>
+    <string name="devcap_missing_arm64">64 bits (arm64)</string>
+    <string name="devcap_unverified_title">No se pudo comprobar</string>
+    <string name="devcap_unverified_vulkan13">Si este teléfono tiene Vulkan 1.3</string>
+    <string name="devcap_unverified_bc">Si la GPU comprime texturas BC</string>
+    <string name="devcap_unverified_dynrender">Si el controlador trae renderizado dinámico o imageless framebuffers</string>
+    <string name="devcap_unverified_abi">Si este teléfono es de 64 bits</string>
+    <string name="devcap_unverified_turnip">Si el Turnip instalado le va a esta GPU (el host lo comprueba al iniciar el juego)</string>
+    <string name="devcap_unverified_gpu">Qué GPU tiene este teléfono</string>
+    <string name="devcap_note_turnip_only">Este juego necesita Vulkan 1.3: solo corre con Turnip, en modo de compatibilidad.</string>
+    <string name="devcap_note_try_vulkan11">Se intentará con el controlador del sistema (Vulkan 1.1): puede fallar o verse mal.</string>
+    <string name="devcap_note_turnip_not_for_gpu">Turnip solo corre en Adreno: en esta GPU no hay ruta de controlador a Vulkan 1.3.</string>
+    <string name="devcap_note_mali">Este teléfono es Mali: algún juego ha tenido problemas de dibujo en Mali.</string>
+    <string name="devcap_note_powervr">Este teléfono es PowerVR: está menos probado que Adreno y Mali.</string>
+    <string name="devcap_note_xclipse">Este teléfono es Xclipse: está menos probado que Adreno y Mali.</string>
+    <string name="devcap_note_unknown_gpu">No se pudo identificar la GPU, así que la ruta Turnip no se puede confirmar.</string>
+    <string name="devcap_note_adreno6xx">Adreno 6xx: su controlador de fábrica es Vulkan 1.1; Turnip es la ruta a 1.3.</string>
+    <string name="devcap_note_imageless_only">Sin renderizado dinámico: los pases usan objetos de render pass.</string>
+    <string name="devcap_recommended_preset">Recomendado para este teléfono: %1$s</string>
+    <string name="devcap_never_blocks">Esto solo informa: nunca impide iniciar un juego.</string>
 </resources>

@@ -2,6 +2,9 @@ package com.nx.android.data.library
 
 import com.nx.android.data.PrefsStore
 import com.nx.android.data.PrefsStore.Companion.LIB_GAME_PROFILES
+import com.nx.android.domain.DeviceCapabilityCheck
+import com.nx.android.domain.DeviceCapabilitiesRepository
+import com.nx.android.domain.GameProfilePreset
 import com.nx.android.domain.GameTechnicalProfile
 import com.nx.android.domain.GameTechnicalProfileMap
 import com.nx.android.domain.library.GameTechnicalProfileRepository
@@ -31,6 +34,8 @@ import org.json.JSONObject
 @Singleton
 class GameTechnicalProfileRepositoryImpl @Inject constructor(
     private val prefs: PrefsStore,
+    /** Las capacidades de este teléfono (Fase 2): el preajuste de un perfil nuevo. */
+    private val deviceCapabilities: DeviceCapabilitiesRepository,
 ) : GameTechnicalProfileRepository {
 
     private val profiles = GameTechnicalProfileMap()
@@ -44,11 +49,24 @@ class GameTechnicalProfileRepositoryImpl @Inject constructor(
     @Synchronized
     override fun has(titleId: String): Boolean = profiles.has(titleId)
 
+    /**
+     * El perfil de un juego; si no hay uno guardado, el recomendado PARA ESTE
+     * TELÉFONO (Fase 2: [DeviceCapabilityCheck.recommendPreset] por las
+     * capacidades; en un teléfono justo, Compatibilidad; en uno fuerte,
+     * Calidad). Un perfil guardado no se toca: la recomendación solo siembra
+     * el primero, y el jugador puede cambiar el preajuste siempre.
+     */
     @Synchronized
     override fun profileFor(titleId: String, gameVersion: String): GameTechnicalProfile {
-        val stored = profiles.get(titleId) ?: return GameTechnicalProfile.recommended(titleId, gameVersion)
+        val stored = profiles.get(titleId)
+            ?: return GameTechnicalProfile.recommended(titleId, gameVersion, recommendedPreset())
         return if (stored.gameVersion != gameVersion) stored.copy(gameVersion = gameVersion) else stored
     }
+
+    /** El preajuste recomendado para este teléfono (Compatibilidad si no se sabe). */
+    private fun recommendedPreset(): GameProfilePreset = runCatching {
+        DeviceCapabilityCheck.recommendPreset(deviceCapabilities.capabilities())
+    }.getOrDefault(GameProfilePreset.COMPATIBILITY)
 
     @Synchronized
     override fun save(profile: GameTechnicalProfile) {

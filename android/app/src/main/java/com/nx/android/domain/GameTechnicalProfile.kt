@@ -129,9 +129,17 @@ data class GameTechnicalProfile(
          * El perfil recomendado para un juego sin perfil guardado: el preajuste de
          * Compatibilidad, que es el más seguro. `lastWorking` queda en null hasta
          * que el jugador marque una configuración como funcional.
+         *
+         * Fase 2: el preajuste se puede pedir (DeviceCapabilityCheck lo calcula
+         * por las capacidades del teléfono); sin pedirlo, es Compatibilidad,
+         * como antes. Las llamadas viejas no cambian.
          */
-        fun recommended(titleId: String, gameVersion: String = "") =
-            GameTechnicalProfile(titleId = titleId, gameVersion = gameVersion)
+        fun recommended(
+            titleId: String,
+            gameVersion: String = "",
+            preset: GameProfilePreset = GameProfilePreset.COMPATIBILITY,
+        ) = GameTechnicalProfile(titleId = titleId, gameVersion = gameVersion)
+            .withPreset(preset)
     }
 
     /** Este perfil con los valores de un preajuste (identidad y `lastWorking` intactos). */
