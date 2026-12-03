@@ -33,6 +33,12 @@ import org.json.JSONObject
  *   u otro de `nxnative/dm/android/themes/themes.tsv`). El porter lo mete en el
  *   paquete al portar y el host lo lee en su primer fotograma: cambiarlo aquí
  *   vale en el próximo port, no en caliente.
+ * - [touchLayout]: la posición y el tamaño de los botones táctiles de este
+ *   juego (Fase 9 de "Fases 1 a 10"): desplazamientos y escala sobre el tema
+ *   base, no un tema nuevo. Guardado por juego; el arte lo dibuja el tema.
+ * - [gamepad]: los ajustes del mando de este juego (Fase 9): mapeo de
+ *   botones, zona muerta y escala de las palancas, vibración y giroscopio.
+ *   Guardado por juego; el host todavía no lo lee.
  * - [modifiedAt]: cuándo se guardó este perfil por última vez (milisegundos desde
  *   la época; 0 = todavía no se guardó nunca, es el recomendado sin tocar).
  * - [lastWorking]: la última configuración que el jugador marcó como funcional
@@ -91,6 +97,10 @@ data class GameTechnicalProfile(
     val vulkan11Fallback: Boolean = true,
     val advancedFeatures: Boolean = false,
     val touchProfile: String = TOUCH_AUTO,
+    /** La posición y el tamaño de los botones táctiles de este juego (Fase 9). */
+    val touchLayout: TouchLayout = TouchLayout(),
+    /** Los ajustes del mando de este juego (Fase 9). */
+    val gamepad: GamepadSettings = GamepadSettings(),
     val modifiedAt: Long = 0L,
     val lastWorking: GameTechnicalProfile? = null,
     /** La configuración de Calidad guardada aparte (solo ajustes, sin anidar). */
@@ -153,7 +163,10 @@ data class GameTechnicalProfile(
             .withPreset(preset)
     }
 
-    /** Este perfil con los valores de un preajuste (identidad y `lastWorking` intactos). */
+    /** Este perfil con los valores de un preajuste (identidad, `lastWorking`
+     *  y controles intactos: cambiar de preajuste no mueve los botones ni
+     *  toca el mando; solo el tema táctil vuelve a automático, como en la
+     *  Fase 1). */
     fun withPreset(preset: GameProfilePreset): GameTechnicalProfile = when (preset) {
         GameProfilePreset.COMPATIBILITY -> copy(
             preset = preset,
@@ -194,6 +207,9 @@ data class GameTechnicalProfile(
     fun sanitized(): GameTechnicalProfile = copy(
         fpsLimit = if (validFpsLimit(fpsLimit)) fpsLimit else FPS_LIMIT_SAFE,
         touchProfile = if (validTouchProfile(touchProfile)) touchProfile else TOUCH_AUTO,
+        touchLayout = TouchLayout(touchLayout.adjustments
+            .mapValues { it.value.sanitized() }.filterValues { !it.isDefault }),
+        gamepad = gamepad.sanitized(),
         // Las guardadas no anidan: la copia guardada no lleva otra dentro.
         lastWorking = lastWorking?.copy(
             quality = null, experimental = null, lastWorking = null)?.sanitizedShallow(),
@@ -206,6 +222,9 @@ data class GameTechnicalProfile(
     private fun sanitizedShallow(): GameTechnicalProfile = copy(
         fpsLimit = if (validFpsLimit(fpsLimit)) fpsLimit else FPS_LIMIT_SAFE,
         touchProfile = if (validTouchProfile(touchProfile)) touchProfile else TOUCH_AUTO,
+        touchLayout = TouchLayout(adjustments.mapValues { it.value.sanitized() }
+            .filterValues { !it.isDefault }),
+        gamepad = gamepad.sanitized(),
     )
 }
 
@@ -240,6 +259,8 @@ object GameTechnicalProfileJson {
         .put("vk11", p.vulkan11Fallback)
         .put("adv", p.advancedFeatures)
         .put("touch", p.touchProfile)
+        .put("tlayout", p.touchLayout.encode())
+        .put("pad", p.gamepad.encode())
         .put("mod", p.modifiedAt)
 
     fun decode(o: JSONObject): GameTechnicalProfile = try {
@@ -273,6 +294,8 @@ object GameTechnicalProfileJson {
         vulkan11Fallback = o.optBoolean("vk11", true),
         advancedFeatures = o.optBoolean("adv", false),
         touchProfile = o.optString("touch", GameTechnicalProfile.TOUCH_AUTO),
+        touchLayout = TouchLayout.decode(o.optJSONObject("tlayout")),
+        gamepad = GamepadSettings.decode(o.optJSONObject("pad")),
         modifiedAt = o.optLong("mod", 0L),
     )
 }

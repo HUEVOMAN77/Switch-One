@@ -2,6 +2,7 @@ package com.nx.android.feature.gamedetail
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.hardware.input.InputManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -62,6 +63,7 @@ import com.nx.android.core.ui.components.CompatCard
 import com.nx.android.core.ui.components.DeviceCheckCard
 import com.nx.android.data.DeviceCapabilitiesStore
 import com.nx.android.data.DeviceCapsReader
+import com.nx.android.data.GamepadProbe
 import com.nx.android.data.MemoryReader
 import com.nx.android.data.PrefsStore
 import com.nx.android.domain.CompatibilityCheck
@@ -81,6 +83,16 @@ import com.nx.android.domain.CompatReportMods
 import com.nx.android.domain.CompatReportProfile
 import com.nx.android.domain.CompatReportRecord
 import com.nx.android.domain.CompatReportTest
+import com.nx.android.domain.ControlImportStatus
+import com.nx.android.domain.ControlProfileJson
+import com.nx.android.domain.GameAction
+import com.nx.android.domain.GamepadMapping
+import com.nx.android.domain.GamepadSettings
+import com.nx.android.domain.PhysicalButton
+import com.nx.android.domain.TouchButton
+import com.nx.android.domain.TouchButtonAdjust
+import com.nx.android.domain.TouchTheme
+import com.nx.android.domain.VibrationLevel
 import com.nx.android.domain.CompatTest
 import com.nx.android.domain.CompatTestOutcome
 import com.nx.android.domain.CompatTestReport
@@ -334,6 +346,8 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         viewModel::restoreModSearchOriginal, viewModel::clearModSearchHistory,
         viewModel::setCompatReportIncludeMods, viewModel::setCompatReportIncludeLogs,
         viewModel::saveCompatReport, viewModel::dismissCompatReportSaved,
+        viewModel::exportControlProfile, viewModel::importControlProfile,
+        viewModel::dismissControlExportSaved, viewModel::dismissControlImportStatus,
         actions, onGoBuilds, onRequest, onClose,
         navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible,
         onExportGamespec = onExportGamespec)
@@ -381,6 +395,10 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         onSetCompatReportIncludeLogs: (Boolean) -> Unit,
                         onSaveCompatReport: (String) -> Unit,
                         onDismissCompatReportSaved: () -> Unit,
+                        onExportControlProfile: () -> Unit,
+                        onImportControlProfile: (File) -> Unit,
+                        onDismissControlExportSaved: () -> Unit,
+                        onDismissControlImportStatus: () -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
                         onRequest: (PickerRequest) -> Unit, onClose: () -> Unit,
                         navActive: Boolean = false, onOpenAgent: () -> Unit = {},
@@ -1680,6 +1698,23 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                 onSetIncludeLogs = onSetCompatReportIncludeLogs,
                                 onSave = onSaveCompatReport,
                                 onDismissSaved = onDismissCompatReportSaved)
+                            // Fase 9 de "Fases 1 a 10": controles y mando:
+                            // el diseño táctil de este juego, el mando
+                            // Bluetooth y el importar/exportar del perfil
+                            // de controles, junto al informe de la Fase 8.
+                            detailState.gameProfile?.let { profile ->
+                                ControlsSection(profile,
+                                    hasPack = ported != null,
+                                    exportSavedPath = detailState.controlExportSavedPath,
+                                    exportFailed = detailState.controlExportFailed,
+                                    importStatus = detailState.controlImportStatus,
+                                    onUpdateProfile = onUpdateProfile,
+                                    onExport = onExportControlProfile,
+                                    onImport = onImportControlProfile,
+                                    onDismissExportSaved = onDismissControlExportSaved,
+                                    onDismissImportStatus = onDismissControlImportStatus,
+                                    onRequest = onRequest)
+                            }
                             if (status == GameStatus.DONE && ported != null) {
                                 RunOptions(installedDrivers, detailState.runOptions, detailState.runOptionsFailure,
                                     detailState.fpsTarget,
@@ -3395,6 +3430,379 @@ private fun CompatReportSection(
                 }
             },
         )
+    }
+}
+
+/** Los botones táctiles del editor, en el orden en que se enseñan. */
+private val TOUCH_BUTTONS = listOf(
+    TouchButton.LEFT_STICK, TouchButton.RIGHT_STICK, TouchButton.DPAD,
+    TouchButton.A, TouchButton.B, TouchButton.X, TouchButton.Y,
+    TouchButton.L, TouchButton.R, TouchButton.ZL, TouchButton.ZR,
+    TouchButton.L3, TouchButton.R3,
+    TouchButton.MINUS, TouchButton.PLUS, TouchButton.MENU,
+)
+
+/** Las acciones mapeables, en el orden en que se enseñan. */
+private val MAPPING_ACTIONS = listOf(
+    GameAction.A, GameAction.B, GameAction.X, GameAction.Y,
+    GameAction.L, GameAction.R, GameAction.ZL, GameAction.ZR,
+    GameAction.L3, GameAction.R3,
+    GameAction.MINUS, GameAction.PLUS, GameAction.MENU,
+    GameAction.DPAD_UP, GameAction.DPAD_DOWN, GameAction.DPAD_LEFT, GameAction.DPAD_RIGHT,
+)
+
+/** Los niveles de vibración, en el orden en que se enseñan. */
+private val VIBRATION_LEVELS = listOf(
+    VibrationLevel.OFF, VibrationLevel.LOW, VibrationLevel.MEDIUM, VibrationLevel.HIGH,
+)
+
+/** Las zonas muertas que ofrece el editor (tanto por ciento). */
+private val DEAD_ZONE_OPTIONS = listOf(0, 10, 20, 30, 40, 50)
+
+/** Las sensibilidades que ofrece el editor (tanto por ciento). */
+private val SENSITIVITY_OPTIONS = listOf(50, 75, 100, 125, 150)
+
+/** El nombre de un botón táctil (recursos `controls_button_*`). */
+private fun touchButtonString(button: TouchButton): Int = when (button) {
+    TouchButton.LEFT_STICK -> R.string.controls_button_left_stick
+    TouchButton.RIGHT_STICK -> R.string.controls_button_right_stick
+    TouchButton.DPAD -> R.string.controls_button_dpad
+    TouchButton.A -> R.string.controls_button_a
+    TouchButton.B -> R.string.controls_button_b
+    TouchButton.X -> R.string.controls_button_x
+    TouchButton.Y -> R.string.controls_button_y
+    TouchButton.L -> R.string.controls_button_l
+    TouchButton.R -> R.string.controls_button_r
+    TouchButton.ZL -> R.string.controls_button_zl
+    TouchButton.ZR -> R.string.controls_button_zr
+    TouchButton.L3 -> R.string.controls_button_l3
+    TouchButton.R3 -> R.string.controls_button_r3
+    TouchButton.MINUS -> R.string.controls_button_minus
+    TouchButton.PLUS -> R.string.controls_button_plus
+    TouchButton.MENU -> R.string.controls_button_menu
+}
+
+/** El nombre de una acción del juego (los de la cruceta son propios). */
+private fun gameActionString(action: GameAction): Int = when (action) {
+    GameAction.A -> R.string.controls_button_a
+    GameAction.B -> R.string.controls_button_b
+    GameAction.X -> R.string.controls_button_x
+    GameAction.Y -> R.string.controls_button_y
+    GameAction.L -> R.string.controls_button_l
+    GameAction.R -> R.string.controls_button_r
+    GameAction.ZL -> R.string.controls_button_zl
+    GameAction.ZR -> R.string.controls_button_zr
+    GameAction.L3 -> R.string.controls_button_l3
+    GameAction.R3 -> R.string.controls_button_r3
+    GameAction.MINUS -> R.string.controls_button_minus
+    GameAction.PLUS -> R.string.controls_button_plus
+    GameAction.MENU -> R.string.controls_button_menu
+    GameAction.DPAD_UP -> R.string.controls_action_dpad_up
+    GameAction.DPAD_DOWN -> R.string.controls_action_dpad_down
+    GameAction.DPAD_LEFT -> R.string.controls_action_dpad_left
+    GameAction.DPAD_RIGHT -> R.string.controls_action_dpad_right
+}
+
+/** El nombre de un nivel de vibración (recursos `controls_gamepad_vibration_*`). */
+private fun vibrationString(level: VibrationLevel): Int = when (level) {
+    VibrationLevel.OFF -> R.string.controls_gamepad_vibration_off
+    VibrationLevel.LOW -> R.string.controls_gamepad_vibration_low
+    VibrationLevel.MEDIUM -> R.string.controls_gamepad_vibration_medium
+    VibrationLevel.HIGH -> R.string.controls_gamepad_vibration_high
+}
+
+/** El texto de un resultado de importación (recursos `controls_import_*`). */
+private fun controlImportString(status: ControlImportStatus): Int = when (status) {
+    ControlImportStatus.APPLIED -> R.string.controls_import_applied
+    ControlImportStatus.APPLIED_VERSION_WARNING -> R.string.controls_import_version_warning
+    ControlImportStatus.WRONG_TITLE -> R.string.controls_import_wrong_title
+    ControlImportStatus.INVALID -> R.string.controls_import_invalid
+}
+
+/**
+ * Los controles de este juego (Fase 9 de "Fases 1 a 10"): el tema táctil
+ * que se usa, el editor de posición y tamaño por botón, el mando
+ * Bluetooth conectado con su mapeo, sensibilidad, vibración y giroscopio,
+ * y el exportar/importar del perfil de controles.
+ *
+ * El editor no arrastra nada en la pantalla del juego: se toca un botón
+ * de la lista y se mueve y se cambia su tamaño con los pasos, viendo los
+ * números (eso exigiría tocar el host, fuera de esta fase). Los ajustes
+ * son desplazamientos y escala sobre el tema base: el arte lo dibuja el
+ * tema (`nxnative/dm/android/themes/`) y sus PNG se regeneran con
+ * `devtools/theme_render.py`. El mapeo, la vibración y el giroscopio se
+ * guardan por juego, pero el host todavía no los lee (la ayuda lo dice).
+ * Conectar o desconectar un mando solo actualiza la lista: el perfil
+ * guardado nunca se pierde.
+ */
+@Composable
+private fun ControlsSection(
+    profile: GameTechnicalProfile,
+    hasPack: Boolean,
+    exportSavedPath: String?,
+    exportFailed: Boolean,
+    importStatus: ControlImportStatus?,
+    onUpdateProfile: (GameTechnicalProfile) -> Unit,
+    onExport: () -> Unit,
+    onImport: (File) -> Unit,
+    onDismissExportSaved: () -> Unit,
+    onDismissImportStatus: () -> Unit,
+    onRequest: (PickerRequest) -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    val context = LocalContext.current
+    // Los mandos conectados ahora mismo: la lista se vuelve a leer cuando
+    // un mando se conecta o se desconecta (el perfil no se toca).
+    var gamepads by remember { mutableStateOf(GamepadProbe.connected(context)) }
+    val hasGyro = remember { GamepadProbe.hasGyroscope(context) }
+    var selectedButton by remember { mutableStateOf(TouchButton.A) }
+    var mappingConflict by remember { mutableStateOf<GameAction?>(null) }
+    DisposableEffect(context) {
+        val manager = GamepadProbe.inputManager(context)
+        val listener = object : InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) {
+                gamepads = GamepadProbe.connected(context)
+            }
+            override fun onInputDeviceRemoved(deviceId: Int) {
+                gamepads = GamepadProbe.connected(context)
+            }
+            override fun onInputDeviceChanged(deviceId: Int) {
+                gamepads = GamepadProbe.connected(context)
+            }
+        }
+        manager?.registerInputDeviceListener(listener, null)
+        onDispose { manager?.unregisterInputDeviceListener(listener) }
+    }
+    // El tema que se usa de verdad (la elección guardada manda; en
+    // automático, uni2celes para UNDER NIGHT y ergo para los demás).
+    val effectiveTheme = TouchTheme.effectiveTheme(profile.touchProfile, profile.titleId)
+    val effectiveLabel = when (effectiveTheme) {
+        GameTechnicalProfile.TOUCH_ERGO -> locale.str(R.string.game_profile_touch_ergo)
+        GameTechnicalProfile.TOUCH_UNI2CELES -> locale.str(R.string.game_profile_touch_uni2celes)
+        else -> effectiveTheme
+    }
+    val controlJsonText = remember(profile) { ControlProfileJson.encode(profile).toString() }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.controls_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.controls_hint), size = 11.sp)
+        Hint(locale.str(R.string.controls_theme, effectiveLabel), size = 11.sp)
+        Hint(locale.str(R.string.controls_theme_hint), size = 11.sp)
+        Hint(locale.str(R.string.controls_art_hint), size = 11.sp)
+        // ---- El editor de posición y tamaño ----
+        Text(locale.str(R.string.controls_editor_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.controls_editor_hint), size = 11.sp)
+        TOUCH_BUTTONS.forEach { button ->
+            val adjust = profile.touchLayout.adjust(button)
+            Row(
+                Modifier.fillMaxWidth().clickable { selectedButton = button },
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(locale.str(touchButtonString(button)),
+                    fontWeight = if (button == selectedButton) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.weight(1f))
+                Text(
+                    locale.str(R.string.controls_editor_values, adjust.offsetXdp, adjust.offsetYdp,
+                        String.format(Locale.US, "%.2f", adjust.scalePercent / 100f)),
+                    fontSize = 12.sp,
+                )
+            }
+        }
+        val selected = profile.touchLayout.adjust(selectedButton)
+        Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(locale.str(R.string.controls_editor_x))
+            TextButton(onClick = {
+                onUpdateProfile(profile.copy(touchLayout = profile.touchLayout.withAdjust(
+                    selectedButton, selected.copy(
+                        offsetXdp = selected.offsetXdp - TouchButtonAdjust.OFFSET_STEP_DP))))
+            }) { Text("−") }
+            Text(selected.offsetXdp.toString())
+            TextButton(onClick = {
+                onUpdateProfile(profile.copy(touchLayout = profile.touchLayout.withAdjust(
+                    selectedButton, selected.copy(
+                        offsetXdp = selected.offsetXdp + TouchButtonAdjust.OFFSET_STEP_DP))))
+            }) { Text("+") }
+            Text(locale.str(R.string.controls_editor_y))
+            TextButton(onClick = {
+                onUpdateProfile(profile.copy(touchLayout = profile.touchLayout.withAdjust(
+                    selectedButton, selected.copy(
+                        offsetYdp = selected.offsetYdp - TouchButtonAdjust.OFFSET_STEP_DP))))
+            }) { Text("−") }
+            Text(selected.offsetYdp.toString())
+            TextButton(onClick = {
+                onUpdateProfile(profile.copy(touchLayout = profile.touchLayout.withAdjust(
+                    selectedButton, selected.copy(
+                        offsetYdp = selected.offsetYdp + TouchButtonAdjust.OFFSET_STEP_DP))))
+            }) { Text("+") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(locale.str(R.string.controls_editor_scale))
+            TextButton(onClick = {
+                onUpdateProfile(profile.copy(touchLayout = profile.touchLayout.withAdjust(
+                    selectedButton, selected.copy(
+                        scalePercent = selected.scalePercent - TouchButtonAdjust.SCALE_STEP_PERCENT))))
+            }) { Text("−") }
+            Text("×" + String.format(Locale.US, "%.2f", selected.scalePercent / 100f))
+            TextButton(onClick = {
+                onUpdateProfile(profile.copy(touchLayout = profile.touchLayout.withAdjust(
+                    selectedButton, selected.copy(
+                        scalePercent = selected.scalePercent + TouchButtonAdjust.SCALE_STEP_PERCENT))))
+            }) { Text("+") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            QuietButton(locale.str(R.string.controls_editor_reset_button),
+                onClick = {
+                    onUpdateProfile(profile.copy(
+                        touchLayout = profile.touchLayout.resetButton(selectedButton)))
+                },
+                modifier = Modifier.weight(1f))
+            QuietButton(locale.str(R.string.controls_editor_reset_all),
+                onClick = {
+                    onUpdateProfile(profile.copy(touchLayout = profile.touchLayout.resetAll()))
+                },
+                modifier = Modifier.weight(1f))
+        }
+        // ---- El mando Bluetooth ----
+        Text(locale.str(R.string.controls_gamepad_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.controls_gamepad_hint), size = 11.sp)
+        if (gamepads.isEmpty()) {
+            Hint(locale.str(R.string.controls_gamepad_none), size = 11.sp)
+        } else {
+            gamepads.forEach { gamepad ->
+                Hint(locale.str(R.string.controls_gamepad_connected, gamepad.name), size = 11.sp)
+            }
+        }
+        Text(locale.str(R.string.controls_gamepad_mapping_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.controls_gamepad_mapping_hint), size = 11.sp)
+        if (mappingConflict != null) {
+            Hint(locale.str(R.string.controls_gamepad_conflict,
+                locale.str(gameActionString(mappingConflict!!))), size = 11.sp)
+        }
+        MAPPING_ACTIONS.forEach { action ->
+            PickRow(locale.str(gameActionString(action)),
+                PhysicalButton.ALL.map { it.toString() to PhysicalButton.label(it) },
+                profile.gamepad.mapping.keyCodeFor(action)?.toString(),
+                onSelect = { v ->
+                    v.toIntOrNull()?.let { code ->
+                        val next = profile.gamepad.mapping.assign(code, action)
+                        if (next == null) {
+                            // Ese botón físico ya es otra acción: se enseña
+                            // cuál, para que el jugador lo libere primero.
+                            mappingConflict = profile.gamepad.mapping.actionFor(code)
+                        } else {
+                            mappingConflict = null
+                            onUpdateProfile(profile.copy(
+                                gamepad = profile.gamepad.copy(mapping = next)))
+                        }
+                    }
+                },
+                fallback = PhysicalButton.label(GamepadMapping.defaultKeyFor(action)))
+        }
+        QuietButton(locale.str(R.string.controls_gamepad_reset),
+            onClick = {
+                mappingConflict = null
+                onUpdateProfile(profile.copy(
+                    gamepad = profile.gamepad.copy(mapping = profile.gamepad.mapping.reset())))
+            },
+            modifier = Modifier.fillMaxWidth())
+        PickRow(locale.str(R.string.controls_gamepad_dead_zone),
+            DEAD_ZONE_OPTIONS.map { it.toString() to "$it %" },
+            profile.gamepad.deadZonePercent.toString(),
+            onSelect = { v ->
+                onUpdateProfile(profile.copy(gamepad = profile.gamepad.copy(
+                    deadZonePercent = v.toIntOrNull()
+                        ?: GamepadSettings.DEFAULT_DEAD_ZONE_PERCENT)))
+            },
+            fallback = "${GamepadSettings.DEFAULT_DEAD_ZONE_PERCENT} %",
+            hint = locale.str(R.string.controls_gamepad_dead_zone_hint))
+        PickRow(locale.str(R.string.controls_gamepad_stick_scale),
+            SENSITIVITY_OPTIONS.map { it.toString() to "$it %" },
+            profile.gamepad.stickScalePercent.toString(),
+            onSelect = { v ->
+                onUpdateProfile(profile.copy(gamepad = profile.gamepad.copy(
+                    stickScalePercent = v.toIntOrNull() ?: 100)))
+            },
+            fallback = "100 %")
+        PickRow(locale.str(R.string.controls_gamepad_vibration),
+            VIBRATION_LEVELS.map { it.name to locale.str(vibrationString(it)) },
+            profile.gamepad.vibration.name,
+            onSelect = { v ->
+                onUpdateProfile(profile.copy(gamepad = profile.gamepad.copy(
+                    vibration = runCatching { VibrationLevel.valueOf(v) }
+                        .getOrDefault(VibrationLevel.MEDIUM))))
+            },
+            fallback = locale.str(R.string.controls_gamepad_vibration_medium))
+        if (hasGyro) {
+            SwitchRow(locale.str(R.string.controls_gamepad_gyro), profile.gamepad.gyroEnabled,
+                note = locale.str(R.string.controls_gamepad_gyro_hint),
+                onChange = {
+                    onUpdateProfile(profile.copy(
+                        gamepad = profile.gamepad.copy(gyroEnabled = it)))
+                })
+            if (profile.gamepad.gyroEnabled) {
+                PickRow(locale.str(R.string.controls_gamepad_gyro_sensitivity),
+                    SENSITIVITY_OPTIONS.map { it.toString() to "$it %" },
+                    profile.gamepad.gyroSensitivityPercent.toString(),
+                    onSelect = { v ->
+                        onUpdateProfile(profile.copy(gamepad = profile.gamepad.copy(
+                            gyroSensitivityPercent = v.toIntOrNull() ?: 100)))
+                    },
+                    fallback = "100 %")
+            }
+        } else {
+            Hint(locale.str(R.string.controls_gamepad_no_gyro), size = 11.sp)
+        }
+        Hint(locale.str(R.string.controls_host_hint), size = 11.sp)
+        // ---- Exportar e importar el perfil de controles ----
+        Hint(locale.str(R.string.controls_export_hint), size = 11.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            QuietButton(locale.str(R.string.controls_export), onClick = onExport,
+                modifier = Modifier.weight(1f), enabled = hasPack)
+            QuietButton(locale.str(R.string.controls_share),
+                onClick = {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT,
+                            locale.str(R.string.controls_share_subject, profile.titleId))
+                        putExtra(Intent.EXTRA_TEXT, controlJsonText)
+                    }
+                    try {
+                        context.startActivity(
+                            Intent.createChooser(send, locale.str(R.string.controls_share_title)))
+                    } catch (_: ActivityNotFoundException) {
+                        // Sin app para compartir: el perfil sigue guardado.
+                    }
+                },
+                modifier = Modifier.weight(1f))
+        }
+        if (!hasPack) Hint(locale.str(R.string.controls_export_no_pack), size = 11.sp)
+        if (exportSavedPath != null) {
+            Hint(locale.str(R.string.controls_saved, exportSavedPath), size = 11.sp)
+            QuietButton(locale.str(R.string.common_ok), onClick = onDismissExportSaved,
+                modifier = Modifier.fillMaxWidth())
+        }
+        if (exportFailed) {
+            Hint(locale.str(R.string.controls_save_failed), size = 11.sp)
+        }
+        QuietButton(locale.str(R.string.controls_import),
+            onClick = {
+                onRequest(PickerRequest(PickerMode.FILE, setOf("json"), File("/storage"),
+                    locale.str(R.string.controls_import),
+                    onPicked = { f -> onImport(f) }))
+            },
+            modifier = Modifier.fillMaxWidth())
+        Hint(locale.str(R.string.controls_import_hint), size = 11.sp)
+        if (importStatus != null) {
+            Hint(locale.str(controlImportString(importStatus)), size = 11.sp)
+            QuietButton(locale.str(R.string.common_ok), onClick = onDismissImportStatus,
+                modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 

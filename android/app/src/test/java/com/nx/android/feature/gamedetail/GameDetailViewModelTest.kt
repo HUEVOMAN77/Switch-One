@@ -41,6 +41,11 @@ import com.nx.android.domain.CompatTestReport
 import com.nx.android.domain.CompatTestRepository
 import com.nx.android.domain.CompatTestSession
 import com.nx.android.domain.CompatTestStore
+import com.nx.android.domain.ControlImportStatus
+import com.nx.android.domain.ControlProfileJson
+import com.nx.android.domain.TouchButton
+import com.nx.android.domain.TouchButtonAdjust
+import com.nx.android.domain.TouchLayout
 import com.nx.android.domain.FatalKind
 import com.nx.android.domain.GameTechnicalProfile
 import com.nx.android.domain.DEVICE_REC_RULES_FILE
@@ -2525,6 +2530,249 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         }
     }
 
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `exporting the control profile writes its JSON under the game controls folder`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val pack = Files.createTempDirectory("controls-export-test").toFile()
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, pack, "1.2.1")
+            advanceUntilIdle()
+            val profile = vm.uiState.value.gameProfile!!
+            vm.updateProfile(profile.copy(
+                touchProfile = GameTechnicalProfile.TOUCH_ERGO,
+                touchLayout = TouchLayout()
+                    .withAdjust(TouchButton.A, TouchButtonAdjust(12, -8, 110)),
+                gamepad = profile.gamepad.copy(deadZonePercent = 20, gyroEnabled = true)))
+            advanceUntilIdle()
+            val saved = vm.exportControlProfileNow()
+            assertNotNull(saved)
+            assertTrue(saved!!.startsWith(File(pack, "controls").absolutePath))
+            assertTrue(saved.contains(TITLE_ONE))
+            assertTrue(saved.endsWith("-controls.json"))
+            val imported = ControlProfileJson.decode(File(saved).readText(), TITLE_ONE, "1.2.1")
+            assertEquals(ControlImportStatus.APPLIED, imported.status)
+            assertEquals(TouchButtonAdjust(12, -8, 110), imported.touchLayout.adjust(TouchButton.A))
+            assertEquals(20, imported.gamepad.deadZonePercent)
+            assertTrue(imported.gamepad.gyroEnabled)
+            assertEquals(GameTechnicalProfile.TOUCH_ERGO, imported.touchTheme)
+            assertEquals(saved, vm.uiState.value.controlExportSavedPath)
+            assertFalse(vm.uiState.value.controlExportFailed)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+            pack.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `exporting the control profile without a pack fails without a file`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, null, "1.2.1")
+            advanceUntilIdle()
+            val saved = vm.exportControlProfileNow()
+            assertNull(saved)
+            assertNull(vm.uiState.value.controlExportSavedPath)
+            assertTrue(vm.uiState.value.controlExportFailed)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `importing a control profile applies its layout and gamepad`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val dir = Files.createTempDirectory("controls-import-test").toFile()
+        val vm = testVm()
+        try {
+            val file = File(dir, "other-controls.json")
+            file.writeText(ControlProfileJson.encode(
+                GameTechnicalProfile(
+                    titleId = TITLE_ONE, gameVersion = "1.2.1",
+                    touchProfile = GameTechnicalProfile.TOUCH_ERGO,
+                    touchLayout = TouchLayout()
+                        .withAdjust(TouchButton.A, TouchButtonAdjust(12, -8, 110)),
+                    gamepad = GameTechnicalProfile(titleId = TITLE_ONE).gamepad
+                        .copy(deadZonePercent = 20))).toString())
+            vm.open(TITLE_ONE, dir, "1.2.1")
+            advanceUntilIdle()
+            val status = vm.importControlProfileNow(file)
+            assertEquals(ControlImportStatus.APPLIED, status)
+            assertEquals(ControlImportStatus.APPLIED, vm.uiState.value.controlImportStatus)
+            val profile = vm.uiState.value.gameProfile!!
+            assertEquals(TouchButtonAdjust(12, -8, 110), profile.touchLayout.adjust(TouchButton.A))
+            assertEquals(20, profile.gamepad.deadZonePercent)
+            assertEquals(GameTechnicalProfile.TOUCH_ERGO, profile.touchProfile)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+            dir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `importing a control profile from another game changes nothing`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val dir = Files.createTempDirectory("controls-import-test").toFile()
+        val vm = testVm()
+        try {
+            val file = File(dir, "other-controls.json")
+            file.writeText(ControlProfileJson.encode(
+                GameTechnicalProfile(
+                    titleId = TITLE_TWO, gameVersion = "1.0.0",
+                    touchLayout = TouchLayout()
+                        .withAdjust(TouchButton.A, TouchButtonAdjust(12, 0, 100)))).toString())
+            vm.open(TITLE_ONE, dir, "1.2.1")
+            advanceUntilIdle()
+            val status = vm.importControlProfileNow(file)
+            assertEquals(ControlImportStatus.WRONG_TITLE, status)
+            assertEquals(ControlImportStatus.WRONG_TITLE, vm.uiState.value.controlImportStatus)
+            assertTrue(vm.uiState.value.gameProfile!!.touchLayout.adjustments.isEmpty())
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+            dir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `importing a control profile from another version applies it with a warning`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val dir = Files.createTempDirectory("controls-import-test").toFile()
+        val vm = testVm()
+        try {
+            val file = File(dir, "other-controls.json")
+            file.writeText(ControlProfileJson.encode(
+                GameTechnicalProfile(
+                    titleId = TITLE_ONE, gameVersion = "9.9.9",
+                    touchLayout = TouchLayout()
+                        .withAdjust(TouchButton.A, TouchButtonAdjust(12, 0, 100)))).toString())
+            vm.open(TITLE_ONE, dir, "1.2.1")
+            advanceUntilIdle()
+            val status = vm.importControlProfileNow(file)
+            assertEquals(ControlImportStatus.APPLIED_VERSION_WARNING, status)
+            assertEquals(
+                ControlImportStatus.APPLIED_VERSION_WARNING,
+                vm.uiState.value.controlImportStatus)
+            assertEquals(
+                TouchButtonAdjust(12, 0, 100),
+                vm.uiState.value.gameProfile!!.touchLayout.adjust(TouchButton.A))
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+            dir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `importing a file that is not a control profile changes nothing`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val dir = Files.createTempDirectory("controls-import-test").toFile()
+        val vm = testVm()
+        try {
+            val file = File(dir, "other-controls.json")
+            file.writeText("esto no es json")
+            vm.open(TITLE_ONE, dir, "1.2.1")
+            advanceUntilIdle()
+            val status = vm.importControlProfileNow(file)
+            assertEquals(ControlImportStatus.INVALID, status)
+            assertEquals(ControlImportStatus.INVALID, vm.uiState.value.controlImportStatus)
+            assertTrue(vm.uiState.value.gameProfile!!.touchLayout.adjustments.isEmpty())
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+            dir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `importing an oversized file changes nothing`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val dir = Files.createTempDirectory("controls-import-test").toFile()
+        val vm = testVm()
+        try {
+            val file = File(dir, "other-controls.json")
+            file.writeText("x".repeat(70_000))
+            vm.open(TITLE_ONE, dir, "1.2.1")
+            advanceUntilIdle()
+            val status = vm.importControlProfileNow(file)
+            assertEquals(ControlImportStatus.INVALID, status)
+            assertTrue(vm.uiState.value.gameProfile!!.touchLayout.adjustments.isEmpty())
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+            dir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `dismissing the import status clears it`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val dir = Files.createTempDirectory("controls-import-test").toFile()
+        val vm = testVm()
+        try {
+            val file = File(dir, "other-controls.json")
+            file.writeText(ControlProfileJson.encode(
+                GameTechnicalProfile(titleId = TITLE_ONE, gameVersion = "1.2.1")).toString())
+            vm.open(TITLE_ONE, dir, "1.2.1")
+            advanceUntilIdle()
+            assertEquals(ControlImportStatus.APPLIED, vm.importControlProfileNow(file))
+            assertEquals(ControlImportStatus.APPLIED, vm.uiState.value.controlImportStatus)
+            vm.dismissControlImportStatus()
+            assertNull(vm.uiState.value.controlImportStatus)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+            dir.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `each game keeps its own controls when switching games`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            val first = vm.uiState.value.gameProfile!!
+            vm.updateProfile(first.copy(touchLayout = TouchLayout()
+                .withAdjust(TouchButton.A, TouchButtonAdjust(12, 0, 100))))
+            advanceUntilIdle()
+            vm.open(TITLE_TWO, File("/games/two"), "1.0.0")
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.gameProfile!!.touchLayout.adjustments.isEmpty())
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertEquals(
+                TouchButtonAdjust(12, 0, 100),
+                vm.uiState.value.gameProfile!!.touchLayout.adjust(TouchButton.A))
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
 
     private companion object {
 

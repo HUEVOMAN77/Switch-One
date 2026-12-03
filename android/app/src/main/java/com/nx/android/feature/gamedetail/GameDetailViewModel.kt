@@ -97,6 +97,10 @@ import com.nx.android.domain.CompatDbRepository
 
 import com.nx.android.domain.CompatReport
 
+import com.nx.android.domain.ControlImportStatus
+
+import com.nx.android.domain.ControlProfileJson
+
 import com.nx.android.domain.CompatGraphicsIssue
 
 import com.nx.android.domain.SafeBootRecovery
@@ -256,6 +260,19 @@ data class GameDetailUiState(
     /** El último guardado del informe falló (no había paquete o no se
      *  pudo escribir el archivo). */
     val compatReportSaveFailed: Boolean = false,
+
+    /** Dónde se guardó el último perfil de controles exportado (la ruta
+     *  completa): null cuando todavía no se exportó ninguno (Fase 9 de
+     *  "Fases 1 a 10"). */
+    val controlExportSavedPath: String? = null,
+
+    /** La última exportación de controles falló (no había paquete o no se
+     *  pudo escribir el archivo). */
+    val controlExportFailed: Boolean = false,
+
+    /** Qué pasó en la última importación de controles (Fase 9): null
+     *  cuando todavía no se importó nada en esta vista. */
+    val controlImportStatus: ControlImportStatus? = null,
 
 )
 
@@ -1396,6 +1413,115 @@ menuButton, movieFast, value)
             mutableUiState.value.copy(compatReportSaveFailed = true, compatReportSavedPath = null)
         }
         return saved
+    }
+
+    // ---- Controles y mando (Fase 9 de "Fases 1 a 10") ----
+
+    /** Olvida dónde se guardó el perfil de controles (la nota se esconde). */
+    fun dismissControlExportSaved() {
+        mutableUiState.value = mutableUiState.value.copy(
+            controlExportSavedPath = null, controlExportFailed = false)
+    }
+
+    /** Olvida qué pasó en la última importación (la nota se esconde). */
+    fun dismissControlImportStatus() {
+        mutableUiState.value = mutableUiState.value.copy(controlImportStatus = null)
+    }
+
+    /**
+     * Exporta el perfil de controles de este juego (tema, diseño táctil y
+     * ajustes del mando) a la carpeta de controles del paquete
+     * (`<paquete>/controls/<Title ID>-controls.json`). Sin paquete no hay
+     * dónde guardarlo. Lanza la versión que suspende; las pruebas la
+     * llaman directamente.
+     */
+    fun exportControlProfile() {
+        viewModelScope.launch { exportControlProfileNow() }
+    }
+
+    /**
+     * La exportación en sí (suspende hasta terminar; las pruebas la llaman
+     * directamente). Devuelve la ruta completa del archivo guardado, o
+     * null cuando no se pudo exportar (sin juego abierto, sin perfil, sin
+     * paquete, o no se pudo escribir). La pantalla enseña la ruta o el
+     * fallo, y el JSON también se puede compartir desde el diálogo.
+     */
+    suspend fun exportControlProfileNow(): String? {
+        val titleId = mutableUiState.value.titleId
+        val profile = mutableUiState.value.gameProfile
+        val pack = activePack
+        if (titleId.isNullOrBlank() || profile == null || pack == null) {
+            mutableUiState.value = mutableUiState.value.copy(
+                controlExportFailed = true, controlExportSavedPath = null)
+            return null
+        }
+        val text = ControlProfileJson.encode(profile).toString()
+        val saved = withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = File(pack, ControlProfileJson.CONTROLS_DIR)
+                dir.mkdirs()
+                val file = File(dir, ControlProfileJson.fileName(titleId))
+                file.writeText(text)
+                file.absolutePath
+            }.getOrNull()
+        }
+        mutableUiState.value = if (saved != null) {
+            mutableUiState.value.copy(controlExportSavedPath = saved, controlExportFailed = false)
+        } else {
+            mutableUiState.value.copy(controlExportFailed = true, controlExportSavedPath = null)
+        }
+        return saved
+    }
+
+    /**
+     * Importa un perfil de controles desde un archivo (la pantalla lo
+     * elige con el selector de archivos). Lanza la versión que suspende;
+     * las pruebas la llaman directamente.
+     */
+    fun importControlProfile(file: File) {
+        viewModelScope.launch { importControlProfileNow(file) }
+    }
+
+    /**
+     * La importación en sí (suspende hasta terminar; las pruebas la llaman
+     * directamente). Devuelve qué pasó: el perfil se aplica solo cuando el
+     * archivo es de este juego (con aviso si es de otra versión); un
+     * archivo de otro juego o que no se entiende no se aplica y el perfil
+     * queda como estaba. Un archivo mayor que el tope no se lee.
+     */
+    suspend fun importControlProfileNow(file: File): ControlImportStatus {
+        val titleId = mutableUiState.value.titleId
+        val current = mutableUiState.value.gameProfile
+        if (titleId.isNullOrBlank() || current == null) {
+            mutableUiState.value = mutableUiState.value.copy(
+                controlImportStatus = ControlImportStatus.INVALID)
+            return ControlImportStatus.INVALID
+        }
+        val text = withContext(Dispatchers.IO) {
+            runCatching {
+                if (!file.isFile || file.length() > ControlProfileJson.MAX_IMPORT_BYTES) {
+                    null
+                } else {
+                    file.readText(Charsets.UTF_8)
+                }
+            }.getOrNull()
+        }
+        val result = if (text == null) {
+            ControlImportStatus.INVALID
+        } else {
+            val decoded = ControlProfileJson.decode(text, titleId, profileGameVersion)
+            if (decoded.status == ControlImportStatus.APPLIED ||
+                decoded.status == ControlImportStatus.APPLIED_VERSION_WARNING) {
+                updateProfile(current.copy(
+                    touchProfile = decoded.touchTheme,
+                    touchLayout = decoded.touchLayout,
+                    gamepad = decoded.gamepad,
+                ))
+            }
+            decoded.status
+        }
+        mutableUiState.value = mutableUiState.value.copy(controlImportStatus = result)
+        return result
     }
 
     /** Guarda el informe, olvida la sesión y actualiza la pantalla. */
