@@ -18,8 +18,8 @@ pad_layout	full
 # ---- Versions ----
 # Update v655360 (1.0.141667, the 1.0 release) has a new SDK build (nnSdk 20.5.15) and 55 shaders (40 .frag, 15 .vert); the shader tables are made from it.
 # Its ExeFS adds rtld, which the host does not load. It was brought up on Android with the keys below unchanged (2026-10-27)
-build	v655360	1.0.141667	main=a862861fa2eeedea1d873c94324fca7b	sdk=190030518b5d64e5d87b84bc54661af9
 build	v0	0.0.126424	main=5219053e5eb156be80fbb2f303779531	sdk=d83a56a5558798414c78ec722867a7da
+build	v655360	1.0.141667	main=a862861fa2eeedea1d873c94324fca7b	sdk=190030518b5d64e5d87b84bc54661af9
 package	v655360
 shader_versions	v655360
 

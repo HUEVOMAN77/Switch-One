@@ -28,6 +28,34 @@ import com.nx.android.domain.environment.EnvPhase
  * instead. The download is the slow part (minutes on a mobile line, where the unpack was seconds), so the
  * dialog says which phase the build is in, not just how far along it is.
  */
+/**
+ * The download's own error, in the player's language.
+ *
+ * The build state carries the exception's message as-is ([EnvBuildState]), so a download
+ * failure reaches this dialog in English: the three messages [EnvDownloader] throws
+ * ("the download was cut short", the SHA-256 mismatch, the size mismatch with its
+ * expected/got numbers). This maps those exact messages to the string resources;
+ * anything else is shown as it came, so an unknown failure is never hidden.
+ * The match is on the message text on purpose: the retry in [EnvDownloader] compares
+ * the same messages, so changing them there would need this mapping to change too.
+ */
+@Composable
+private fun localizedError(error: String): String {
+    if (error == "the download was cut short") return stringResource(R.string.env_download_cut_short)
+    if (error == "the download does not match the environment this app expects " +
+        "(SHA-256 mismatch): update the app to the newest release and try again"
+    ) return stringResource(R.string.env_download_hash_mismatch)
+    val size = Regex("expected (\\d+) bytes, got (\\d+)").find(error)
+    if (error.startsWith("the downloaded part is not the size this app expects") && size != null) {
+        return stringResource(
+            R.string.env_download_size_mismatch,
+            size.groupValues[1].toLong(),
+            size.groupValues[2].toLong(),
+        )
+    }
+    return error
+}
+
 @Composable
 fun EnvBuildDialog(
     progress: Int,
@@ -46,7 +74,7 @@ fun EnvBuildDialog(
             Column {
                 if (failed) {
                     Text(
-                        stringResource(R.string.env_build_failed_detail, error),
+                        stringResource(R.string.env_build_failed_detail, localizedError(error)),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 } else {

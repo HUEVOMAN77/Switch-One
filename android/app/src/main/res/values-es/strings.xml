@@ -155,6 +155,9 @@
     <string name="env_build_progress">%1$d%% del entorno</string>
     <string name="env_build_failed">No se pudo crear el entorno</string>
     <string name="env_build_failed_detail">%1$s</string>
+    <string name="env_download_cut_short">La descarga se cortó a la mitad</string>
+    <string name="env_download_hash_mismatch">La descarga no coincide con el entorno que espera esta app (no coincide el SHA-256): actualicen la app a la versión más nueva e inténtenlo de nuevo</string>
+    <string name="env_download_size_mismatch">La parte descargada no tiene el tamaño que espera esta app (se esperaban %1$d bytes, llegaron %2$d): el entorno del release no coincide con esta app</string>
     <string name="env_build_retry">Intentar de nuevo</string>
     <string name="env_chip_checking">Revisando</string>
     <string name="env_chip_ready">Listo</string>

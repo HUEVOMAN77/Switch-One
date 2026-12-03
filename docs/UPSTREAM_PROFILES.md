@@ -31,13 +31,13 @@ On a desktop the checkout's own profiles come first and the layer fills the gaps
 
 ## Known gaps
 
-Upstream's rewriter has a function-matched patch subsystem (`STUBS`, `MATCH_CUTS`, `MATCH_FRAME_STEP`, `MATCH_STUBS`, with `dm/tools/nso_match.py` and `dm/tools/engine_patches.py`) that this fork's snapshot does not have. For most profiles it does not matter: their registered builds use `CUTS`, `OBS` and `FRAME_STEP`, which this fork reads. For three games it does:
+Upstream's rewriter has a function-matched patch subsystem (`STUBS`, `MATCH_CUTS`, `MATCH_FRAME_STEP`, `MATCH_STUBS`, with `dm/tools/nso_match.py` and `dm/tools/engine_patches.py`). This fork has it now (arm, P4, commit `1cb18d1e`): `nxnative/dm/tools/patch_nso.py` loads and reads the tables, and the porter sets `DM_GAME` to the profile being ported (`porter/phone_port.py`, `porter/pipeline.py`), so the profile's own `MATCH_*` rules participate; a build the game was brought up on still uses its registered `CUTS`, `OBS` and `FRAME_STEP`, and the `MATCH_*` rules reach the other builds. What that changes for the three games it used to matter for:
 
-| Game | Title ID | What is missing |
+| Game | Title ID | Now |
 |---|---|---|
-| Ori and the Will of the Wisps | `01008DD013200000` | Its only patch is a `STUBS` entry (the lock on Unity's constant-buffer table), so it gets no patch at all here: expect it not to work |
-| Xenoblade Chronicles X: Definitive Edition | `0100453019AA8000` | Its registered build's `CUTS` apply; the `MATCH_*` rules, which reach other builds, do not |
-| Diablo II: Resurrected | `0100726014352000` | Its registered build's `CUTS` apply; its `MATCH_CUTS` rules do not |
+| Ori and the Will of the Wisps | `01008DD013200000` | Its `STUBS` entry for build `11c33c7c2dbd3c5491841f67495c7ee8` (1.2.1, the lock on Unity's constant-buffer table) is read by `patch_nso.py` for that build. Still untested on a phone: the port has not been tried on a device, so it may still not work |
+| Xenoblade Chronicles X: Definitive Edition | `0100453019AA8000` | Its registered build's `CUTS` apply; its `MATCH_CUTS` and `MATCH_STUBS` rules now reach other builds |
+| Diablo II: Resurrected | `0100726014352000` | Its registered build's `CUTS` apply; its `MATCH_CUTS` rules now reach other builds |
 
 `CAPABILITIES` (NieR:Automata, FINAL FANTASY RESONANCE's Asian release) is metadata about a build's verified features that upstream's launcher reads; this fork's Android host does not consume it, so it changes nothing here.
 

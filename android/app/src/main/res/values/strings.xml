@@ -131,6 +131,9 @@
     <string name="env_build_progress">%1$d%% of the environment</string>
     <string name="env_build_failed">The environment could not be built</string>
     <string name="env_build_failed_detail">%1$s</string>
+    <string name="env_download_cut_short">The download was cut short</string>
+    <string name="env_download_hash_mismatch">The download does not match the environment this app expects (SHA-256 mismatch): update the app to the newest release and try again</string>
+    <string name="env_download_size_mismatch">The downloaded part is not the size this app expects (expected %1$d bytes, got %2$d): the environment in the release does not match this app</string>
     <string name="env_build_retry">Try again</string>
     <string name="env_chip_checking">Checking</string>
     <string name="env_chip_ready">Ready</string>
