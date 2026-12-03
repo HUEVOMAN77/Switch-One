@@ -1439,6 +1439,11 @@
     <string name="compatreport_text_no_data">Todavía no hay datos registrados.</string>
     <string name="compatreport_text_not_promise">Esto es el último resultado registrado, no una promesa de que el juego arranque igual ahora.</string>
     <string name="compatreport_text_no_secrets">Este informe no contiene rutas de archivos, claves ni datos de partidas.</string>
+    <!-- Fase 10: audio y estabilidad -->
+    <string name="compatreport_text_audio">Audio</string>
+    <string name="compatreport_text_audio_errors">Errores de audio</string>
+    <string name="compatreport_text_audio_sounding">sonaba</string>
+    <string name="compatreport_text_audio_silent">en silencio</string>
     <!-- Fase 9 de "Fases 1 a 10": controles y mando -->
     <string name="controls_title">Controles y mando</string>
     <string name="controls_hint">Los botones táctiles y el mando Bluetooth, guardados solo para este juego.</string>
@@ -1508,4 +1513,31 @@
     <string name="controls_import_wrong_title">Ese archivo es de otro juego, así que no se aplicó.</string>
     <string name="controls_import_invalid">Ese archivo no es un archivo de controles.</string>
     <string name="controls_export_no_pack">Todavía no hay paquete portado, así que no hay dónde guardar el archivo.</string>
+    <!-- Fase 10: audio y estabilidad -->
+    <string name="audio_title">Audio y estabilidad</string>
+    <string name="audio_hint">Volumen, recuperación del renderizador y búferes de audio de los vídeos para este juego. Los dos ajustes del renderizador valen en el próximo arranque; el volumen queda guardado para cuando el host lo lea.</string>
+    <string name="audio_volume">Volumen de este juego</string>
+    <string name="audio_volume_hint">Guardado para este juego. El host no tiene interruptor de volumen por juego, así que hoy no cambia el sonido.</string>
+    <string name="audio_catchup">Fotogramas de recuperación del renderizador</string>
+    <string name="audio_catchup_hint">Para juegos que tartamudean con voces en bucle. Fire Emblem: Three Houses usa 200, según el registro del host. El valor por defecto es el del host.</string>
+    <string name="audio_catchup_default">El del host</string>
+    <string name="audio_movie_slots">Búferes de audio de los vídeos</string>
+    <string name="audio_movie_slots_hint">Búferes de salida de audio para un vídeo con sonido. El valor por defecto es el máximo del decodificador.</string>
+    <string name="audio_movie_slots_default">El máximo del decodificador</string>
+    <string name="audio_errors_title">Errores de audio</string>
+    <string name="audio_errors_none">No hay errores de audio registrados para este juego.</string>
+    <string name="audio_errors_more">Y %1$d más en el registro.</string>
+    <string name="audio_errors_clear">Borrar el registro</string>
+    <string name="audio_error_kind_no_sound">Sin sonido</string>
+    <string name="audio_error_kind_renderer_open_failed">El renderizador no se abrió</string>
+    <string name="audio_error_kind_second_renderer">Segundo renderizador</string>
+    <string name="audio_error_kind_work_buffer">Búfer de trabajo del renderizador muy pequeño</string>
+    <string name="audio_error_kind_malformed_command">Comando de audio mal formado</string>
+    <string name="audio_error_kind_output_start_failed">La salida de audio no arrancó</string>
+    <string name="audio_error_kind_device_stall">El dispositivo de audio dejó de responder</string>
+    <string name="audio_error_kind_resume_failed">El audio no volvió</string>
+    <string name="audio_error_kind_session_interrupted">Sesión pausada y sin reanudar</string>
+    <string name="audio_resume_offer_title">El juego no volvió</string>
+    <string name="audio_resume_offer_text">«%1$s» se pausó, o se bloqueó la pantalla, y ya no está corriendo. Vuelve a entrar, o reconstruye su runtime e inténtalo de nuevo.</string>
+    <string name="audio_resume_resume">Reanudar</string>
 </resources>

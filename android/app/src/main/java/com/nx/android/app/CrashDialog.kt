@@ -37,8 +37,7 @@ data class CrashReport(val titleId: String, val name: String)
  * un misterio) y ofrece deshacerla (`onUndoRecovery`). "Reintentar" usa el
  * perfil ya recuperado: el perfil se aplicó al paquete antes de mostrar el
  * diálogo. Sin recuperación, el diálogo es el de siempre.
- */
-@Composable
+ */@Composable
 fun CrashDialog(
     crash: CrashReport,
     canRebuild: Boolean,
@@ -118,3 +117,54 @@ private val RecoveryAction.stringRes: Int
         RecoveryAction.DISABLED_ADVANCED -> R.string.safeboot_action_advanced
         RecoveryAction.CLEARED_PIPELINE_CACHE -> R.string.safeboot_action_cache
     }
+
+/**
+ * Fase 10: el juego que se pausó o se bloqueó y ya no está corriendo
+ * (la sesión quedó sin reanudar ni cerrar). No es un fallo: por eso no
+ * usa el diálogo de fallo, sino este ofrecimiento con sus mismos dos
+ * caminos — reanudar (la misma puerta de la biblioteca) o reconstruir
+ * el runtime (el mismo botón `crash_rebuild` del diálogo de fallo).
+ */
+data class AudioResumeOffer(val titleId: String, val name: String)
+
+/**
+ * Fase 10: el ofrecimiento de reanudar un juego que no volvió solo tras
+ * pausar o bloquear la pantalla. Sin matar procesos ni reiniciar nada
+ * solo: el jugador elige, o lo cierra y sigue en la biblioteca.
+ */
+@Composable
+fun AudioResumeDialog(
+    offer: AudioResumeOffer,
+    canRebuild: Boolean,
+    onResume: () -> Unit,
+    onRebuild: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    AlertDialog(
+        onDismissRequest = onClose,
+        // Igual que el diálogo de fallo: en pantallas pequeñas, ancho
+        // completo con 16dp a cada lado; en grandes, 520dp como mucho.
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth(),
+        title = {
+            Text(locale.str(R.string.audio_resume_offer_title), fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Text(locale.str(R.string.audio_resume_offer_text, offer.name),
+                style = MaterialTheme.typography.bodyMedium)
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onResume) {
+                    Text(locale.str(R.string.audio_resume_resume), color = NxPalette.Building)
+                }
+                TextButton(onClick = onRebuild, enabled = canRebuild) {
+                    Text(locale.str(R.string.crash_rebuild))
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onClose) { Text(locale.str(R.string.common_cancel)) }
+        },
+    )
+}

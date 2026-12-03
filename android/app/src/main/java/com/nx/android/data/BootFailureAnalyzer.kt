@@ -1,5 +1,7 @@
 package com.nx.android.data
 
+import com.nx.android.domain.AudioError
+import com.nx.android.domain.AudioErrorScanner
 import com.nx.android.domain.BootLogParser
 import com.nx.android.domain.BootOutcome
 import com.nx.android.domain.BootStage
@@ -49,6 +51,12 @@ data class BootAnalysis(
     val launchFailed: Boolean,
     val graceful: Boolean,
     val stageSeconds: Map<BootStage, Double>,
+    /** Los errores de audio del registro de este arranque (Fase 10 de
+     *  "Fases 1 a 10"): vacíos cuando el registro no trae ninguno. */
+    val audioErrors: List<AudioError> = emptyList(),
+    /** Qué estaba sonando en la última línea de renderizado del registro,
+     *  si la hubo (null = no se supo). */
+    val audioSounding: Boolean? = null,
 )
 
 object BootFailureAnalyzer {
@@ -88,11 +96,20 @@ object BootFailureAnalyzer {
 
         val logFile = pack?.let { File(it, GameLog.FILE) }?.takeIf { it.isFile }
         val logFresh = logFile != null && logFile.lastModified() >= startedAt
-        val trace = if (logFresh && logFile != null) {
-            runCatching { BootLogParser.parse(readBounded(logFile)) }.getOrDefault(BootTrace.empty())
+        // El registro se lee una sola vez: el análisis de arranque y el
+        // escáner de audio (Fase 10) leen el mismo texto acotado.
+        val logText = if (logFresh && logFile != null) {
+            runCatching { readBounded(logFile) }.getOrDefault("")
+        } else {
+            ""
+        }
+        val trace = if (logText.isNotBlank()) {
+            runCatching { BootLogParser.parse(logText) }.getOrDefault(BootTrace.empty())
         } else {
             BootTrace.empty()
         }
+        // Fase 10: los errores de audio que dejó el registro de este arranque.
+        val audioScan = AudioErrorScanner.scan(logText, startedAt)
 
         // La clase de fallo, afinada con lo que pasó (ver la cabecera).
         var fatalKind = trace.fatalKind
@@ -128,6 +145,8 @@ object BootFailureAnalyzer {
             launchFailed = launchFailed,
             graceful = graceful,
             stageSeconds = trace.stageSeconds,
+            audioErrors = audioScan.errors,
+            audioSounding = audioScan.sounding,
         )
     }
 

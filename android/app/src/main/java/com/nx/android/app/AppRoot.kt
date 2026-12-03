@@ -199,9 +199,6 @@ data class AppActions(
     // Switch One: the in-game FPS counter (the runtime's own one, top left, white, small; on by default)
     val fpsCounter: () -> Boolean = { true },
     val onSetFpsCounter: (Boolean) -> Unit = {},
-    // Switch One: the translation and mod search (Phase 7 of "Fases 1 a 10", Part B; on by default)
-    val modSearchEnabled: () -> Boolean = { true },
-    val onSetModSearchEnabled: (Boolean) -> Unit = {},
 )
 
 /** The app's root: the guided setup until it is done, the main shell after */
@@ -236,6 +233,9 @@ fun AppRoot(
     /** Fase 3: lo que se recuperó solo tras el fallo (null = nada o todavía analizando). */
     bootRecovery: AppliedRecovery? = null,
     onUndoBootRecovery: () -> Unit = {},
+    /** Fase 10: el juego que se pausó o se bloqueó y ya no está corriendo (null = nada que ofrecer). */
+    audioResumeOffer: AudioResumeOffer? = null,
+    onAudioResumeOfferHandled: () -> Unit = {},
     /** 导出一局的攻关档案（库页选中的那局） */
     onExportGamespec: ((String) -> Unit)? = null,
 ) {
@@ -296,6 +296,8 @@ fun AppRoot(
                         onCrashHandled = onCrashHandled,
                         bootRecovery = bootRecovery,
                         onUndoBootRecovery = onUndoBootRecovery,
+                        audioResumeOffer = audioResumeOffer,
+                        onAudioResumeOfferHandled = onAudioResumeOfferHandled,
                         onExportGamespec = onExportGamespec,
                     )
                 }
@@ -513,6 +515,9 @@ fun MainScreen(
     /** Fase 3: lo que se recuperó solo tras el fallo (null = nada o todavía analizando). */
     bootRecovery: AppliedRecovery? = null,
     onUndoBootRecovery: () -> Unit = {},
+    /** Fase 10: el juego que se pausó o se bloqueó y ya no está corriendo (null = nada que ofrecer). */
+    audioResumeOffer: AudioResumeOffer? = null,
+    onAudioResumeOfferHandled: () -> Unit = {},
     /** 导出一局的攻关档案（库页选中的那局） */
     onExportGamespec: ((String) -> Unit)? = null,
 ) {
@@ -862,6 +867,28 @@ fun MainScreen(
                 } else {
                     null
                 },
+            )
+        }
+        // Fase 10: el juego no volvió solo tras pausar o bloquear la
+        // pantalla: dos caminos, los mismos del diálogo de fallo —
+        // reanudar (la misma puerta de la biblioteca) o reconstruir el
+        // runtime. Sin fallo no hay diálogo de fallo: solo este ofrecimiento.
+        audioResumeOffer?.let { offer ->
+            val entry = lib.games.firstOrNull { it.titleId.equals(offer.titleId, ignoreCase = true) }
+            val pack = entry?.pack
+            AudioResumeDialog(
+                offer = offer,
+                canRebuild = pack != null,
+                onResume = {
+                    onAudioResumeOfferHandled()
+                    actions.onRunByTitleId(offer.titleId)
+                },
+                onRebuild = {
+                    val p = pack ?: return@AudioResumeDialog
+                    onAudioResumeOfferHandled()
+                    actions.onRunRebuild(p.pack, offer.name)
+                },
+                onClose = onAudioResumeOfferHandled,
             )
         }
     }

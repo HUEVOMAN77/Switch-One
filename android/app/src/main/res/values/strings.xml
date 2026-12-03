@@ -1391,6 +1391,11 @@
     <string name="compatreport_text_no_data">No data recorded yet.</string>
     <string name="compatreport_text_not_promise">This is the last recorded result, not a promise that the game will boot the same way now.</string>
     <string name="compatreport_text_no_secrets">This report has no file paths, keys or save data.</string>
+    <!-- Fase 10: audio y estabilidad -->
+    <string name="compatreport_text_audio">Audio</string>
+    <string name="compatreport_text_audio_errors">Audio errors</string>
+    <string name="compatreport_text_audio_sounding">sounding</string>
+    <string name="compatreport_text_audio_silent">silent</string>
     <!-- Fase 9 de "Fases 1 a 10": controles y mando -->
     <string name="controls_title">Controls and gamepad</string>
     <string name="controls_hint">Touch buttons and a Bluetooth gamepad, saved for this game only.</string>
@@ -1460,4 +1465,31 @@
     <string name="controls_import_wrong_title">That file is for another game, so it was not applied.</string>
     <string name="controls_import_invalid">That file is not a controls file.</string>
     <string name="controls_export_no_pack">There is no ported package yet, so there is nowhere to save the file.</string>
+    <!-- Fase 10: audio y estabilidad -->
+    <string name="audio_title">Audio and stability</string>
+    <string name="audio_hint">Volume, renderer catch-up and movie audio buffers for this game. The two renderer settings apply at the next launch; the volume is saved for when the host reads it.</string>
+    <string name="audio_volume">Volume for this game</string>
+    <string name="audio_volume_hint">Saved for this game. The host has no per-game volume switch, so it does not change the sound today.</string>
+    <string name="audio_catchup">Renderer catch-up frames</string>
+    <string name="audio_catchup_hint">For games that stutter on looping voices. Fire Emblem: Three Houses uses 200, per the host registry. The default is the host\u2019s own value.</string>
+    <string name="audio_catchup_default">Host default</string>
+    <string name="audio_movie_slots">Movie audio buffers</string>
+    <string name="audio_movie_slots_hint">Audio output buffers for a movie with sound. The default is the decoder maximum.</string>
+    <string name="audio_movie_slots_default">Decoder maximum</string>
+    <string name="audio_errors_title">Audio errors</string>
+    <string name="audio_errors_none">No audio errors recorded for this game.</string>
+    <string name="audio_errors_more">And %1$d more in the record.</string>
+    <string name="audio_errors_clear">Clear the record</string>
+    <string name="audio_error_kind_no_sound">No sound</string>
+    <string name="audio_error_kind_renderer_open_failed">Renderer failed to open</string>
+    <string name="audio_error_kind_second_renderer">Second renderer</string>
+    <string name="audio_error_kind_work_buffer">Renderer work buffer too small</string>
+    <string name="audio_error_kind_malformed_command">Malformed audio command</string>
+    <string name="audio_error_kind_output_start_failed">Audio output failed to start</string>
+    <string name="audio_error_kind_device_stall">Audio device stopped answering</string>
+    <string name="audio_error_kind_resume_failed">Audio did not resume</string>
+    <string name="audio_error_kind_session_interrupted">Session paused and never resumed</string>
+    <string name="audio_resume_offer_title">The game did not come back</string>
+    <string name="audio_resume_offer_text">\u201c%1$s\u201d was paused, or the screen was locked, and it is no longer running. Resume it, or rebuild its runtime and try again.</string>
+    <string name="audio_resume_resume">Resume</string>
 </resources>

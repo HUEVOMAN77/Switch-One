@@ -39,6 +39,11 @@ import org.json.JSONObject
  * - [gamepad]: los ajustes del mando de este juego (Fase 9): mapeo de
  *   botones, zona muerta y escala de las palancas, vibración y giroscopio.
  *   Guardado por juego; el host todavía no lo lee.
+ * - [audio]: los ajustes de audio de este juego (Fase 10 de "Fases 1 a
+ *   10"): volumen, fotogramas de recuperación del renderizador y búferes
+ *   de audio de los vídeos. Guardado por juego; los dos ajustes del
+ *   renderizador se escriben en env.txt (el aplicador) y valen en el
+ *   próximo arranque; el volumen lo lee el host cuando lo exponga.
  * - [modifiedAt]: cuándo se guardó este perfil por última vez (milisegundos desde
  *   la época; 0 = todavía no se guardó nunca, es el recomendado sin tocar).
  * - [lastWorking]: la última configuración que el jugador marcó como funcional
@@ -101,6 +106,8 @@ data class GameTechnicalProfile(
     val touchLayout: TouchLayout = TouchLayout(),
     /** Los ajustes del mando de este juego (Fase 9). */
     val gamepad: GamepadSettings = GamepadSettings(),
+    /** Los ajustes de audio de este juego (Fase 10 de "Fases 1 a 10"). */
+    val audio: AudioSettings = AudioSettings(),
     val modifiedAt: Long = 0L,
     val lastWorking: GameTechnicalProfile? = null,
     /** La configuración de Calidad guardada aparte (solo ajustes, sin anidar). */
@@ -164,9 +171,9 @@ data class GameTechnicalProfile(
     }
 
     /** Este perfil con los valores de un preajuste (identidad, `lastWorking`
-     *  y controles intactos: cambiar de preajuste no mueve los botones ni
-     *  toca el mando; solo el tema táctil vuelve a automático, como en la
-     *  Fase 1). */
+     *  y controles intactos: cambiar de preajuste no mueve los botones, no
+     *  toca el mando ni el audio; solo el tema táctil vuelve a automático,
+     *  como en la Fase 1). */
     fun withPreset(preset: GameProfilePreset): GameTechnicalProfile = when (preset) {
         GameProfilePreset.COMPATIBILITY -> copy(
             preset = preset,
@@ -210,6 +217,7 @@ data class GameTechnicalProfile(
         touchLayout = TouchLayout(touchLayout.adjustments
             .mapValues { it.value.sanitized() }.filterValues { !it.isDefault }),
         gamepad = gamepad.sanitized(),
+        audio = audio.sanitized(),
         // Las guardadas no anidan: la copia guardada no lleva otra dentro.
         lastWorking = lastWorking?.copy(
             quality = null, experimental = null, lastWorking = null)?.sanitizedShallow(),
@@ -225,6 +233,7 @@ data class GameTechnicalProfile(
         touchLayout = TouchLayout(adjustments.mapValues { it.value.sanitized() }
             .filterValues { !it.isDefault }),
         gamepad = gamepad.sanitized(),
+        audio = audio.sanitized(),
     )
 }
 
@@ -261,6 +270,7 @@ object GameTechnicalProfileJson {
         .put("touch", p.touchProfile)
         .put("tlayout", p.touchLayout.encode())
         .put("pad", p.gamepad.encode())
+        .put("audio", p.audio.encode())
         .put("mod", p.modifiedAt)
 
     fun decode(o: JSONObject): GameTechnicalProfile = try {
@@ -296,6 +306,7 @@ object GameTechnicalProfileJson {
         touchProfile = o.optString("touch", GameTechnicalProfile.TOUCH_AUTO),
         touchLayout = TouchLayout.decode(o.optJSONObject("tlayout")),
         gamepad = GamepadSettings.decode(o.optJSONObject("pad")),
+        audio = AudioSettings.decode(o.optJSONObject("audio")),
         modifiedAt = o.optLong("mod", 0L),
     )
 }

@@ -3,7 +3,10 @@ package com.nx.android.game
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.GameManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.hardware.input.InputManager
 import android.os.Build
@@ -74,6 +77,7 @@ import com.nx.android.core.ui.theme.NxPalette
 import com.nx.android.core.ui.theme.NxTheme
 import com.nx.android.data.AppLocale
 import com.nx.android.data.AppLog
+import com.nx.android.data.AudioSessionFile
 import com.nx.android.data.GameLog
 import com.nx.android.data.Gamespec
 import com.nx.android.data.ModStore
@@ -89,6 +93,7 @@ import com.nx.android.data.hasGyroscope
 import com.nx.android.data.library.LibraryFileScanner
 import com.nx.android.data.playback.PackEnvStore
 import com.nx.android.domain.RuntimeBuildMarker
+import com.nx.android.domain.AudioSessionEventKind
 import com.nx.android.game.GameActivity.Companion.prepareScope
 import com.nx.android.game.overlay.audioOutputDevices
 import com.nx.android.agent.ui.AgentDrawerHost as AgentDrawerHostAlias
@@ -199,6 +204,13 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     /** the game UI (surface, assistant) is in the view tree: the native calls and the input paths are live */
     private var gameUiReady = false
 
+    /**
+     * Fase 10: el bloqueo y el desbloqueo de la pantalla (el receptor vive
+     * lo que vive esta actividad; se registra al crearla y se quita al
+     * destruirla). Solo anota cuando el juego está corriendo.
+     */
+    private var audioSessionReceiver: BroadcastReceiver? = null
+
     // 助手在游戏画面上的入口（左缘的那条把手）：玩家可以在设置里把它收走
     private var agentBadge by mutableStateOf(true)
     /** 助手的侧抽屉开着吗（游戏里从左边缘那枚徽标进来） */
@@ -293,6 +305,24 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         AppLog.init(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         currentInstance = WeakReference(this)
+        // Fase 10: el bloqueo y el desbloqueo de la pantalla quedan en la
+        // sesión de audio del paquete (nunca en las preferencias: este
+        // proceso es `:play`). Se registra antes de los retornos de abajo
+        // para que también lo haga la instancia que retoma un juego en marcha.
+        audioSessionReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.action) {
+                    Intent.ACTION_SCREEN_OFF -> recordAudioSessionEvent(AudioSessionEventKind.SCREEN_OFF)
+                    Intent.ACTION_SCREEN_ON -> recordAudioSessionEvent(AudioSessionEventKind.SCREEN_ON)
+                }
+            }
+        }
+        runCatching {
+            registerReceiver(audioSessionReceiver, IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            })
+        }
         packPath = intent.getStringExtra(EXTRA_PACK)
         packTitleId = intent.getStringExtra(EXTRA_TITLE_ID)?.ifEmpty { null }
         packName = intent.getStringExtra(EXTRA_NAME) ?: ""
@@ -677,7 +707,14 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         locale.configurationChanged()
     }
 
-    override fun onPause() { super.onPause(); if (gameUiReady) Native.lifecycle(0) }
+    override fun onPause() {
+        super.onPause()
+        if (gameUiReady) Native.lifecycle(0)
+        // Fase 10: la pausa queda en la sesión de audio del paquete. Cuando
+        // la actividad ya se está cerrando (`endProcess`: el jugador salió
+        // por las buenas), no hay pausa que anotar: el cierre ya quedó.
+        if (!isFinishing) recordAudioSessionEvent(AudioSessionEventKind.PAUSED)
+    }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) immersive()
@@ -689,6 +726,8 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        audioSessionReceiver?.let { runCatching { unregisterReceiver(it) } }
+        audioSessionReceiver = null
         gameFiles.close()
         external?.stop()   // 外接屏：把它收起来，宿主那边也放回手机
         // 这一局没了：助手看到的页面状态回到主界面那一页
@@ -752,6 +791,20 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (!gameUiReady) return   // Loading 期：宿主还没就位
         Native.lifecycle(1)
         pushGameMode()
+        // Fase 10: la reanudación queda en la sesión de audio del paquete.
+        recordAudioSessionEvent(AudioSessionEventKind.RESUMED)
+    }
+
+    /**
+     * Fase 10: un evento de la sesión de audio en el archivo del paquete
+     * (`audio-session.jsonl`). Solo cuando el juego está corriendo: una
+     * pausa durante la carga no es una pausa del juego. Nunca toca las
+     * preferencias (este proceso es `:play`) y nunca lanza.
+     */
+    private fun recordAudioSessionEvent(kind: AudioSessionEventKind) {
+        if (!gameUiReady) return
+        val pack = packPath ?: return
+        AudioSessionFile.append(File(pack), kind)
     }
 
     /**
@@ -795,6 +848,10 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
      * 库页会以为游戏还在跑（点「运行」就会去回到一个已经不在的页面）。
      */
     private fun endProcess() {
+        // Fase 10: el cierre por las buenas (el jugador salió desde el menú
+        // del host, o desde la carga): la sesión queda cerrada, así que al
+        // volver no se ofrece reanudar lo que se cerró a propósito.
+        recordAudioSessionEvent(AudioSessionEventKind.ENDED)
         finish()
         Handler(Looper.getMainLooper()).postDelayed({ Process.killProcess(Process.myPid()) }, 300)
     }

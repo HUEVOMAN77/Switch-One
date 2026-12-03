@@ -2,6 +2,7 @@ package com.nx.android.data.playback
 
 import com.nx.android.data.FpsPinSettings
 import com.nx.android.data.FpsTargetSettings
+import com.nx.android.domain.AudioSettings
 import com.nx.android.domain.GameTechnicalProfile
 import com.nx.android.domain.PresentationMode
 import com.nx.android.domain.ResolutionScale
@@ -19,8 +20,14 @@ import java.io.File
  * - env.txt (filas de anulación, añadidas después de las del perfil, como hace
  *   [PackEnvStore]: en la lectura secuencial del host la última fila manda):
  *   `DM_DYN_SCALE=` (la resolución dinámica), `DM_VK_COMPUTE_WARM_MAX=` (los
- *   sombreadores) y `DM_GPU_TURBO=auto` (las funciones avanzadas). Quitar una
- *   fila es volver a seguir el perfil del juego.
+ *   sombreadores), `DM_GPU_TURBO=auto` (las funciones avanzadas),
+ *   `DM_AUDREN_CATCHUP_FRAMES=` (los fotogramas de recuperación del
+ *   renderizador, Fase 10) y `DM_MOVIE_AUDIO_SLOTS=` (los búferes de audio
+ *   de los vídeos, Fase 10). Quitar una fila es volver a seguir el perfil
+ *   del juego: un ajuste de audio en null no escribe su fila (y si el
+ *   paquete ya trae una —el perfil del juego la puso al portar— se quita
+ *   al aplicar; el detalle siembra el valor del paquete en el perfil nuevo
+ *   para que no se pierda, igual que hace con la resolución dinámica).
  *
  * Lo que NO se escribe aquí (guardado en el perfil, pendiente de Fase 2):
  * - La caché de sombreadores: su interruptor (`DM_VK_NOPCACHE`) es solo de
@@ -29,6 +36,8 @@ import java.io.File
  *   vale en el próximo port, no escribiendo en el paquete.
  * - El fallback Vulkan 1.1: no es una fila del host; solo añade la nota en el
  *   detalle del juego cuando el chequeo dice que no corre.
+ * - El volumen por juego (Fase 10): el host no tiene ninguna fila de
+ *   volumen; el ajuste queda guardado en el perfil para cuando lo lea.
  *
  * Sin Android (solo `java.io.File`): las pruebas corren en la JVM, con paquetes
  * de mentira en directorios temporales. [apply] nunca lanza: si el paquete no
@@ -38,7 +47,8 @@ import java.io.File
 object GameTechnicalProfileApplier {
 
     /** Las filas de env.txt que este objeto posee (las demás no se tocan). */
-    private val ENV_KEYS = setOf("DM_DYN_SCALE", "DM_VK_COMPUTE_WARM_MAX", "DM_GPU_TURBO")
+    private val ENV_KEYS = setOf("DM_DYN_SCALE", "DM_VK_COMPUTE_WARM_MAX", "DM_GPU_TURBO",
+        AudioSettings.CATCHUP_ENV_KEY, AudioSettings.MOVIE_SLOTS_ENV_KEY)
 
     /** El pin del gobernador para un límite: el mismo valor (0 = sin pin). */
     fun fpsPinFor(fpsLimit: Int): Int = when (fpsLimit) {
@@ -74,6 +84,26 @@ object GameTechnicalProfileApplier {
         else -> null
     }
 
+    /**
+     * Los fotogramas de recuperación del renderizador que el paquete tiene
+     * ahora (`DM_AUDREN_CATCHUP_FRAMES`), o null cuando env.txt no trae la
+     * fila o trae un valor fuera de tope: entonces manda el valor del host.
+     * (Fase 10: para sembrar el perfil nuevo con lo que el paquete ya hace.)
+     */
+    fun readAudrenCatchupFrames(pack: File): Int? =
+        envValue(pack, AudioSettings.CATCHUP_ENV_KEY)?.trim()?.toIntOrNull()
+            ?.takeIf { AudioSettings.validCatchupFrames(it) }
+
+    /**
+     * Los búferes de audio de los vídeos que el paquete tiene ahora
+     * (`DM_MOVIE_AUDIO_SLOTS`), o null cuando env.txt no trae la fila o trae
+     * un valor fuera de tope: entonces manda el máximo del decodificador.
+     * (Fase 10: para sembrar el perfil nuevo con lo que el paquete ya hace.)
+     */
+    fun readMovieAudioSlots(pack: File): Int? =
+        envValue(pack, AudioSettings.MOVIE_SLOTS_ENV_KEY)?.trim()?.toIntOrNull()
+            ?.takeIf { AudioSettings.validMovieAudioSlots(it) }
+
     /** Escribe el perfil en el paquete. false = no se pudo (nunca lanza). */
     fun apply(pack: File, profile: GameTechnicalProfile): Boolean {
         if (!pack.isDirectory) return false
@@ -96,6 +126,16 @@ object GameTechnicalProfileApplier {
         rest.add("DM_DYN_SCALE=${profile.resolutionScale.dynScaleValue}")
         profile.shaderMode.warmMaxValue?.let { rest.add("DM_VK_COMPUTE_WARM_MAX=$it") }
         if (profile.advancedFeatures) rest.add("DM_GPU_TURBO=auto")
+        // Fase 10: los ajustes de audio del renderizador (null = sin fila:
+        // el valor del host; se leen al arrancar, así que valen en el
+        // próximo arranque). El volumen no se escribe: el host no tiene
+        // ninguna fila de volumen por juego.
+        profile.audio.audrenCatchupFrames?.let {
+            rest.add("${AudioSettings.CATCHUP_ENV_KEY}=$it")
+        }
+        profile.audio.movieAudioSlots?.let {
+            rest.add("${AudioSettings.MOVIE_SLOTS_ENV_KEY}=$it")
+        }
         writeAtomically(File(pack, "env.txt"), rest)
     }
 
