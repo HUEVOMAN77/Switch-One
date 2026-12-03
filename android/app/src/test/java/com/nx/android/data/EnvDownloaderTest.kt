@@ -256,6 +256,22 @@ class EnvDownloaderTest {
     }
 
     @Test
+    fun `a whole download with the wrong size is not the part`() {
+        val server = server { _, _ -> TinyRangeServer.Reply.ok(payload) }
+        val dest = dest()
+        val result = download(server.url(), dest, size = (payload.size / 2).toLong())
+        assertTrue(result.isFailure)
+        val message = result.exceptionOrNull()?.message ?: ""
+        assertTrue(message.contains("not the size this app expects"))
+        assertTrue(message.contains("expected ${payload.size / 2} bytes"))
+        assertTrue(message.contains("got ${payload.size}"))
+        assertFalse(dest.exists())
+        assertTrue(File(dest.path + ".part").exists())
+        // not retried: downloading the same file again would fetch the same bytes
+        assertEquals(1, server.count)
+    }
+
+    @Test
     fun `a whole download with the wrong hash is not the part`() {
         val server = server { _, _ -> TinyRangeServer.Reply.ok(payload) }
         val dest = dest()

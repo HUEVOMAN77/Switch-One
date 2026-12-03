@@ -34,6 +34,13 @@ import java.net.URL
  * download whose hash is not the manifest's deletes it, because those bytes are not the
  * part at all.
  *
+ * A transfer that ends early and a transfer that finishes with the wrong length are
+ * two different failures, and they say so: the first is "the download was cut short"
+ * (the connection died; it is retried once), the second names the numbers — what the
+ * manifest expects against what arrived — because that means the environment in the
+ * release is from another build than this app, and downloading it again would fetch
+ * the same bytes.
+ *
  * The digest is checked here, unlike the profiles package ([ProfilesDownloader], which
  * does not check one): the environment is programs the phone runs, and a part that is not
  * the one this build made is not a usable one. A part that is whole but whose hash is not
@@ -119,7 +126,17 @@ object EnvDownloader {
                 }
             }
             onPhase(EnvPhase.VERIFY)
-            if (tmp.length() != expectedSizeBytes) throw IOException(CUT_SHORT)
+            if (tmp.length() != expectedSizeBytes) {
+                // the transfer finished, but the file is not the part the manifest
+                // promises: the environment in the release is from another build
+                // than this app. Downloading again would fetch the same bytes, so
+                // this is not retried (the retry only covers a cut-short transfer).
+                throw IOException(
+                    "the downloaded part is not the size this app expects " +
+                        "(expected $expectedSizeBytes bytes, got ${tmp.length()}): " +
+                        "the environment in the release does not match this app"
+                )
+            }
             if (ProfileUpdate.sha256Hex(tmp) != expectedSha256) {
                 tmp.delete()
                 dest.delete()
