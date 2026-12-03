@@ -1,0 +1,7 @@
+# Portal 2 (0100ABD01785C000), 1.0.3, Valve's Source engine (NVIDIA Lightspeed Studios' Switch port), SDK 13.3.0, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100abd01785c000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.3 · not tested, experimental port

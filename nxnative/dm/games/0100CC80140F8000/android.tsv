@@ -1,0 +1,7 @@
+# TRIANGLE STRATEGY (0100CC80140F8000), 1.1.1, Unreal Engine 4.27 / SDK 12.3.2: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100cc80140f8000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.1 · not tested, experimental port

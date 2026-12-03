@@ -1,0 +1,7 @@
+# Batman: Arkham Knight (0100ACD0163D0000), 1.0.5, Rocksteady's Unreal Engine 3, SDK 14.3.0, NVN; update 1.0.5 over a 7 MB stub base.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100acd0163d0000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.5 · not tested, experimental port

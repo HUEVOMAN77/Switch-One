@@ -1,0 +1,7 @@
+# Ori and the Blind Forest: Definitive Edition (010061D00DB74000), 1.0.2, Unity 2018.4.1f1 / SDK 8.2.0: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010061d00db74000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.2 · not tested, experimental port

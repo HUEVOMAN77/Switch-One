@@ -1,0 +1,7 @@
+# Super Mario Galaxy (010099C022B96000), 1.3.1, NERD's Hagi Wii layer, SDK 18.3.5: GX recompiled to Vulkan with SPIR-V at run time.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010099c022b96000
+orientation	landscape
+graphics	vulkan
+readme_note	1.3.1 · not tested, experimental port

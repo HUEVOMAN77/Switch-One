@@ -1,0 +1,7 @@
+# Taiko Risshiden V DX (0100346017304000), 1.1.1, Koei Tecmo's KTGL on NVN, SDK 12.3.3.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100346017304000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.1 · not tested, experimental port

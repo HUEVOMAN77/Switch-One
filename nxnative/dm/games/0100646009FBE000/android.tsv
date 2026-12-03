@@ -1,0 +1,7 @@
+# Dead Cells (0100646009FBE000), 1.25.0, Heaps and HashLink, SDK 13.3.5, own NVN driver: shaders in res1.pak.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100646009fbe000
+orientation	landscape
+graphics	nvn
+readme_note	1.25.0 · not tested, experimental port

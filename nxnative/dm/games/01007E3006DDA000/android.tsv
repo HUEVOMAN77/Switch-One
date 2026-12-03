@@ -1,0 +1,7 @@
+# Kirby Star Allies (01007E3006DDA000), 4.0.0a, HAL Laboratory engine / SDK 4.4.1: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01007e3006dda000
+orientation	landscape
+graphics	nvn
+readme_note	4.0.0a · not tested, experimental port

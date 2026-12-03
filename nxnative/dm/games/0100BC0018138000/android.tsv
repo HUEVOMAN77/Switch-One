@@ -1,0 +1,7 @@
+# Super Mario RPG (0100BC0018138000), 1.0.1, Unity 2021.3.15f1 (IL2CPP) with CRIWARE, SDK 14.3.1, NVN; update 1.0.1.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100bc0018138000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.1 · not tested, experimental port

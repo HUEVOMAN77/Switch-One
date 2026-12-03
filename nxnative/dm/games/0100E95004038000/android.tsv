@@ -1,0 +1,7 @@
+# Xenoblade Chronicles 2 (0100E95004038000), 2.1.0, Monolith's engine, SDK 3.5.0, NVN; update 2.1.0.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100e95004038000
+orientation	landscape
+graphics	nvn
+readme_note	2.1.0 · not tested, experimental port

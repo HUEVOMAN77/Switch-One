@@ -1,0 +1,7 @@
+# Absolum (0100A83022A22000), 1.1.1, FNA / SDK 18.3.2: FNA3D renders with NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100a83022a22000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.1 · not tested, experimental port

@@ -1,0 +1,7 @@
+# Red Dead Redemption (01007820196A6000), 1.0.7, RAGE (Double Eleven port), SDK 15.3.2, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01007820196a6000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.7 · not tested, experimental port

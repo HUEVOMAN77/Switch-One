@@ -1,0 +1,7 @@
+# Hyrule Warriors: Definitive Edition (0100AE00096EA000), 1.0.1, Koei Tecmo's KTGL engine on NVN, SDK 3.5.1; update 1.0.1.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100ae00096ea000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.1 · not tested, experimental port

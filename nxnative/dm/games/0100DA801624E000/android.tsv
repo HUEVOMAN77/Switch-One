@@ -1,0 +1,7 @@
+# TUNIC (0100DA801624E000), 1.0.3, Unity 2020.3.36f1 IL2CPP with FMOD, SDK 14.3.0, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100da801624e000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.3 · not tested, experimental port

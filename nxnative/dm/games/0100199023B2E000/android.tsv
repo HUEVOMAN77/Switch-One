@@ -1,0 +1,7 @@
+# Atelier Ryza: Ever Darkness & the Secret Hideout DX (0100199023B2E000), 1.2.0, Gust's engine on KTGL, NVN, SDK 18.3.2: title screen says Ver. 1.02.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100199023b2e000
+orientation	landscape
+graphics	nvn
+readme_note	1.2.0 · not tested, experimental port

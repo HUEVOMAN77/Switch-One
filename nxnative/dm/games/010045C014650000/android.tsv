@@ -1,0 +1,7 @@
+# 13 Sentinels: Aegis Rim (Japan) (010045C014650000), 1.00, Vanillaware's own engine, SDK 10.8.2, NVN; Japanese-only eShop release, base game 1.00.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010045c014650000
+orientation	landscape
+graphics	nvn
+readme_note	1.00 · not tested, experimental port

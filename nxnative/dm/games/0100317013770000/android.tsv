@@ -1,0 +1,7 @@
+# Mario + Rabbids® Sparks of Hope (0100317013770000), 1.6.2225577, Ubisoft's Snowdrop engine on NVN, SDK 13.3.5.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100317013770000
+orientation	landscape
+graphics	nvn
+readme_note	1.6.2225577 · not tested, experimental port

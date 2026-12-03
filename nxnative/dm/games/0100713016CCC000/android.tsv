@@ -1,0 +1,6 @@
+# AI: THE SOMNIUM FILES - nirvanA Initiative (0100713016CCC000), 1.0.2, Unity 2020.3.30f1 (IL2CPP), SDK 13.3.5: game.tsv states no graphics API.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100713016ccc000
+orientation	landscape
+readme_note	1.0.2 · not tested, experimental port

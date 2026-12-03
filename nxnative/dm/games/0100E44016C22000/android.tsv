@@ -1,0 +1,6 @@
+# Patrick's Parabox (0100E44016C22000), 1.0.1, Unity 2020.3.30f1 (IL2CPP), SDK 13.3.7: game.tsv states no graphics API.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100e44016c22000
+orientation	landscape
+readme_note	1.0.1 · not tested, experimental port

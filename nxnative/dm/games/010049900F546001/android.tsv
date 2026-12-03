@@ -1,0 +1,7 @@
+# Super Mario 3D All-Stars: Super Mario 64 (010049900F546001), 1.1.4, Nintendo's N64 layer, SDK 10.8.1, renders with Vulkan; program 1 of Super Mario 3D All-Stars, update 1.1.4.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010049900f546001
+orientation	landscape
+graphics	vulkan
+readme_note	1.1.4 · not tested, experimental port

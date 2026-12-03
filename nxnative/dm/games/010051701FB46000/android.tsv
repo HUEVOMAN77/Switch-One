@@ -1,0 +1,6 @@
+# Monster Train 2 (010051701FB46000), 1.1.1, Unity 2022.3.54f1 (IL2CPP) with FMOD, SDK 18.3.5: game.tsv states no graphics API.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010051701fb46000
+orientation	landscape
+readme_note	1.1.1 · not tested, experimental port

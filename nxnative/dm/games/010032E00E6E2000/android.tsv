@@ -1,0 +1,7 @@
+# Return of the Obra Dinn (010032E00E6E2000), 1.0.1, Unity 2017.4.28f1 IL2CPP / FMOD, SDK 8.2.0, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010032e00e6e2000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.1 · not tested, experimental port

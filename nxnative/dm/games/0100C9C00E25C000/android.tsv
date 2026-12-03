@@ -1,0 +1,7 @@
+# Mario Golf: Super Rush (0100C9C00E25C000), 4.0.0, Camelot's engine on NintendoWare, SDK 11.4.0, NVN; update 4.0.0.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100c9c00e25c000
+orientation	landscape
+graphics	nvn
+readme_note	4.0.0 · not tested, experimental port

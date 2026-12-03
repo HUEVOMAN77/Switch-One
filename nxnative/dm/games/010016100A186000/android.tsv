@@ -1,0 +1,7 @@
+# SteamWorld Heist: Ultimate Edition (010016100A186000), 2.2.1, Image & Form's own engine, SDK 4.5.0, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010016100a186000
+orientation	landscape
+graphics	nvn
+readme_note	2.2.1 · not tested, experimental port

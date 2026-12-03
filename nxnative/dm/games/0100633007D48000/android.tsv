@@ -1,0 +1,7 @@
+# Hollow Knight (0100633007D48000), 1.5.12620, Unity 6000.0.61f1, SDK 20.5.21, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100633007d48000
+orientation	landscape
+graphics	nvn
+readme_note	1.5.12620 · not tested, experimental port

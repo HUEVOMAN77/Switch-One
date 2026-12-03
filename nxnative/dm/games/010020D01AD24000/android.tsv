@@ -1,0 +1,7 @@
+# ANIMAL WELL (010020D01AD24000), 1.0.10, update 1.0.10, SDK 20.5.7; 46 BNSH shaders embedded in main, no RomFS.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010020d01ad24000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.10 · not tested, experimental port

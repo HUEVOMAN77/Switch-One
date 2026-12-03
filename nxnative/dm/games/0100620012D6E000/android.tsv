@@ -1,0 +1,7 @@
+# Big Brain Academy: Brain vs. Brain (0100620012D6E000), 1.2.0, NintendoWare Bezel Engine 1.56, SDK 11.4.3; shaders are BNSH.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100620012d6e000
+orientation	landscape
+graphics	nvn
+readme_note	1.2.0 · not tested, experimental port

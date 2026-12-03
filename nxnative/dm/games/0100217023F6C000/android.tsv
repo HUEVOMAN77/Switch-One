@@ -1,0 +1,7 @@
+# Well Dweller (0100217023F6C000), 1.0.0, GameMaker Studio 2 runner, renders with OpenGL 3.2 through EGL, SDK 22.2.0.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100217023f6c000
+orientation	landscape
+graphics	gl
+readme_note	1.0.0 · not tested, experimental port

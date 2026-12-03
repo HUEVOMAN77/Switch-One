@@ -1,0 +1,6 @@
+# Raging Loop (010020400E1C2000), 1.0.0, Unity 2018.3.10f1 / SDK 7.3.2: no graphics API stated in game.tsv.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010020400e1c2000
+orientation	landscape
+readme_note	1.0.0 · not tested, experimental port

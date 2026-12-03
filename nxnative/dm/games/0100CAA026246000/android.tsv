@@ -1,0 +1,7 @@
+# Warhammer Survivors (0100CAA026246000), 1.0.0, Unity IL2CPP, SDK 21.4.7, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100caa026246000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.0 · not tested, experimental port

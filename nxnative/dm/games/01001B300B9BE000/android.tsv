@@ -1,0 +1,7 @@
+# Diablo III: Eternal Collection (01001B300B9BE000), 2.7.7.92380, Blizzard's own engine, FMOD, SDK 8.2.0, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01001b300b9be000
+orientation	landscape
+graphics	nvn
+readme_note	2.7.7.92380 · not tested, experimental port

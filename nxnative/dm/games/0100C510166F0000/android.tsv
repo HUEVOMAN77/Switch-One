@@ -1,0 +1,7 @@
+# Chained Echoes (0100C510166F0000), 1.1.1, Unity 2020.3.36f1, SDK 14.3.0, NVN API 55.15.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100c510166f0000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.1 · not tested, experimental port

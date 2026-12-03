@@ -1,0 +1,7 @@
+# AI: THE SOMNIUM FILES (010089B00D09C000), 1.0.1, Unity 2017.4.17f1 on SDK 6.4.2: its video player copies NV12 frames through NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010089b00d09c000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.1 · not tested, experimental port

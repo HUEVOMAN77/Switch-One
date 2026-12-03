@@ -1,0 +1,7 @@
+# FINAL FANTASY V (0100AA201415C000), 1.2.0_5, Unity 2020.3.37f1, SDK 14.3.0, NVN 55.15.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100aa201415c000
+orientation	landscape
+graphics	nvn
+readme_note	1.2.0_5 · not tested, experimental port
