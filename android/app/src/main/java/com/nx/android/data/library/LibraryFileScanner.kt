@@ -90,7 +90,13 @@ object LibraryFileScanner {
         // The host's place is a convention, not a manifest key: inside the pack at host/libdmhost.so (the
         // desktop tool's pack carries it), or in the runtime folder beside the app's runtimes (the app's layout).
         val host = File(pack, "host/libdmhost.so")
-        if (!host.canonicalFile.toPath().startsWith(pack.canonicalFile.toPath())) return null
+        // L3: canonicalFile lanza IOException (tarjeta desmontada, enlace roto):
+        // antes eso reventaba la actividad que tocó «Jugar». Sin poder resolver
+        // la ruta, el paquete no se puede identificar: null, como sin manifiesto.
+        val insidePack = runCatching {
+            host.canonicalFile.toPath().startsWith(pack.canonicalFile.toPath())
+        }.getOrDefault(false)
+        if (!insidePack) return null
         val hostDeclared = host.isFile
         val marker = if (runtimes != null) readMarker(File(runtimes, id.lowercase())) else null
         // The profile travels with the pack (profile/<title id>/): what the game needs is read there, not from

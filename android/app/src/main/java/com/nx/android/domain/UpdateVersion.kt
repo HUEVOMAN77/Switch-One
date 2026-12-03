@@ -93,22 +93,20 @@ object UpdateVersion {
         val t = text.trim()
         TAG.matchEntire(t)?.let { m ->
             val stage = Stage.of(m.groupValues[4]) ?: return null
-            return ForkVersion(
-                m.groupValues[1].toInt(),
-                m.groupValues[2].toInt(),
-                m.groupValues[3].toInt(),
-                stage,
-                m.groupValues[5].takeIf { it.isNotEmpty() }?.toInt() ?: 0,
-            )
+            // M6: toInt() lanza NumberFormatException con un número enorme
+            // (una etiqueta como v0.4.1-alpha9999999999): un número que no cabe
+            // no es una versión, es null, como cualquier otra forma inválida.
+            val major = m.groupValues[1].toIntOrNull() ?: return null
+            val minor = m.groupValues[2].toIntOrNull() ?: return null
+            val patch = m.groupValues[3].toIntOrNull() ?: return null
+            val stageNumber = if (m.groupValues[5].isEmpty()) 0
+                else m.groupValues[5].toIntOrNull() ?: return null
+            return ForkVersion(major, minor, patch, stage, stageNumber)
         }
         LEGACY.matchEntire(t)?.let { m ->
-            return ForkVersion(
-                m.groupValues[1].toInt(),
-                m.groupValues[2].toInt(),
-                0,
-                Stage.ALPHA,
-                1,
-            )
+            val major = m.groupValues[1].toIntOrNull() ?: return null
+            val minor = m.groupValues[2].toIntOrNull() ?: return null
+            return ForkVersion(major, minor, 0, Stage.ALPHA, 1)
         }
         return null
     }

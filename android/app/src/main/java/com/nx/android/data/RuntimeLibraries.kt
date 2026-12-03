@@ -18,10 +18,27 @@ object RuntimeLibraries {
         val components = listOf(port.host) + hooks.map { File(hookDir, it) }
         if (components.any { !it.isFile || !it.canonicalFile.toPath().startsWith(port.pack.canonicalFile.toPath()) })
             throw IOException("Missing runtime components. Update the runtime and retry.")
+        // L5: the copy is staged first and only swapped in when every file landed. Before, the
+        // destination's working .so files were deleted BEFORE copying, so a failed copy (disk full,
+        // card gone) destroyed a runtime that worked and left the game unable to launch at all.
+        val stage = File(destination, ".promote").apply { deleteRecursively(); mkdirs() }
+        try {
+            for (source in components) copy(source, File(stage, source.name))
+            drivers.listFiles()?.filter { it.isFile && it.name !in hooks && it.name != port.host.name }
+                ?.forEach { copy(it, File(stage, it.name)) }
+        } catch (e: Exception) {
+            stage.deleteRecursively()
+            throw e
+        }
         // Clear only managed launch copies. User-selected drivers live outside this cache.
         destination.listFiles()?.filter { it.name.endsWith(".so") || it.name.endsWith(".part") }?.forEach { it.delete() }
-        for (source in components) copy(source, File(destination, source.name))
-        drivers.listFiles()?.filter { it.isFile && it.name !in hooks && it.name != port.host.name }?.forEach { copy(it, File(destination, it.name)) }
+        stage.listFiles()?.forEach { f ->
+            if (!f.renameTo(File(destination, f.name))) {
+                f.copyTo(File(destination, f.name), overwrite = true)
+                f.delete()
+            }
+        }
+        stage.deleteRecursively()
     }
 
     private fun copy(source: File, target: File) {

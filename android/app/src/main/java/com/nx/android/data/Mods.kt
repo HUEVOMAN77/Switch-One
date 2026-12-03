@@ -86,12 +86,17 @@ class ModStore(private val prefs: PrefsStore, private val titleId: String, modsR
          */
         fun safeRomfs(dir: File, rel: String): File? {
             if (rel.isEmpty()) return null
-            val romfs = File(dir, rel)
-            return romfs.takeIf {
-                it.isDirectory && it.name == "romfs" &&
-                    it.canonicalPath == it.absolutePath &&
-                    it.canonicalPath.startsWith(dir.canonicalPath + File.separator)
-            }
+            // M10: canonicalPath lanza IOException (enlace roto, E/S): antes eso
+            // reventaba el arranque en GameActivity.startGame. Sin poder
+            // resolver la ruta, el mod no se puede verificar: null, como ausente.
+            return runCatching {
+                val romfs = File(dir, rel)
+                romfs.takeIf {
+                    it.isDirectory && it.name == "romfs" &&
+                        it.canonicalPath == it.absolutePath &&
+                        it.canonicalPath.startsWith(dir.canonicalPath + File.separator)
+                }
+            }.getOrNull()
         }
 
         /**

@@ -145,7 +145,10 @@ object DeviceCapsReader {
             vulkanLevel = level,
             turnipInstalled = drivers.isNotEmpty(),
             turnipNames = drivers.map { it.label },
-            vulkanExtensionsProbed = probe != null,
+            // M5: un JSON que se entiende pero dice probed=false no es un sondeo
+            // que corrió: antes se marcaba como sondeado igual y la huella de la
+            // caché ya no coincidía con la de un intento sin sonda.
+            vulkanExtensionsProbed = probe?.probed == true,
             vulkanExtensions = probe?.extensions ?: emptySet(),
             dynamicRendering = probe?.dynamicRendering,
             timelineSemaphore = probe?.timelineSemaphore,
@@ -187,7 +190,10 @@ object DeviceCapsReader {
             sdkInt = Build.VERSION.SDK_INT,
             vulkanVersion = probe?.api?.takeIf { it > 0 } ?: vulkanVersion(pm),
             turnipNames = drivers.map { it.label },
-            vulkanExtensionsProbed = probe != null,
+            // M5: un JSON que se entiende pero dice probed=false no es un sondeo
+            // que corrió: antes se marcaba como sondeado igual y la huella de la
+            // caché ya no coincidía con la de un intento sin sonda.
+            vulkanExtensionsProbed = probe?.probed == true,
             vulkanExtensions = probe?.extensions ?: emptySet(),
             dynamicRendering = probe?.dynamicRendering,
             timelineSemaphore = probe?.timelineSemaphore,

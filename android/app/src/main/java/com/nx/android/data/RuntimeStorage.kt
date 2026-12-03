@@ -67,11 +67,20 @@ class RuntimeStorage @Inject constructor(private val paths: AppPaths) {
 
     /**
      * The folder's runtime is one this pack can load: the marker is there (written last, so its presence says
-     * the runtime is whole). Nothing version-shaped is compared: an app update leaves every runtime alone —
-     * a rebuild happens only when the runtime is missing or the player asks for one.
+     * the runtime is whole) AND it was built for this pack. The marker carries the profile hash
+     * (`profile_h`) and the RomFS location (`romfs`) the porter wrote for this same pack, so a marker
+     * that says something else is a runtime from another port, not this game's: loading it is how a game
+     * that worked before dies on start with a native crash and no app-side diagnosis. An empty field is
+     * a wildcard (old promotion markers carry no `romfs`, and a pack without a profile hash has none
+     * to compare): only a real mismatch refuses the runtime. An app update still leaves every runtime
+     * alone — a rebuild happens only when the runtime is missing, mismatched, or the player asks for one.
      */
     fun matches(ported: Ported, marker: RuntimeBuildMarker?): Boolean {
         if (marker == null) return false
+        if (marker.profileH.isNotEmpty() && ported.profileH.isNotEmpty() &&
+            marker.profileH != ported.profileH) return false
+        if (marker.romfs.isNotEmpty() && ported.romfsAt.isNotEmpty() &&
+            marker.romfs != ported.romfsAt) return false
         return true
     }
 

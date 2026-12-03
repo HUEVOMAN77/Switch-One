@@ -159,6 +159,9 @@ class MainActivity : ComponentActivity() {
     /** Which tab the screen opens on (the notification's tap says the builds page) */
     var launchTab = 0
     private var launchBuildId by mutableStateOf("")
+    /** M1: el último «Jugar» (para no lanzar dos veces el mismo juego con un doble toque). */
+    private var lastLaunchAt = 0L
+    private var lastLaunchTitleId = 
 
     /** The assistant's full chat page is open (the portrait one)? The one copy: AppRoot's entry writes it,
      *  the orientation collector in onCreate reads it. The side panel does not count — it is landscape. */
@@ -379,6 +382,12 @@ class MainActivity : ComponentActivity() {
      */
     private fun runGate(pack: File, name: String, rebuild: Boolean = false) {
         LibraryFileScanner.portFromPack(pack)?.let { ported ->
+            // M1: un doble toque en «Jugar» lanzaba dos veces: el segundo intento caía
+            // sobre la instancia singleTask sin onNewIntent (ver L6). 2 s por juego.
+            val now = System.currentTimeMillis()
+            if (ported.titleId.equals(lastLaunchTitleId, ignoreCase = true) && now - lastLaunchAt < 2000) return@let
+            lastLaunchAt = now
+            lastLaunchTitleId = ported.titleId
             when (LibraryLogic.launchDecision(player.processAlive(this), player.currentTitleId(), ported.titleId)) {
                 // 跑的正是这一个：带回前台，不重启
                 LaunchDecision.RESUME -> GameActivity.resume(this)

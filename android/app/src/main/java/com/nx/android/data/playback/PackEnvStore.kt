@@ -15,8 +15,14 @@ internal object PackEnvStore {
     /** The pack's languages (languages.txt rows of `code<TAB>name`), code first */
     fun languages(pack: File): List<Pair<String, String>> =
         text(File(pack, "languages.txt")).mapNotNull { l ->
-            val (code, name) = l.split('\t', limit = 2)
-            code.trim().takeIf { it.isNotEmpty() }?.let { it to (name.trim().ifEmpty { it }) }
+            // M9: una línea sin tabulador hacía reventar la desestructuración
+            // (IndexOutOfBoundsException) al abrir el detalle del juego. Una fila
+            // es `código<TAB>nombre`: sin tabulador no es una fila y se salta.
+            val parts = l.split('\t', limit = 2)
+            if (parts.size < 2) return@mapNotNull null
+            val code = parts[0].trim()
+            if (code.isEmpty()) return@mapNotNull null
+            code to parts[1].trim().ifEmpty { code }
         }
 
     /** The pack's Vulkan drivers (drivers.txt names, kept when the pack really carries the file) */

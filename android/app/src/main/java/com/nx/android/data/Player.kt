@@ -40,8 +40,11 @@ object Player {
             .putExtra(GameActivity.EXTRA_TITLE_ID, port.titleId)
             .putExtra(GameActivity.EXTRA_NAME, name)
         if (rebuild) i.putExtra(GameActivity.EXTRA_REBUILD, true)
-        activity.startActivity(i)
-        onReady(true)
+        // A1: startActivity puede lanzar (por ejemplo, si el proceso :play no se
+        // puede crear): antes se juraba que había ido bien (onReady(true) siempre)
+        // y la puerta ya había marcado el arranque como lanzado.
+        val ok = runCatching { activity.startActivity(i) }.isSuccess
+        onReady(ok)
     }
 
 }

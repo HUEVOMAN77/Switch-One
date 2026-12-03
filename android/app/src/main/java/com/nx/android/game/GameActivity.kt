@@ -160,6 +160,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         @Volatile private var startClaimed = false           // exactly one instance turns a READY prepare into a game
         private var currentInstance = WeakReference<GameActivity?>(null)
 
+        /** The delayed kill [endProcess] posted, if any (M16): a fresh launch reusing this
+         *  same process cancels it, so it cannot murder the new game. One handler for the
+         *  whole process: only the same Handler instance can remove its own callbacks. */
+        private val killHandler = Handler(Looper.getMainLooper())
+        private var pendingKill: Runnable? = null
+
         /** the game again (back from the app): the running page comes to the front, no new one is made */
         fun resume(activity: Activity) {
             activity.startActivity(
@@ -303,6 +309,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // M16: un arranque nuevo en este mismo proceso cancela la muerte pendiente del anterior:
+        // sin esto, el killProcess de 300 ms de endProcess podía matar el juego recién lanzado.
+        // Si había una muerte pendiente, el juego anterior estaba saliendo: no se reutiliza su
+        // host, se vuelve a preparar desde cero.
+        pendingKill?.let { killHandler.removeCallbacks(it); pendingKill = null; hostRunning = false; preparePhase = PreparePhase.IDLE; startClaimed = false; preparedHostPath = "" }
         // 游戏进程自己的日志（App 的日志只在主进程里开过，这里也开一份：游戏出问题时看得到）
         AppLog.init(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -346,6 +357,32 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         // 出生即 Loading：Back 被接管，SurfaceView 一概不进视图树——
         // surfaceCreated 若早于 System.load 会抛 UnsatisfiedLinkError。准备在进程级的协程里做，
         // 页面重建时不重跑（新实例只接管 Loading 界面）。
+        showLoading()
+        startPrepare()
+    }
+
+    /**
+     * L6: esta actividad es singleTask, así que un segundo intento de lanzamiento no crea
+     * otra instancia: llega aquí. Antes no había onNewIntent y ese intento se perdía en
+     * silencio (otro juego, o «reconstruir», que nunca llegaba). Con un juego en marcha
+     * no hay nada que hacer (ya está al frente); sin juego, el intento es un lanzamiento
+     * nuevo con sus propios extras y se prepara como en onCreate.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (hostRunning) return
+        if (prepareJob?.isActive == true) return
+        val pack = intent.getStringExtra(EXTRA_PACK) ?: return
+        if (packPath == pack && preparePhase == PreparePhase.READY && !startClaimed) {
+            startClaimed = true
+            startGame(preparedHostPath)
+            return
+        }
+        packPath = pack
+        packTitleId = intent.getStringExtra(EXTRA_TITLE_ID)?.ifEmpty { null }
+        packName = intent.getStringExtra(EXTRA_NAME) ?: ""
+        forceRebuild = intent.getBooleanExtra(EXTRA_REBUILD, false)
         showLoading()
         startPrepare()
     }
@@ -428,7 +465,9 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     // 成功：Loading 收起。由「当下活着的那份实例」开跑（重建期间的新实例接手）
                     preparedHostPath = outcome.hostPath
                     val driver = currentInstance.get()
-                    if (driver != null && !startClaimed) {
+                    // A2: la instancia que recogió la preparación puede estar destruida
+                    // (rotación durante la preparación): sobre ella no se arranca nada.
+                    if (driver != null && !driver.isDestroyed && !driver.isFinishing && !startClaimed) {
                         startClaimed = true
                         driver.startGame(outcome.hostPath)
                     } else preparePhase = PreparePhase.READY   // 没有活着的实例：下一次 onCreate 接手
@@ -462,7 +501,8 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     return PrepareOutcome(ok = true, hostPath = runtimeStorage.hostOf(dir).absolutePath)
                 }
                 try {
-                    prepareStep = locale.str(R.string.runtime_promoting)
+                    // A5: también en el hilo principal (prepareRuntime corre en Default).
+                    withContext(Dispatchers.Main) { prepareStep = locale.str(R.string.runtime_promoting) }
                     withContext(Dispatchers.IO) {
                         RuntimeLibraries.copyForLaunch(ported, dir)
                     }
@@ -510,7 +550,9 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             null
         }
         val result = compiler.rebuild(pack.absolutePath) { line ->
-            prepareStep = line
+            // A5: prepareStep es estado de Compose: solo se toca en el hilo principal.
+            // El porter escribe desde su hilo (Dispatchers.Default); el valor se publica aquí.
+            Handler(Looper.getMainLooper()).post { prepareStep = line }
             try {
                 writer?.write(line + "\n")
                 writer?.flush()
@@ -550,6 +592,9 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         installGameUi()
         val pack = packPath ?: return endProcess()
         val titleId = packTitleId
+        // L2: todo lo que sigue toca archivos del paquete antes de arrancar el host; si algo
+        // falla, es un fallo de arranque visible, no un cierre silencioso del proceso.
+        try {
         // 玩家在详情页预设的运行参数，经环境行进宿主：体感的两行（开不开、保留甩动方向）。
         // 帧率档位已搬进数据包的 settings.txt（fps_pin=，与游戏内菜单同一份存储），宿主的 settings_load
         // 自己读——这里只把旧 prefs 存储（抽屉行时代的 RateSettings）一次性搬过去并清掉旧键。
@@ -585,15 +630,46 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         val env = motion.envLines() +
             (overlay?.romfs?.let { arrayOf("DM_ROMFS_OVERLAY=${it.absolutePath}") } ?: emptyArray())
-        if (!Native.start(pack, filesDir.path, titleId, resources.displayMetrics.densityDpi, env, this)) {
-            endProcess()   // the save import asked to end: it happens at the next start
+            // A6: el controlador por defecto se escribe ANTES de arrancar el host (el host lee
+            // env.txt al arrancar: escrito después, no vale para este arranque).
+            applyDefaultDriver(File(pack))
+            if (!Native.start(pack, filesDir.path, titleId, resources.displayMetrics.densityDpi, env, this)) {
+                // L1: Native.start dijo que no, y eso NO es «salir por las buenas»: antes se
+                // mataba el proceso en silencio (endProcess) y ni el diálogo de fallo ni la
+                // recuperación se enteraban, porque ese SIGKILL no es un cierre anormal.
+                // Ahora es un fallo de arranque visible, con su evento LAUNCH_FAILED para el análisis.
+                // (La salida que pide el importador de partidas sigue existiendo: es el host quien
+                // la pide desde dentro, no este camino.)
+                preparePhase = PreparePhase.FAILED
+                prepareReason = locale.str(R.string.runtime_update_failed)
+                AppLog.line("[RED] Native.start returned false for ${packTitleId.orEmpty()}")
+                Gamespec.appendEvent(
+                    paths.nxHome,
+                    packTitleId.orEmpty(),
+                    Gamespec.LAUNCH_FAILED,
+                    "Native.start returned false",
+                )
+                showLoading()
+                return
+            }
+        } catch (t: Throwable) {
+            // L2: preparar el arranque toca archivos del paquete (settings.txt, env.txt, el
+            // mod elegido): si algo no se puede leer o escribir, el juego no debe morir sin
+            // decir nada en el hilo principal. Es un fallo de arranque visible.
+            preparePhase = PreparePhase.FAILED
+            prepareReason = t.message.orEmpty().ifBlank { t.javaClass.simpleName }
+            AppLog.line("[RED] launch preparation failed for ${packTitleId.orEmpty()}: ${t.message}")
+            Gamespec.appendEvent(
+                paths.nxHome,
+                packTitleId.orEmpty(),
+                Gamespec.LAUNCH_FAILED,
+                prepareReason,
+            )
+            showLoading()
             return
         }
         hostRunning = true
         setupExternalDisplay()
-        // the default driver: a game whose driver was never picked runs on the app's built-in one (the row goes
-        // into the pack's env.txt, which the host reads). A driver the player picked is left alone.
-        applyDefaultDriver(File(pack))
     }
 
     /** 游戏的视图树：SurfaceView + 助手层（准备完成才建——见类注释） */
@@ -707,8 +783,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
      * never picked a driver for this game. The row is written once — a driver the player picked (the device's own
      * one included) stays what it is. */
     private fun applyDefaultDriver(pack: File) {
-        val builtIn = Drivers.list(this).firstOrNull { it.shipped } ?: return
-        PackEnvStore.ensureDriverDefault(pack, builtIn.library.absolutePath)
+        // L2/A6: listar los controladores y escribir env.txt pueden fallar (E/S, tarjeta
+        // fuera): un controlador por defecto que no se puede escribir no es motivo para
+        // matar el arranque; el host arranca con lo que el paquete ya trae.
+        val builtIn = runCatching { Drivers.list(this) }.getOrNull()?.firstOrNull { it.shipped } ?: return
+        runCatching { PackEnvStore.ensureDriverDefault(pack, builtIn.library.absolutePath) }
+            .onFailure { AppLog.line("[RED] default driver could not be written: ${it.message}") }
     }
 
     /** The phone's language changed (configChanges holds it): the app's words are read again */
@@ -738,6 +818,9 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun onDestroy() {
         audioSessionReceiver?.let { runCatching { unregisterReceiver(it) } }
         audioSessionReceiver = null
+        // A2: la instancia destruida no sigue siendo «la actual»: si la preparación termina
+        // después de una rotación, no debe arrancar el juego sobre una actividad muerta.
+        if (currentInstance.get() === this) currentInstance = WeakReference(null)
         gameFiles.close()
         external?.stop()   // 外接屏：把它收起来，宿主那边也放回手机
         // 这一局没了：助手看到的页面状态回到主界面那一页
@@ -746,9 +829,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     // ---- the surface: the window passes over owned, and dropping it destroys the swapchain before it returns ----
-    override fun surfaceCreated(h: SurfaceHolder) { Native.setSurface(h.surface) }
-    override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) { Native.setSurface(h.surface) }
-    override fun surfaceDestroyed(h: SurfaceHolder) = Native.setSurface(null)
+    // A4: la superficie solo habla con el host cuando el host está en marcha. Antes, un
+    // surfaceCreated tras installGameUi (o un surfaceDestroyed al salir) llamaba al host
+    // sin arrancar, y un UnsatisfiedLinkError en el hilo principal mataba el proceso.
+    override fun surfaceCreated(h: SurfaceHolder) { if (hostRunning) runCatching { Native.setSurface(h.surface) } }
+    override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) { if (hostRunning) runCatching { Native.setSurface(h.surface) } }
+    override fun surfaceDestroyed(h: SurfaceHolder) { if (hostRunning) runCatching { Native.setSurface(null) } }
 
     // ---- input: touches and keys go to the core as raw data (the core does its own hit-testing:
     //      the gamepad's controls, the host menu, and the game's touchscreen are all its to sort) ----
@@ -863,7 +949,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         // volver no se ofrece reanudar lo que se cerró a propósito.
         recordAudioSessionEvent(AudioSessionEventKind.ENDED)
         finish()
-        Handler(Looper.getMainLooper()).postDelayed({ Process.killProcess(Process.myPid()) }, 300)
+        // M16: la muerte queda registrada para poder cancelarla si un arranque nuevo
+        // reutiliza este mismo proceso antes de los 300 ms.
+        val kill = Runnable { Process.killProcess(Process.myPid()) }
+        pendingKill = kill
+        killHandler.postDelayed(kill, 300)
     }
 
     /**
