@@ -30,21 +30,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * The palette: Switch One — deep blue-black ground (#04122E), night-blue panels (#0A2A5E),
- * cream for the main action, one color per status — plus NightBlue / Mint / Gold from the
- * Switch One icon (blue night, mint, gold); Brand is now Gold, not orange.
- * Contrast (WCAG): text #EDEDF0 on Background 15.9:1, on Surface 11.9:1;
- * secondary text #A9A9B2 on Surface 6.0:1, on Background 8.0:1 — all pass AA.
+ * The palette: Switch One — aurora over a violet-indigo ground (#0A0A1E), violet-indigo
+ * panels (#181830), mint for the main action, one color per status — plus NightBlue / Mint /
+ * Gold from the Switch One icon (blue night, mint, gold); Brand is now Mint, not gold, and
+ * the aurora's cyan (#22D3EE) and violet (#8B5CF6) live only in the animated background.
+ * Contrast (WCAG, recomputed): text #EDEDF0 on Background 16.7:1, on Surface 14.8:1;
+ * secondary text #A9A9B2 on Surface 7.4:1, on Background 8.4:1; dark text #141416 on the
+ * mint action 13.1:1 — all pass AA (and AAA for normal text).
  */
 object NxPalette {
-    // Switch One: azul noche / menta / dorado (del icono elegido, Joy-Con 3)
+    // Switch One: aurora (cian/violeta) sobre índigo, menta para la acción (del icono elegido, Joy-Con 3)
     val NightBlue = Color(0xFF042863)
     val Mint = Color(0xFF72F1AF)
     val Gold = Color(0xFFEECB6C)
-    val Background = Color(0xFF04122E) // azul negro profundo, como el fondo del icono
-    val Surface = Color(0xFF0A2A5E) // azul noche un poco mas claro, paneles y tarjetas
+    val AuroraCyan = Color(0xFF22D3EE) // solo el fondo animado
+    val AuroraViolet = Color(0xFF8B5CF6) // solo el fondo animado
+    val Background = Color(0xFF0A0A1E) // índigo casi negro, el fondo aurora
+    val Surface = Color(0xFF181830) // índigo un poco mas claro, paneles y tarjetas
     val Cream = Color(0xFFFFF0D6)
-    val Brand = Color(0xFFEECB6C)
+    val Brand = Color(0xFF72F1AF) // la acción principal es menta, no dorada
     val Ready = Color(0xFF72F1AF)
     val Building = Color(0xFFFFC73D)
     val Unbuilt = Color(0xFF91949B)
@@ -52,7 +56,7 @@ object NxPalette {
 }
 
 private val NxColors = darkColorScheme(
-    primary = NxPalette.Cream,
+    primary = NxPalette.Mint,
     onPrimary = Color(0xFF141416),
     secondary = NxPalette.Cream.copy(alpha = 0.16f),
     onSecondary = NxPalette.Cream,

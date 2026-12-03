@@ -52,7 +52,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
@@ -86,6 +85,7 @@ import com.nx.android.core.ui.components.QuietButton
 import com.nx.android.core.ui.elapsedSecs
 import com.nx.android.core.ui.nav.NavKey
 import com.nx.android.core.ui.nav.OnNavKey
+import com.nx.android.core.ui.theme.AuroraBackground
 import com.nx.android.core.ui.theme.GlassSheet
 import com.nx.android.core.ui.theme.NxPalette
 import com.nx.android.core.ui.theme.NxTheme
@@ -259,10 +259,9 @@ fun AppRoot(
                     && !prefs.bool(PrefsStore.OSS_NOTICE_SHOWN)
                 ) ossNotice = true
             }
-            // Switch One: fondo con gradiente azul noche -> azul negro, como el icono
-            Box(Modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(NxPalette.NightBlue, NxPalette.Background)))) {
+            // Switch One: fondo aurora animado (AuroraBackground); el contenido va encima, en el mismo Box
+            Box(Modifier.fillMaxSize()) {
+                AuroraBackground(Modifier.fillMaxSize())
                 if (onboardingUiState.active) {
                     OnboardingScreen(onboardingViewModel, actions) { pickerReq = it }
                 } else {
@@ -927,7 +926,7 @@ private fun TopBar(
     ) {
         Image(painterResource(R.drawable.ic_launcher_mark), null, Modifier.size(40.dp))
         // Switch One: el nombre va entero en onBackground y el eslogan NATIVE
-        // va debajo, chiquito, con letras espaciadas, en dorado (NxPalette.Gold).
+        // va debajo, chiquito, con letras espaciadas, en menta (NxPalette.Mint).
         Column(
             modifier = Modifier.padding(start = 8.dp, end = 30.dp),
             verticalArrangement = Arrangement.Center,
@@ -940,14 +939,14 @@ private fun TopBar(
             Text(
                 stringResource(R.string.app_tagline),
                 style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 4.sp),
-                color = NxPalette.Gold,
+                color = NxPalette.Mint,
             )
         }
         Tab.entries.forEachIndexed { i, t ->
             Text(
                 stringResource(t.label),
                 style = MaterialTheme.typography.titleLarge,
-                color = if (i == selected) MaterialTheme.colorScheme.onBackground else NxPalette.Unbuilt,
+                color = if (i == selected) NxPalette.Brand else NxPalette.Unbuilt,
                 modifier = Modifier
                     .clickable { onSelect(t) }
                     .padding(end = 26.dp),
