@@ -46,6 +46,12 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         const val LIB_COMPAT_DB = "lib.compatdb"
         // the automatic compatibility tests (Phase 5 of "Fases 1 a 10": running session + saved reports per title ID)
         const val LIB_COMP_TEST = "lib.comptest"
+        // the profile updates (Phase 7 of "Fases 1 a 10", Part A: current and previous index + files, status, sources)
+        const val LIB_PROFILE_UPDATE = "lib.profileupdate"
+        // the translation and mod search (Phase 7 of "Fases 1 a 10", Part B: history, pending notices, sources on)
+        const val LIB_MOD_SEARCH = "lib.modsearch"
+        // the translation and mod search: on by default (Settings turns it off; same key the repository reads)
+        const val MODSEARCH_ENABLED = "modsearch.enabled"
         const val LIB_PORTS = "lib.ports"
         // title ID → the data pack's path the last time it was seen (for the storage page's "out of reach")
         const val LIB_PACKS = "lib.packs"

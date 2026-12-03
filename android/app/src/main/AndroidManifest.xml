@@ -19,6 +19,10 @@
     <!-- The vibration: the gamepad's tick when a button goes down, and the game's own rumble (the host's
          haptics thread). Without it the system's Vibrator throws and nothing moves. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The mod search notification (Fase 7b): "a translation or mod was found". The app targets SDK 28, so
+         Android 13+ grants this by itself; the declaration keeps it working if the target SDK rises, and
+         the notifier checks the user's own switch before posting. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- The local play over the LAN (the host's DM_LAN): the Wi-Fi state to tell a local network from a
          mobile one, and the multicast lock, or the search broadcasts never arrive and no game finds
          another. -->
