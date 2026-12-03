@@ -1,3 +1,4 @@
+# Ruta en el repo: porter/phone_port.py
 # The phone app's porter: the port runs on the phone itself — this machine IS the device. Every step that
 # upstream's pipeline does over adb (the game's own Oodle decoder, the shader capture, the UE decode) runs here
 # directly, the host is built with the phone's own clang (NX2A_ARM_HOST), the pack carries the host, the drivers and
@@ -257,6 +258,22 @@ def linux_host_args(game, out, jobs, release=True):
     different shapes; the headless tools pass their own --gfx null through build_cmd."""
     return [PY, DM / 'android/build.py', '--game', game, '--out', out, '--jobs', str(jobs),
             '--os', 'linux', '--gfx', 'vk', '--exe'] + (['--release'] if release else [])
+
+
+def survey_graphics(F):
+    """The graphics API a survey proves, from the survey's facts (dm/games/profile_guess.py facts_of): 'vulkan' when main imports Vulkan
+    functions and not nvnBootstrapLoader, 'gl' when it imports eglCreateWindowSurface and names glShaderSource, 'nvn' only when main imports
+    nvnBootstrapLoader. None when nothing is proven: shader_sources calls anything else nvn too, but a main that imports neither
+    nvnBootstrapLoader nor Vulkan functions nor OpenGL through EGL proves no API (the survey says so itself in its report), so that case stays
+    unknown instead of being written as nvn. Only the 'graphics' key of shader_sources is read: its other arguments feed the capture and
+    decoder keys, not the API, so they are zero here. Never raises: anything unreadable means not proven."""
+    try:
+        imports = F['mods']['main']['imports']
+        graphics = profile_guess.shader_sources(imports, 0, [], 0, 0, gl_names=F.get('gl_names', 0))['graphics'][0]
+        if graphics == 'nvn' and 'nvnBootstrapLoader' not in imports: return None
+        return graphics if graphics in android_profile.GRAPHICS else None
+    except Exception:
+        return None
 
 
 class PhonePort(pipeline.Port):
@@ -619,15 +636,29 @@ class PhonePort(pipeline.Port):
         need, free = max(0, copies * game + temp - built) + margin, shutil.disk_usage(where).free
         if free < need: raise BuildError(f'not enough disk space on {where.anchor}: the port needs about {need / 2**30:.1f} GB more, {free / 2**30:.1f} GB is free')
 
+    def survey_graphics_on_disk(self, tid):
+        """The survey's graphics API from the last run's extraction on disk (see survey_graphics): the survey folder the survey wrote, when it
+        is still there — the build folder first (the phone runs the survey there), the game folder second (a desktop run). Best effort only:
+        anything missing or unreadable means the API is not proven (None), never a guess and never a failure of the port."""
+        for base in (self.work, self.o.folder):
+            ex = base / f'{tid}_survey' / 'extract'
+            if (ex / 'ExeFS' / 'main').is_file() and (ex / 'romfs_manifest.tsv').is_file():
+                try: return survey_graphics(profile_guess.facts_of(ex / 'ExeFS', ex / 'romfs_manifest.tsv'))
+                except Exception: return None
+        return None
+
     def experimental_profile(self, g, tid):
         """A profile for a game not ported to Android, in <build folder>/profile/<id>/ (outside the repository): upstream's survey and provisional profile when the game has
         none (scripts/build_ipa_from_nsp.py survey / write_profile, dm/games/profile_guess.py), or a copy of its iOS profile; plus an android.tsv with status experimental.
-        A game brought up this way gets its profile into dm/games by hand (docs/ARCHITECTURE.md "Adding a game")"""
+        The automatic android.tsv also carries the graphics API when the survey proves it (vulkan | gl | nvn); without proof the row stays out and the file is otherwise
+        exactly as before. A game brought up this way gets its profile into dm/games by hand (docs/ARCHITECTURE.md "Adding a game")"""
         pdir = self.work / 'profile'; d = pdir / tid
+        graphics = None   # the survey's graphics API, when it proves one (written to the automatic android.tsv below)
         if g is None:
             if (d / 'game.tsv').is_file():
                 nsp.require_64bit(self.o.folder / f'{tid}_survey/extract/ExeFS', f'{tid}')   # a provisional profile an older porter wrote for a 32-bit game (issue #161)
                 say(f'no game profile for {tid}: reusing the provisional profile from the last run ({d}; delete it to survey again)')
+                graphics = self.survey_graphics_on_disk(tid)
             else:
                 ups = [p for _, p in sorted(self.fam['updates'], key=lambda u: u[0] or 0)[-1:]]   # the survey reads the base game and the newest update
                 m = self.unpack([self.fam['base'], *ups])
@@ -636,13 +667,20 @@ class PhonePort(pipeline.Port):
                 facts = nsp.survey(self.o.folder, self.app, fam, self.o.keys, NXNATIVE, PY, self.env, work_root=self.work)
                 facts['survey'] = str(self.work / f'{tid}_survey/survey.md')
                 nsp.write_profile(d, self.app, facts)
+                graphics = survey_graphics(facts['F'])
             self.provisional = True
             say('[RED] provisional game profile: values guessed from the survey, the game may not start')
         elif not (d / 'game.tsv').is_file() or (g.dir / 'game.tsv').stat().st_mtime > (d / 'game.tsv').stat().st_mtime:   # the iOS profile as it is now
             nsp.rmtree(d); shutil.copytree(g.dir, d, ignore=shutil.ignore_patterns('patches.py', '__pycache__'))   # patches.py stays in dm/games, where patch_nso.py finds it (the imported profile's copy is there: sync_profile)
+        if g is not None:
+            # the copied iOS profile proves a graphics API only if it declares one in game.tsv (no repo profile does: game.tsv never carries one)
+            graphics = g.get('graphics', '') or None
+            if graphics not in android_profile.GRAPHICS: graphics = None
         if not (d / 'android.tsv').is_file():
-            (d / 'android.tsv').write_text(f'# Written by porter for an experimental port: the game has not been brought up on Android\nstatus\texperimental\n'
-                                          f'package\torg.nx2a.t{tid.lower()}\norientation\tlandscape\n', encoding='utf-8')
+            text = (f'# Written by porter for an experimental port: the game has not been brought up on Android\nstatus\texperimental\n'
+                    f'package\torg.nx2a.t{tid.lower()}\norientation\tlandscape\n')
+            if graphics: text += f'graphics\t{graphics}\n'   # the survey proved the game's own graphics API; without proof the row stays out, never a guess
+            (d / 'android.tsv').write_text(text, encoding='utf-8')
         self.use_profile_dir(pdir, first=True)
         g = game.load(tid)
         return g, android_profile.AndroidProfile(g)
