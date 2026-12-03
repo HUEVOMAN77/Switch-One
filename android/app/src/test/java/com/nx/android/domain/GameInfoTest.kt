@@ -170,4 +170,29 @@ class GameInfoTest {
         // no answer at all: nothing to change
         assertNull(BuildOptions.withExperimental(GameConfig(), null))
     }
+
+    @Test
+    fun `ticking the experimental port keeps the player's options`() {
+        val noProfile = GameInfo(experimental = true)
+        val current = GameConfig(
+            touch = true, fps60 = true, experimental = false, aliasHeadroom = 8,
+            sharedFont = "/sdcard/font.ttf", mtReplay = true, lowMem = true, allowDamaged = true,
+        )
+        val ticked = BuildOptions.withExperimental(current, noProfile)!!
+        // only experimental changes: a switch the player just flipped (like
+        // allowing a damaged file) must not be lost by ticking experimental
+        assertEquals(current.copy(experimental = true), ticked)
+        assertTrue(ticked.allowDamaged)
+    }
+
+    @Test
+    fun `the retry starts from the saved options, the record only when nothing was saved`() {
+        val saved = GameConfig(allowDamaged = true, touch = true)
+        val record = GameConfig(allowDamaged = false, touch = false, fps60 = true)
+        // saved wins: the switch flipped after the failed port survives
+        assertEquals(saved, BuildOptions.retryConfig(saved, record))
+        // nothing saved: the record is all there is
+        assertEquals(record, BuildOptions.retryConfig(null, record))
+        assertNull(BuildOptions.retryConfig(null, null))
+    }
 }

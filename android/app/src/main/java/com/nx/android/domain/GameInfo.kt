@@ -100,6 +100,15 @@ interface GameInspector {
 object BuildOptions {
     fun withExperimental(current: GameConfig, info: GameInfo?): GameConfig? =
         if (info?.experimental == true && !current.experimental) current.copy(experimental = true) else null
+
+    /**
+     * What "Portar de nuevo" starts from: the game's saved options when the
+     * player has any (the toggles on the card write there at once, so the
+     * saved options are the player's latest word, including a switch flipped
+     * after the failed port); the failed port's config only when nothing was
+     * ever saved for this game.
+     */
+    fun retryConfig(saved: GameConfig?, record: GameConfig?): GameConfig? = saved ?: record
 }
 
 /**

@@ -55,6 +55,7 @@ import com.nx.android.agent.ui.AgentEntry
 import com.nx.android.appstate.LibraryState
 import com.nx.android.appstate.PortState
 import com.nx.android.domain.ALIAS_AUTO
+import com.nx.android.domain.BuildOptions
 import com.nx.android.domain.GameFile
 import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.GameInfo
@@ -280,7 +281,17 @@ private fun TaskDetail(lib: LibraryState, record: PortState.Record, viewModel: B
         // 底部一行：再次构建与返回并排，一样宽。还在跑的时候没有返回——这一页只剩这一件事
         if (!active) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             QuietButton(stringResource(R.string.builds_build_again), {
-                viewModel.setTarget(File(record.game), record.config, savedConfigMissing = record.config == null)
+                val file = File(record.game)
+                // El reintento parte de las opciones guardadas del juego, no de
+                // la foto del intento fallido: record.config ya no sabe del
+                // interruptor que el jugador prendió en la tarjeta después de
+                // ese porteo (y la tarjeta se reinicia con esa foto). Solo
+                // cuando no hay nada guardado se usa la foto del registro.
+                viewModel.setTarget(
+                    file,
+                    BuildOptions.retryConfig(if (lib.hasConfig(file)) lib.configOf(file) else null, record.config),
+                    savedConfigMissing = record.config == null,
+                )
             }, modifier = Modifier.weight(1f))
             QuietButton(stringResource(R.string.common_back), onBack, modifier = Modifier.weight(1f))
         }
@@ -472,6 +483,10 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
             }
             if (status != GameStatus.PORTING) {
                 CapsuleButton(stringResource(R.string.builds_start_action), {
+                    // Lo que se va a portar queda guardado como las opciones del
+                    // juego: si no, el próximo "Portar de nuevo" partiría de una
+                    // foto más vieja que lo que realmente corrió.
+                    lib.setConfig(f, cfg)
                     actions.onStartPort(f, cfg)
                 }, enabled = canStart, modifier = Modifier.fillMaxWidth())
             } else {
