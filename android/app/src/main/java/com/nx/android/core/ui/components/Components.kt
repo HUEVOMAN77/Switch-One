@@ -59,7 +59,7 @@ fun Section(title: String, modifier: Modifier = Modifier, content: @Composable (
     }
 }
 
-/** The main action: a cream capsule, like the launcher's */
+/** The main action: a mint capsule, like the launcher's */
 @Composable
 fun CapsuleButton(
     text: String,

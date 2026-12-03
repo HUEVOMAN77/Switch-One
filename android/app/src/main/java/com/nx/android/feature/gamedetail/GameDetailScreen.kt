@@ -271,7 +271,7 @@ private fun DetailTabStrip(current: DetailTab, labels: List<String>, shoulderHin
                     labels[tab.ordinal],
                     fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                    color = if (selected) NxPalette.Cream else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (selected) NxPalette.Mint else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
                 Box(
