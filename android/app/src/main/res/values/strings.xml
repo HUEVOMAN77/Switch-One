@@ -94,7 +94,7 @@
     <string name="onb_no_env">No environment yet (the rootfs, the build tools and the .NET runtime, about 700 MB)</string>
     <string name="onb_prepare_failed">Preparing failed: %1$s</string>
     <string name="onb_retry_hint">Tap \"Prepare the environment\" to try again; the reason is in the log too</string>
-    <string name="onb_unpack_once">The environment is built again when the app brings a new one (about 700 MB, a few seconds on a fast tablet)</string>
+    <string name="onb_unpack_once">The environment takes about 700 MB unpacked; preparing it the first time takes a while (download and unpack), and it is built again when the app brings a new one</string>
     <string name="onb_prod_keys">prod.keys (dumped from your own Switch)</string>
     <string name="onb_no_keys_file">No keys file picked yet</string>
     <string name="onb_choose_file">Choose a file</string>
@@ -209,6 +209,10 @@
     <string name="set_rerun_onboarding">Run the setup again</string>
     <string name="set_rerun_onboarding_hint">The parts that are done (the permission, the environment, the keys) are recognised and shown as done</string>
     <string name="set_run_onboarding">Run</string>
+    <!-- Ver la guía de nuevo (chicas) -->
+    <string name="set_show_guide">See the guide again</string>
+    <string name="set_view_guide">View</string>
+    <string name="set_show_guide_hint">The six-page guide from the first run: how to use Switch One</string>
     <string name="oss_notice_title">Free and open source</string>
     <string name="oss_notice_body">This app (Switch One) is free software under GPL-3.0-or-later, and its source is public on GitHub.\n\nAnyone may redistribute it under those terms, with its source; downloading it from the repository costs nothing.\n\nIf you paid for this app, please ask the seller for a refund.</string>
     <string name="oss_notice_ok">Got it</string>
@@ -1142,6 +1146,10 @@
     <string name="shadercache_status_corrupt">Damaged: the file fails its own checks. Clear it and let the host rebuild it.</string>
     <string name="shadercache_status_legacy">Old format without a header: the host checks it when starting and upgrades it on the next save.</string>
     <string name="shadercache_status_unknown">The cache could not be checked.</string>
+    <!-- Precaché (chicas): la fila del detalle del juego -->
+    <string name="shadercache_precache_armed">Warmup: armed — the next launch warms up what the first run recorded.</string>
+    <string name="shadercache_precache_warmed">Warmup: warmed — the host already left warmup data for this game.</string>
+    <string name="shadercache_precache_off">Warmup: off — shaders compile on demand, when each effect appears.</string>
     <string name="shadercache_built_for">Built for: %1$s</string>
     <string name="shadercache_clear">Clear cache</string>
     <string name="shadercache_clear_failed">The cache file could not be deleted.</string>

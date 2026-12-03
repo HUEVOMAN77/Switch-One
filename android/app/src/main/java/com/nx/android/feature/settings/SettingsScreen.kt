@@ -541,6 +541,14 @@ private fun AboutSection(ob: OnboardingState, update: UpdateViewModel, actions: 
         label = stringResource(R.string.set_run_onboarding),
         note = stringResource(R.string.set_rerun_onboarding_hint),
     ) { ob.open() }
+    // Switch One (chicas): ver la guía de nuevo — abre el flujo en la
+    // guía de seis páginas, aunque una configuración quedara a medias
+    // (la fila de arriba reanuda en el paso guardado en ese caso).
+    ActionRow(
+        title = stringResource(R.string.set_show_guide),
+        label = stringResource(R.string.set_view_guide),
+        note = stringResource(R.string.set_show_guide_hint),
+    ) { ob.openGuide() }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     // Switch One: el perfil de GitHub del autor, en la esquina inferior derecha de
     // Acerca de (el valor de la fila, a la derecha, subrayado como los demás enlaces).

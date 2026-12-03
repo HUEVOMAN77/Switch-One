@@ -89,7 +89,7 @@
     <string name="onb_no_env">Aún no hay entorno (el rootfs, las herramientas de compilación y el runtime de .NET, unos 700 MB)</string>
     <string name="onb_prepare_failed">La preparación falló: %1$s</string>
     <string name="onb_retry_hint">Toquen \"Preparar el entorno\" para intentarlo de nuevo; el motivo también está en el registro</string>
-    <string name="onb_unpack_once">El entorno se vuelve a crear cuando la app trae uno nuevo (unos 700 MB, unos segundos en una tablet rápida)</string>
+    <string name="onb_unpack_once">El entorno ocupa unos 700 MB descomprimido; prepararlo la primera vez tarda un rato (se descarga y se descomprime), y se vuelve a crear cuando la app trae uno nuevo</string>
     <string name="onb_prod_keys">prod.keys (extraídas de su propia Switch)</string>
     <string name="onb_no_keys_file">Aún no han elegido un archivo de claves</string>
     <string name="onb_choose_file">Elegir un archivo</string>
@@ -142,6 +142,10 @@
     <string name="set_rerun_onboarding">Volver a ejecutar la configuración</string>
     <string name="set_rerun_onboarding_hint">Las partes ya hechas (el permiso, el entorno, las claves) se reconocen y se muestran como hechas</string>
     <string name="set_run_onboarding">Ejecutar</string>
+    <!-- Ver la guía de nuevo (chicas) -->
+    <string name="set_show_guide">Ver la guía de nuevo</string>
+    <string name="set_view_guide">Ver</string>
+    <string name="set_show_guide_hint">La guía de seis páginas del primer inicio: cómo se usa Switch One</string>
 
     <string name="env_section">Entorno</string>
     <string name="env_ready">El entorno está listo</string>
@@ -1190,6 +1194,10 @@
     <string name="shadercache_status_corrupt">Dañada: el archivo no pasa sus propias comprobaciones. Límpiala y deja que el host la reconstruya.</string>
     <string name="shadercache_status_legacy">Formato viejo sin cabecera: el host la revisa al arrancar y la actualiza en el próximo guardado.</string>
     <string name="shadercache_status_unknown">No se pudo revisar la caché.</string>
+    <!-- Precaché (chicas): la fila del detalle del juego -->
+    <string name="shadercache_precache_armed">Precalentamiento: armado — el próximo arranque calienta lo que dejó la primera partida.</string>
+    <string name="shadercache_precache_warmed">Precalentamiento: calentado — el host ya dejó datos de precalentamiento para este juego.</string>
+    <string name="shadercache_precache_off">Precalentamiento: apagado — los sombreadores se compilan bajo demanda, cuando aparece cada efecto.</string>
     <string name="shadercache_built_for">Creada para: %1$s</string>
     <string name="shadercache_clear">Limpiar caché</string>
     <string name="shadercache_clear_failed">No se pudo borrar el archivo de caché.</string>

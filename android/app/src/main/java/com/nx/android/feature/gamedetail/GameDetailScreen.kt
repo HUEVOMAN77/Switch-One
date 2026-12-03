@@ -202,6 +202,9 @@ import com.nx.android.domain.ShaderCacheStatus
 import com.nx.android.domain.formatCacheSize
 import com.nx.android.domain.ResolutionScale
 import com.nx.android.domain.ShaderMode
+import com.nx.android.data.ShaderPrecacheFiles
+import com.nx.android.domain.ShaderPrecacheStatus
+import com.nx.android.domain.precacheStatusFor
 import com.nx.android.domain.ChannelState
 import com.nx.android.domain.GameApkExportService
 import com.nx.android.domain.ApkMeta
@@ -1755,6 +1758,20 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                             // sombreadores de este juego (tamaño, estado,
                             // limpiar solo esta, reconstruir jugando),
                             // entre el perfil técnico y el arranque seguro.
+                            // Ítem 2 de rendimiento (chicas): el estado
+                            // del precalentamiento, de lo que ya hay (el
+                            // modo de sombreadores del perfil, el estado
+                            // de la caché y si el paquete trae datos de
+                            // precalentamiento); sin paquete no hay nada.
+                            val precacheStatus = remember(detailState.gameProfile?.shaderMode,
+                                detailState.shaderCache?.status, ported?.pack) {
+                                if (ported == null) null else precacheStatusFor(
+                                    shaderMode = detailState.gameProfile?.shaderMode
+                                        ?: ShaderMode.ON_DEMAND,
+                                    cacheStatus = detailState.shaderCache?.status,
+                                    warmupDataPresent = ShaderPrecacheFiles.hasWarmupData(ported.pack),
+                                )
+                            }
                             ShaderCacheSection(detailState.shaderCache,
                                 detailState.shaderCacheClearFailed,
                                 hasPack = ported != null,
@@ -1765,7 +1782,8 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                     // no está y el host reconstruye la caché.
                                     onClearShaderCache()
                                     actions.onRunByTitleId(titleId)
-                                })
+                                },
+                                precacheStatus = precacheStatus)
                             // Fase 3: arranque seguro (modo seguro, deshacer la
                             // recuperación, informe de diagnóstico), debajo del
                             // perfil técnico.
@@ -2534,6 +2552,7 @@ private fun ShaderCacheSection(
     hasPack: Boolean,
     onClear: () -> Unit,
     onRebuild: () -> Unit,
+    precacheStatus: ShaderPrecacheStatus? = null,
 ) {
     val locale = LocalAppLocale.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2579,6 +2598,11 @@ private fun ShaderCacheSection(
                     }
                 }
             }
+            // Ítem 2 de rendimiento (chicas): si el juego ya tiene el
+            // calentamiento armado (el próximo arranque calienta lo que
+            // dejó la primera partida), ya calentado (el host ya dejó
+            // datos) o apagado (bajo demanda).
+            precacheStatus?.let { Hint(locale.str(precacheStatusString(it)), size = 11.sp) }
             if (clearFailed) Hint(locale.str(R.string.shadercache_clear_failed), size = 11.sp)
             QuietButton(locale.str(R.string.shadercache_clear), onClick = onClear,
                 modifier = Modifier.fillMaxWidth(),
@@ -2600,6 +2624,12 @@ private fun shaderCacheStatusString(status: ShaderCacheStatus): Int = when (stat
     ShaderCacheStatus.LEGACY -> R.string.shadercache_status_legacy
     ShaderCacheStatus.MISSING -> R.string.shadercache_missing
     ShaderCacheStatus.UNKNOWN -> R.string.shadercache_status_unknown
+}
+
+private fun precacheStatusString(status: ShaderPrecacheStatus): Int = when (status) {
+    ShaderPrecacheStatus.ARMED -> R.string.shadercache_precache_armed
+    ShaderPrecacheStatus.WARMED -> R.string.shadercache_precache_warmed
+    ShaderPrecacheStatus.OFF -> R.string.shadercache_precache_off
 }
 
 /**

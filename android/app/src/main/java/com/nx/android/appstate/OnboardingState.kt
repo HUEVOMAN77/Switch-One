@@ -75,6 +75,14 @@ class OnboardingState @Inject constructor(
         enter()
     }
 
+    /** Opens the flow at the guide (six pages), even when a setup was left half-done */
+    fun openGuide() {
+        keysPath = prefs.keys      // the settings page may have set a keys file since the last time
+        step = ObStep.GUIDE
+        active = true
+        enter()
+    }
+
     /** The flow is done: the main screen takes over, and the next launch does not ask again */
     fun openLibrary() {
         prefs.put(OB_COMPLETED, true)

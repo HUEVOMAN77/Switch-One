@@ -92,7 +92,7 @@
     <string name="onb_no_env">还没有环境（rootfs、编译工具和 .NET 运行时，约 700 MB）</string>
     <string name="onb_prepare_failed">准备失败：%1$s</string>
     <string name="onb_retry_hint">点「准备环境」重试；失败的原因也在日志里</string>
-    <string name="onb_unpack_once">App 带来新的环境时才会重新准备一次（约 700 MB，快平板上几秒钟）</string>
+    <string name="onb_unpack_once">环境解压后约占用 700 MB；首次准备需要一段时间（下载并解压），App 带来新环境时会重新准备一次</string>
     <string name="onb_prod_keys">prod.keys（自己的 Switch 导出的）</string>
     <string name="onb_no_keys_file">还没有选择 keys 文件</string>
     <string name="onb_choose_file">选择文件</string>

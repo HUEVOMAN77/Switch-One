@@ -12,6 +12,8 @@
 # stand-in (nintendo_ext.ttf, DM_SHARED_FONT_EXT) since 2026-10-29; before, they drew as '?'
 status	playable
 tested	v327680 Lenovo Legion Y700 TB322FC (Snapdragon 8 Elite, Adreno 830, Android 16)
+requires	vulkan13
+vulkan_driver	turnip
 package	org.nx2a.supermariobroswonder
 orientation	landscape
 graphics	nvn
