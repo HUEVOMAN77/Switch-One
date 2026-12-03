@@ -10,6 +10,14 @@ import android.view.Surface
  */
 object Native {
 
+    init {
+        // La sonda Vulkan vive en su propia biblioteca (libvkprobe.so, dentro del APK),
+        // no en libdmhost.so: el proceso de la app nunca carga el host del juego
+        // (ver NOTAS.md en sonda-vulkan/nativa). Si la biblioteca no está, la sonda
+        // simplemente no existe y el resto de Native sigue funcionando.
+        runCatching { System.loadLibrary("vkprobe") }
+    }
+
     /** 启动宿主：pack 是数据目录（数据根），internal 是 App 的私有目录（存档与临时文件），env 是启动前的环境行 */
     @JvmStatic external fun start(pack: String, internal: String, titleId: String?, dpi: Int, env: Array<String>, ctx: android.content.Context): Boolean
 
@@ -42,4 +50,21 @@ object Native {
 
     /** 宿主现在的音频输出设备（0 = 跟随系统） */
     @JvmStatic external fun audioGet(): Int
+
+    /**
+     * Sonda Vulkan del dispositivo, sin lanzar ningún juego: crea su propia
+     * instancia mínima de Vulkan en este proceso y devuelve un JSON con la
+     * versión exacta, la clase del controlador, todas las extensiones y las
+     * funciones que el host necesita (dynamic rendering, timeline, imageless,
+     * BC/ASTC), más dos límites medidos. null = sonda no disponible o falló
+     * (sin libvulkan.so, sin GPU, vkCreateInstance falló).
+     *
+     * La función en C nunca lanza: devuelve null ante cualquier fallo. Pero si
+     * libvkprobe.so no se cargó, la llamada en sí lanza UnsatisfiedLinkError:
+     * quien llame debe envolverla en runCatching (o usar [probeVulkanCapsSafe]).
+     */
+    @JvmStatic external fun probeVulkanCaps(): String?
+
+    /** [probeVulkanCaps] sin excepciones: null si la sonda no está o falló. */
+    fun probeVulkanCapsSafe(): String? = runCatching { probeVulkanCaps() }.getOrNull()
 }

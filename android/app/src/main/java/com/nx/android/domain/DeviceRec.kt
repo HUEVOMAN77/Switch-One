@@ -1,3 +1,4 @@
+// Ruta en el repo: android/app/src/main/java/com/nx/android/domain/DeviceRec.kt
 package com.nx.android.domain
 
 import org.json.JSONArray

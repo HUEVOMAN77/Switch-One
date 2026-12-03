@@ -1,3 +1,4 @@
+// Ruta en el repo: android/app/src/main/java/com/nx/android/domain/ConfigSelector.kt
 package com.nx.android.domain
 
 /**
@@ -88,11 +89,19 @@ object ConfigSelector {
      * Todo lo que el selector mira, ya leído por otras fases. Un 0 es "no se
      * pudo leer": ninguna presión se dispara con un dato desconocido, salvo
      * la versión de Vulkan y la GPU, que por prudencia sí bajan un paso
-     * cuando no se saben.
+     * cuando no se saben. La excepción es la sonda: cuando la sonda Vulkan
+     * corrió (`vulkanProbed`), la versión es la exacta que midió y un 0 ya
+     * no es "no se pudo leer" sino "la sonda no dio versión": la bajada por
+     * prudencia de [Reason.UNKNOWN_VULKAN] no dispara. La GPU sin
+     * identificar sí sigue bajando un paso (la sonda Vulkan no identifica
+     * la familia: eso lo hace el nombre GLES).
      *
      * @param gpuFamily la familia de la GPU (`GL_RENDERER`).
      * @param vulkanVersion la versión de Vulkan del sistema (0 = no se pudo
-     *   leer; si no, 0x00401000 para 1.1 o 0x00403000 para 1.3).
+     *   leer; si no, la exacta de la sonda o 0x00401000 para 1.1 /
+     *   0x00403000 para 1.3).
+     * @param vulkanProbed la sonda Vulkan corrió y midió (entonces un
+     *   `vulkanVersion` en 0 no dispara [Reason.UNKNOWN_VULKAN]).
      * @param turnipAvailable hay un Turnip instalado o elegido para este
      *   juego (vale como Vulkan 1.3 para este juego).
      * @param memory la memoria, el espacio y las cachés de ahora.
@@ -105,6 +114,7 @@ object ConfigSelector {
     data class Input(
         val gpuFamily: GpuFamily = GpuFamily.UNKNOWN,
         val vulkanVersion: Int = 0,
+        val vulkanProbed: Boolean = false,
         val turnipAvailable: Boolean = false,
         val memory: MemorySnapshot = MemorySnapshot(),
         val screenWidthPx: Int = 0,
@@ -146,9 +156,12 @@ object ConfigSelector {
         if (input.vulkanVersion != 0 && input.vulkanVersion < CompatibilityCheck.VULKAN_1_3 &&
             !input.turnipAvailable
         ) {
+            // Una versión 1.2 exacta también cae aquí (no es 1.3).
             level--
             reasons += Reason.VULKAN_11
-        } else if (input.vulkanVersion == 0) {
+        } else if (input.vulkanVersion == 0 && !input.vulkanProbed) {
+            // Sin versión y sin sonda: prudencia. Con sonda, un 0 es un dato
+            // (la sonda no dio versión), no ignorancia: no baja por esto.
             level--
             reasons += Reason.UNKNOWN_VULKAN
         }

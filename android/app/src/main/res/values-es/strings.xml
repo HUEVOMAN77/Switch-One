@@ -1089,6 +1089,46 @@
     <string name="devcap_note_imageless_only">Sin renderizado dinámico: los pases usan objetos de render pass.</string>
     <string name="devcap_recommended_preset">Recomendado para este teléfono: %1$s</string>
     <string name="devcap_never_blocks">Esto solo informa: nunca impide iniciar un juego.</string>
+
+    <!-- Sonda Vulkan (Prioridad 2, UI): lo que la sonda comprobó, lo que quedó sin comprobar y por qué se recomienda esta configuración. -->
+    <string name="devcap_probe_title">Sonda Vulkan</string>
+    <string name="devcap_probe_hint">Lo que reportó el teléfono y cuándo se comprobó por última vez.</string>
+    <string name="devcap_probe_settings_hint">Vuelve a comprobar tras actualizar el controlador del sistema: la caché no nota ese cambio sola.</string>
+    <string name="devcap_probe_recheck">Volver a comprobar</string>
+    <string name="devcap_probe_checking">Comprobando…</string>
+    <string name="devcap_probe_failed">No se pudo volver a comprobar. Se sigue mostrando el último resultado.</string>
+    <string name="devcap_probe_last_checked">Última comprobación: %1$s</string>
+    <string name="devcap_probe_never">Nunca se comprobó en este teléfono</string>
+    <string name="devcap_probe_vulkan">Vulkan (sistema): %1$s</string>
+    <string name="devcap_probe_vulkan_coarse">Solo la versión del sistema (1.1 o 1.3), sin número de parche</string>
+    <string name="devcap_probe_gpu">GPU: %1$s</string>
+    <string name="devcap_probe_gpu_unknown">GPU: no se pudo identificar</string>
+    <string name="devcap_probe_driver_system">Controlador: el del sistema</string>
+    <string name="devcap_probe_driver_game">Controlador para este juego: %1$s</string>
+    <string name="devcap_probe_driver_probed">Controlador sondeado: %1$s</string>
+    <string name="devcap_probe_turnip_yes">Turnip instalado: %1$s</string>
+    <string name="devcap_probe_turnip_no">Sin Turnip instalado</string>
+    <string name="devcap_probe_driver_note">Qué controlador usa cada juego se elige por juego, en sus opciones de ejecución.</string>
+    <string name="devcap_probe_native_ran">La sonda Vulkan nativa corrió: %1$d extensiones encontradas</string>
+    <string name="devcap_probe_native_pending">La sonda Vulkan nativa todavía no corrió</string>
+    <string name="devcap_probe_verified_title">Qué se comprobó</string>
+    <string name="devcap_probe_unchecked_title">Qué no se pudo comprobar</string>
+    <string name="devcap_probe_unchecked_note">Sin comprobar no es lo mismo que ausente: por sí solo nunca significa no compatible.</string>
+    <string name="devcap_probe_ram">RAM: %1$d GB</string>
+    <string name="devcap_probe_ram_unknown">RAM: sin comprobar</string>
+    <string name="devcap_probe_feat_dynrender">Renderizado dinámico</string>
+    <string name="devcap_probe_feat_timeline">Semáforo timeline</string>
+    <string name="devcap_probe_feat_imageless">Framebuffer sin imágenes</string>
+    <string name="devcap_probe_feat_bc">Compresión de texturas BC</string>
+    <string name="devcap_probe_feat_astc">Compresión de texturas ASTC</string>
+    <string name="devcap_probe_feat_arm64">64 bits</string>
+    <string name="devcap_probe_state_yes">%1$s: sí</string>
+    <string name="devcap_probe_state_no">%1$s: no</string>
+    <string name="devcap_probe_state_unchecked">%1$s: todavía sin comprobar</string>
+    <string name="devcap_probe_why_title">Por qué esta configuración</string>
+    <string name="devcap_probe_why_hint">La recomendación sale del chequeo y del selector, no del modelo del teléfono.</string>
+    <string name="devcap_probe_why_main">Motivo principal: %1$s</string>
+    <string name="devcap_probe_why_clean">Nada de la sonda va en contra de este juego en este teléfono.</string>
     <!-- Arranque seguro (Fase 3): el libro de arranques, el modo seguro, la recuperación, el informe de diagnóstico. -->
     <string name="safeboot_title">Arranque seguro</string>
     <string name="safeboot_hint">Si un juego no arranca, Switch One vuelve solo a los ajustes que funcionaban y lo intenta con valores seguros. Nunca toca otros juegos ni tus partidas guardadas.</string>

@@ -1,3 +1,4 @@
+// Ruta en el repo: android/app/src/main/java/com/nx/android/data/DeviceCapabilitiesStore.kt
 package com.nx.android.data
 
 import android.content.Context
@@ -13,19 +14,26 @@ import com.nx.android.domain.DeviceCapabilitiesJson
  * sonda entera ([DeviceCapabilities]) con su esquema y su huella; la próxima
  * vez se lee la caché sin volver a sondear, salvo que algo haya cambiado:
  *
- * - otro esquema (`schemaVersion != 1`): la caché es de otra versión, se
+ * - otro esquema (`schemaVersion != 2`): la caché es de otra versión, se
  *   vuelve a sondear (la migración de esquema es volver a sondear: la sonda
- *   es barata una vez y siempre puede repetirse);
+ *   es barata una vez y siempre puede repetirse). Una caché de esquema 1
+ *   (sin sonda Vulkan) se vuelve a sondear una vez y nunca se reutiliza
+ *   como si tuviera sonda;
  * - otra huella ([DeviceCapabilities.fingerprint]): cambió el modelo, el
- *   Android, la versión de Vulkan o los Turnip instalados;
+ *   Android, la versión de Vulkan, los Turnip instalados o los resultados
+ *   de la sonda Vulkan (clase del controlador, funciones, extensiones);
  * - JSON roto o vacío: como si no hubiera caché.
  *
  * La huella no incluye la GPU GLES (leerla es la sonda cara que la caché
  * evita) ni la RAM ni el espacio libre (cambian solos y se vuelven a leer en
  * cada sonda completa; el chequeo viejo los lee en cada pantalla de todas
- * formas). Un cambio de controlador del sistema sin cambio de Android no
- * invalida la caché: [refresh] la fuerza a mano (para el día en que haya un
- * botón de "volver a comprobar" en Ajustes).
+ * formas). Un cambio de controlador del sistema sin cambio de Android SÍ
+ * invalida ahora la caché: la huella incluye los resultados de la sonda y
+ * [DeviceCapsReader.readIdentity] corre la sonda Vulkan para compararla
+ * (antes, sin sonda, ese cambio no se notaba). [refresh] sigue existiendo
+ * para forzar el re-sondeo a mano (para el día en que haya un botón de
+ * "volver a comprobar" en Ajustes, y para cuando la sonda no pueda correr
+ * y la huella no note el cambio).
  *
  * Solo hardware y versiones; nada personal y nada que salga del teléfono.
  */

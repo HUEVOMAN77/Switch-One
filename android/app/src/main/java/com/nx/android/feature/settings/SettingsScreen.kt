@@ -47,6 +47,8 @@ import com.nx.android.agent.ui.AgentSettingsSection
 import com.nx.android.agent.ui.AgentSettingsViewModel
 import com.nx.android.feature.updates.UpdateViewModel
 import com.nx.android.data.AppLocale
+import com.nx.android.data.DeviceCapabilitiesStore
+import com.nx.android.data.PrefsStore
 import com.nx.android.domain.drivers.Driver
 import com.nx.android.domain.drivers.DriverRepository
 import com.nx.android.app.AppActions
@@ -75,7 +77,12 @@ import com.nx.android.feature.updates.UpdateCheckRow
 import com.nx.android.feature.updates.openProfile
 import com.nx.android.feature.updates.openRepo
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * 设置页：左边一栏分区，右边一栏内容。
@@ -250,6 +257,17 @@ private fun DriversSection(drivers: List<Driver>, repository: DriverRepository, 
                            onDrivers: () -> Unit) {
     val locale = LocalAppLocale.current
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    // Switch One (sonda Vulkan): las capacidades cacheadas de este teléfono, sin
+    // sondear al abrir Ajustes (la sonda GLES es la parte cara y la caché ya la
+    // tiene). El botón de abajo vuelve a sondear a mano: es el camino que pedía
+    // el KDoc del Store para un cambio de controlador del sistema sin cambio de
+    // Android, que la huella no nota. La pantalla sigue funcionando si la sonda
+    // falla: refresh() devuelve las capacidades vacías y se muestra el último
+    // resultado.
+    val capsStore = remember { DeviceCapabilitiesStore(PrefsStore(context)) }
+    var probe by remember { mutableStateOf(capsStore.cached()) }
+    var checking by remember { mutableStateOf(false) }
 
     // 装好的驱动。App 自带的那一个也在这里：它是 App 的一部分，没有「装上」这一步，也删不掉
     for (d in drivers) {
@@ -286,8 +304,78 @@ private fun DriversSection(drivers: List<Driver>, repository: DriverRepository, 
         }))
     }
     NoteRow(stringResource(R.string.driver_installed_hint))
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    // Switch One (sonda Vulkan): volver a comprobar las capacidades del teléfono.
+    // El botón re-sondea en IO (la sonda GLES es la parte cara) y guarda el
+    // resultado en la caché, que es la misma que lee el detalle del juego.
+    InfoRow(
+        title = stringResource(R.string.devcap_probe_title),
+        note = when {
+            checking -> stringResource(R.string.devcap_probe_checking)
+            probe == null || probe?.probedAt == 0L -> stringResource(R.string.devcap_probe_never)
+            else -> stringResource(R.string.devcap_probe_last_checked, probeDate(probe?.probedAt ?: 0L))
+        },
+        leading = {
+            StatusDot(if (probe != null && (probe?.probedAt ?: 0L) > 0L) NxPalette.Ready else NxPalette.Unbuilt, 8.dp)
+        },
+        trailing = {
+            if (checking) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = NxPalette.Cream)
+            } else {
+                QuietButton(stringResource(R.string.devcap_probe_recheck), onClick = {
+                    scope.launch {
+                        checking = true
+                        val fresh = withContext(Dispatchers.IO) {
+                            runCatching { capsStore.refresh(context) }.getOrNull()
+                        }
+                        checking = false
+                        // refresh() nunca lanza: si hasta la sonda falla, devuelve las
+                        // capacidades vacías (probedAt en 0). En ese caso se sigue
+                        // mostrando el último resultado y el botón queda activo.
+                        if (fresh != null && fresh.probedAt > 0L) probe = fresh
+                        else actions.onToast(locale.str(R.string.devcap_probe_failed))
+                    }
+                })
+            }
+        },
+    )
+    if (probe != null && (probe?.probedAt ?: 0L) > 0L) {
+        val caps = probe!!
+        Hint(stringResource(R.string.devcap_probe_vulkan, caps.vulkanVersionString()), size = 11.sp)
+        Hint(stringResource(R.string.devcap_probe_vulkan_coarse), size = 11.sp)
+        Hint(
+            if (caps.glRenderer.isNotBlank()) stringResource(R.string.devcap_probe_gpu, caps.glRenderer)
+            else stringResource(R.string.devcap_probe_gpu_unknown),
+            size = 11.sp,
+        )
+        // El controlador que detectó la sonda (clase medida, `vulkanDriverKind`)
+        // y si hay un Turnip instalado (por su etiqueta, sin rutas). Lo que un
+        // juego usa se elige por juego, en sus opciones de ejecución, y no se
+        // afirma aquí.
+        Hint(
+            if (caps.turnipInstalled) stringResource(R.string.devcap_probe_turnip_yes, caps.turnipNames.joinToString(", "))
+            else stringResource(R.string.devcap_probe_driver_system),
+            size = 11.sp,
+        )
+        if (caps.vulkanDriverKind.isNotBlank()) Hint(
+            stringResource(R.string.devcap_probe_driver_probed, caps.vulkanDriverKind),
+            size = 11.sp,
+        )
+        Hint(stringResource(R.string.devcap_probe_driver_note), size = 11.sp)
+        Hint(
+            if (caps.vulkanExtensionsProbed) stringResource(R.string.devcap_probe_native_ran, caps.vulkanExtensions.size)
+            else stringResource(R.string.devcap_probe_native_pending),
+            size = 11.sp,
+        )
+    }
+    Hint(stringResource(R.string.devcap_probe_hint), size = 11.sp)
+    Hint(stringResource(R.string.devcap_probe_settings_hint), size = 11.sp)
 }
 
+
+/** La fecha de la última comprobación, en texto ("2026-12-03 04:12"). */
+private fun probeDate(millis: Long): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(millis))
 
 /**
  * 关于：版本号（点一下去 GitHub 仓库）、检查更新、界面的语言、重跑引导。

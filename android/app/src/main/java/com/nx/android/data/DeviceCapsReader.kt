@@ -1,3 +1,4 @@
+// Ruta en el repo: android/app/src/main/java/com/nx/android/data/DeviceCapsReader.kt
 package com.nx.android.data
 
 import android.app.ActivityManager
@@ -7,6 +8,7 @@ import android.os.Build
 import com.nx.android.data.drivers.Drivers
 import com.nx.android.domain.CompatibilityCheck
 import com.nx.android.domain.DeviceCapabilities
+import com.nx.android.game.Native
 
 /**
  * Lo que este teléfono tiene, para el chequeo de compatibilidad: la versión de
@@ -38,9 +40,21 @@ import com.nx.android.domain.DeviceCapabilities
  *
  * Lo que NO se lee aquí (y por qué): las extensiones y funciones de Vulkan
  * (`VK_KHR_dynamic_rendering`, compresión BC, ...) no tienen API pública de
- * Java; leerlas pide JNI contra `libvulkan.so` (ver NOTAS.md). Esos campos
- * quedan en null ("no comprobado") hasta que exista esa sonda, y el chequeo
- * los trata como "no se sabe", nunca como que faltan.
+ * Java; leerlas pide JNI contra `libvulkan.so`. Esa sonda existe ahora:
+ * [readCapabilities] llama a `Native.probeVulkanCaps()` (la declaración la
+ * pone el bloque nativo en [com.nx.android.game.Native]) y llena esos
+ * campos con lo que devuelve; si la sonda no está (biblioteca vieja sin el
+ * símbolo, biblioteca sin cargar, JSON nulo o roto), los campos quedan en
+ * null ("no comprobado") y todo lo demás se lee como siempre. Los límites
+ * que la sonda mide (`maxImageDimension2D`, ...) se parsean pero no se
+ * persisten: el modelo no tiene campos para ellos en esta fase.
+ *
+ * La identidad ([readIdentity]) también corre la sonda Vulkan: la huella
+ * ([DeviceCapabilities.fingerprint]) incluye los resultados de la sonda, así
+ * que comparar una identidad sin sonda con una caché con sonda no acertaría
+ * nunca. La sonda Vulkan es solo instancia y enumeración (sin crear
+ * dispositivo ni contexto): barata, y distinta de la sonda GLES cara, que
+ * la identidad sigue sin correr.
  */
 object DeviceCapsReader {
 
@@ -77,17 +91,27 @@ object DeviceCapsReader {
     }
 
     /**
-     * La lectura completa (Fase 2): todo lo que la app puede saber del teléfono
-     * sin código nativo. Cada dato va con red, como en [read]: lo que no se
-     * puede leer queda en su neutro (vacío / 0 / null = "no se sabe").
+     * La lectura completa (Fase 2 + sonda Vulkan): todo lo que la app puede
+     * saber del teléfono, con la sonda nativa donde Kotlin no llega. Cada
+     * dato va con red, como en [read]: lo que no se puede leer queda en su
+     * neutro (vacío / 0 / null = "no se sabe").
      *
      * La sonda de la GPU ([GlRendererProbe]) corre aquí: es la única parte
      * cara, y su resultado vive en la caché ([DeviceCapabilitiesStore]), así
-     * que el teléfono se sondea una vez, no en cada pantalla.
+     * que el teléfono se sondea una vez, no en cada pantalla. La sonda
+     * Vulkan ([probeVulkan]) corre también aquí: si devuelve un JSON
+     * válido, llena los 7 campos de sonda (`vulkanExtensionsProbed`,
+     * `vulkanExtensions`, los 5 tri-estado), la clase del controlador
+     * (`vulkanDriverKind`) y la versión exacta (`vulkanVersion`, solo si la
+     * sonda trae una `api` mayor que 0; si no, conserva la de
+     * PackageManager). Si devuelve null o el JSON no se entiende, los
+     * campos de sonda quedan en null/false/vacío y todo lo demás se lee
+     * como hoy.
      */
     fun readCapabilities(context: Context): DeviceCapabilities {
         val pm = context.packageManager
-        val vulkan = vulkanVersion(pm)
+        val probe = probeVulkan()
+        val vulkan = probe?.api?.takeIf { it > 0 } ?: vulkanVersion(pm)
         val level = runCatching {
             when {
                 pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL, 1) -> 1
@@ -119,6 +143,14 @@ object DeviceCapsReader {
             vulkanLevel = level,
             turnipInstalled = drivers.isNotEmpty(),
             turnipNames = drivers.map { it.label },
+            vulkanExtensionsProbed = probe != null,
+            vulkanExtensions = probe?.extensions ?: emptySet(),
+            dynamicRendering = probe?.dynamicRendering,
+            timelineSemaphore = probe?.timelineSemaphore,
+            imagelessFramebuffer = probe?.imagelessFramebuffer,
+            bcCompression = probe?.bcCompression,
+            astcCompression = probe?.astcCompression,
+            vulkanDriverKind = probe?.driver.orEmpty(),
             totalRamBytes = mem.totalMem,
             freeSpaceBytes = free,
             screenWidthPx = metrics?.widthPixels ?: 0,
@@ -131,20 +163,50 @@ object DeviceCapsReader {
     /**
      * La identidad barata del teléfono y su controlador (Fase 2): lo que la
      * caché compara para saber si sigue valiendo, sin la sonda cara de la GPU.
-     * Si cambia el modelo, el Android, la versión de Vulkan o los Turnip
-     * instalados, la huella cambia y la caché se invalida.
+     * Si cambia el modelo, el Android, la versión de Vulkan, los Turnip
+     * instalados o los resultados de la sonda Vulkan, la huella cambia y la
+     * caché se invalida.
+     *
+     * Corre la sonda Vulkan ([probeVulkan]), no la GLES: la huella incluye
+     * los resultados de la sonda, y sin ellos la comparación no acertaría
+     * nunca (la caché con sonda nunca sería igual a una identidad sin sonda).
+     * La sonda Vulkan es barata (instancia y enumeración, sin dispositivo ni
+     * contexto); la cara sigue siendo la GLES, que aquí no corre.
      */
     fun readIdentity(context: Context): String {
         val pm = context.packageManager
         val drivers = runCatching { Drivers.list(context) }.getOrDefault(emptyList())
+        val probe = probeVulkan()
         return DeviceCapabilities(
             manufacturer = Build.MANUFACTURER.orEmpty(),
             model = Build.MODEL.orEmpty(),
             androidRelease = Build.VERSION.RELEASE.orEmpty(),
             sdkInt = Build.VERSION.SDK_INT,
-            vulkanVersion = vulkanVersion(pm),
+            vulkanVersion = probe?.api?.takeIf { it > 0 } ?: vulkanVersion(pm),
             turnipNames = drivers.map { it.label },
+            vulkanExtensionsProbed = probe != null,
+            vulkanExtensions = probe?.extensions ?: emptySet(),
+            dynamicRendering = probe?.dynamicRendering,
+            timelineSemaphore = probe?.timelineSemaphore,
+            imagelessFramebuffer = probe?.imagelessFramebuffer,
+            bcCompression = probe?.bcCompression,
+            astcCompression = probe?.astcCompression,
+            vulkanDriverKind = probe?.driver.orEmpty(),
         ).fingerprint()
+    }
+
+    /**
+     * La sonda Vulkan nativa, si está disponible y mide algo. Nunca lanza:
+     * si la biblioteca no está cargada o no trae el símbolo (biblioteca
+     * vieja), si devuelve null o si el JSON no se entiende, es null y los
+     * campos de sonda quedan en "no comprobado". Un JSON que se entiende es
+     * un sondeo que corrió (el lado nativo devuelve null cuando no puede
+     * sondear); la clave `"probed"` del JSON no se usa como puerta aquí
+     * (ver [parseVulkanProbeJson]).
+     */
+    private fun probeVulkan(): VulkanProbeResult? {
+        val json = runCatching { Native.probeVulkanCaps() }.getOrNull() ?: return null
+        return runCatching { parseVulkanProbeJson(json) }.getOrNull()
     }
 
     /** La versión de Vulkan por PackageManager (1.3, 1.1, o 0 si no se pudo leer). */

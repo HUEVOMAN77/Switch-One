@@ -73,6 +73,18 @@ android {
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 
+    // La sonda Vulkan (libvkprobe.so) es la única biblioteca nativa que compila
+    // Gradle: un CMakeLists.txt pequeño en src/main/cpp. libdmhost.so NO se
+    // compila aquí: lo construye nxnative/dm/android/build.py --play (un
+    // libdmhost.so por juego) y la app lo carga por ruta absoluta en :play.
+    // Sin versión de CMake fijada: Android Studio usa la que tiene instalada;
+    // fijar una que Edward no tenga rompería su compilación.
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
     sourceSets {
         getByName("main") {
             // The list of the games the porter knows: copied into the assets by the task above
