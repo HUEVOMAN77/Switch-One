@@ -24,6 +24,16 @@ import java.net.URL
  * length and the hash at the end say whether the part is whole — the resume is an
  * optimisation, never a matter of trust.
  *
+ * The redirect is followed by hand, not by the connection: the release URL answers 302
+ * to the file host, and a `Range` header set before the redirect does not reach it, so a
+ * resumed download would restart from zero instead. Each request here sets its own
+ * `Range` on the final URL.
+ *
+ * A failed attempt keeps the .part file: the next attempt — the retry inside this call,
+ * or the player's next "try again" — resumes from the bytes that arrived. Only a whole
+ * download whose hash is not the manifest's deletes it, because those bytes are not the
+ * part at all.
+ *
  * The digest is checked here, unlike the profiles package ([ProfilesDownloader], which
  * does not check one): the environment is programs the phone runs, and a part that is not
  * the one this build made is not a usable one. A part that is whole but whose hash is not
@@ -52,13 +62,25 @@ object EnvDownloader {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 60_000
 
+    /** How many redirects are followed before giving up */
+    private const val MAX_REDIRECT_HOPS = 5
+
+    /** The redirect codes: 301, 302, 303, 307, 308 */
+    private fun isRedirect(code: Int) =
+        code == HttpURLConnection.HTTP_MOVED_PERM ||
+            code == HttpURLConnection.HTTP_MOVED_TEMP ||
+            code == HttpURLConnection.HTTP_SEE_OTHER ||
+            code == 307 || code == 308
+
     /**
      * Downloads a part into [dest].
      *
      * A part that is already on disk, whole and with the right hash, is not downloaded
      * again: an interrupted rebuild (or a retry after a failure) picks up where it left
      * off. A download that was cut short is tried once more, resuming from the bytes that
-     * arrived; the second attempt is the last one.
+     * arrived; the second attempt is the last one. When even that fails, the .part file
+     * stays on disk, so the next manual retry resumes from the bytes that arrived
+     * instead of starting from zero.
      *
      * @param expectedSha256 the part's SHA-256 from the manifest (lowercase, 64 hex)
      * @param expectedSizeBytes the part's size packed, in bytes
@@ -109,11 +131,15 @@ object EnvDownloader {
                 tmp.delete()
             }
             dest
-        }.also { if (it.isFailure) tmp.delete() }
+        }
     }
 
     /**
      * One transfer: the bytes land in [tmp], resuming from the bytes that are already there.
+     *
+     * The release URL redirects to the file host, and the redirect is followed here by
+     * hand, so the `Range` header is set on the final URL: letting the connection follow
+     * it would drop the range and restart a resumed download from zero.
      *
      * A stream that ends before the expected length is reached is a download that was cut
      * short — the connection ending quietly looks like the end of the file, so the count
@@ -133,8 +159,13 @@ object EnvDownloader {
         // the range was refused once: the second attempt asks for the whole file, and a
         // second refusal is a failure, not another attempt
         var rangeRefused = false
+        // the release URL redirects to the file host: the redirect is followed by hand
+        // so the Range header is set on the final URL, not lost on the way there
+        var targetUrl = url
+        var hops = 0
         while (true) {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 setRequestProperty("User-Agent", USER_AGENT)
@@ -142,6 +173,13 @@ object EnvDownloader {
             }
             try {
                 val code = conn.responseCode
+                if (isRedirect(code)) {
+                    val location = conn.getHeaderField("Location")
+                        ?: throw IOException("HTTP $code")
+                    if (++hops > MAX_REDIRECT_HOPS) throw IOException("too many redirects")
+                    targetUrl = URL(URL(targetUrl), location).toString()
+                    continue
+                }
                 // Android's HttpURLConnection does not expose a named constant for HTTP 416.
                 if (code == 416) {
                     if (rangeRefused) throw IOException(CUT_SHORT)

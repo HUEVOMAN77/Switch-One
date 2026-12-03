@@ -61,6 +61,12 @@ class EnvDownloaderTest {
 
                 fun notFound() =
                     Reply("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", ByteArray(0))
+
+                fun redirect(location: String) =
+                    Reply(
+                        "HTTP/1.1 302 Found\r\nLocation: $location\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        ByteArray(0),
+                    )
             }
         }
 
@@ -187,6 +193,29 @@ class EnvDownloaderTest {
     }
 
     @Test
+    fun `a download that follows a redirect keeps the range when it resumes`() {
+        val half = payload.size / 2
+        val files = server { attempt, range ->
+            if (attempt == 1) {
+                TinyRangeServer.Reply.cutShort(payload.size, payload.copyOfRange(0, half))
+            } else {
+                val start = range?.substringAfter("bytes=")?.substringBefore("-")?.toIntOrNull() ?: 0
+                TinyRangeServer.Reply.partial(start, payload.size, payload.copyOfRange(start, payload.size))
+            }
+        }
+        val redirector = server { _, _ -> TinyRangeServer.Reply.redirect(files.url()) }
+        val dest = dest()
+        val result = download(redirector.url(), dest)
+        assertTrue(result.isSuccess)
+        assertArrayEquals(payload, dest.readBytes())
+        assertFalse(File(dest.path + ".part").exists())
+        assertEquals(2, files.count)
+        assertEquals(2, redirector.count)
+        // the range reached the file host, not just the redirect: the resume asked for the rest
+        assertEquals(listOf("bytes=$half-"), files.rangesSeen)
+    }
+
+    @Test
     fun `a server that ignores the range restarts the download from zero`() {
         val server = server { _, _ -> TinyRangeServer.Reply.ok(payload) }
         val dest = dest()
@@ -221,7 +250,8 @@ class EnvDownloaderTest {
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull()?.message?.contains("cut short") == true)
         assertFalse(dest.exists())
-        assertFalse(File(dest.path + ".part").exists())
+        // the half that arrived stays on disk: the next manual retry resumes from it
+        assertArrayEquals(payload.copyOfRange(0, half), File(dest.path + ".part").readBytes())
         assertEquals(2, server.count)
     }
 
@@ -254,6 +284,7 @@ class EnvDownloaderTest {
         assertTrue(result.isFailure)
         assertEquals(1, server.count)
         assertFalse(dest.exists())
-        assertFalse(File(dest.path + ".part").exists())
+        // nothing arrived yet, but the part file stays: the next try resumes from it
+        assertTrue(File(dest.path + ".part").exists())
     }
 }
