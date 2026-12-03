@@ -511,18 +511,23 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
             }
 
             if (!canStart) {
-                Text(
-                    when {
-                        !envReady -> stringResource(R.string.builds_need_env)
-                        !storageOk -> stringResource(R.string.builds_need_storage)
-                        keys.isBlank() -> stringResource(R.string.builds_need_keys)
-                        !f.isFile -> stringResource(R.string.builds_source_missing)
-                        !f.canRead() -> stringResource(R.string.builds_needs_storage)
-                        port.running -> stringResource(R.string.builds_one_at_a_time, File(port.gameFile).name)
-                        else -> ""
-                    },
-                    color = NxPalette.Building, style = MaterialTheme.typography.bodySmall,
-                )
+                // Sin motivo que decir (p. ej. el juego se está portando: el botón de
+                // abajo ya lo dice) no se pinta un Text vacío.
+                val blockedReason: String? = when {
+                    !envReady -> stringResource(R.string.builds_need_env)
+                    !storageOk -> stringResource(R.string.builds_need_storage)
+                    keys.isBlank() -> stringResource(R.string.builds_need_keys)
+                    !f.isFile -> stringResource(R.string.builds_source_missing)
+                    !f.canRead() -> stringResource(R.string.builds_needs_storage)
+                    port.running -> stringResource(R.string.builds_one_at_a_time, File(port.gameFile).name)
+                    else -> null
+                }
+                if (blockedReason != null) {
+                    Text(
+                        blockedReason,
+                        color = NxPalette.Building, style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
             if (status != GameStatus.PORTING) {
                 CapsuleButton(stringResource(R.string.builds_start_action), {

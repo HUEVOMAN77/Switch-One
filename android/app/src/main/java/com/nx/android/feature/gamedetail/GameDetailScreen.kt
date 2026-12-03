@@ -171,6 +171,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nx.android.R
 import com.nx.android.agent.ui.AgentEntry
 import com.nx.android.app.GameShortcuts
+import com.nx.android.app.coerceTabIndex
 import com.nx.android.appstate.LibraryState
 import com.nx.android.appstate.PortState
 import com.nx.android.domain.drivers.Driver
@@ -339,7 +340,10 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
                      onExportGamespec: ((String) -> Unit)? = null) {
     val viewModel: GameDetailViewModel = hiltViewModel(key = "game-detail-${e.key}")
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    LaunchedEffect(e.titleId, e.pack?.pack) { viewModel.open(e.titleId, e.pack?.pack, e.pack?.display ?: "") }
+    // `e.key` es la identidad de la tarjeta (la ruta en un importado, el title ID en el resto):
+    // dos tarjetas pueden compartir title ID, y sin la clave el efecto no se re-ejecuta
+    // al cambiar de una a otra y el detalle enseñaría los datos del juego anterior.
+    LaunchedEffect(e.key, e.titleId, e.pack?.pack) { viewModel.open(e.titleId, e.pack?.pack, e.pack?.display ?: "") }
     DisposableEffect(viewModel, e.titleId) {
         onDispose { viewModel.close(e.titleId) }
     }
@@ -981,6 +985,8 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         }
     }
     var tab by rememberSaveable { mutableIntStateOf(DetailTab.OVERVIEW.ordinal) }
+    // El índice guardado puede ser de una versión con otra lista de pestañas.
+    val currentDetailTab = DetailTab.values()[coerceTabIndex(tab, DetailTab.values().size)]
     var menuOpen by remember { mutableStateOf(false) }
     // Fase 2 de "Fases 1 a 10": la recomendación de memoria que el jugador
     // descartó (vuelve a aparecer si cambia el preajuste o se abre otro
@@ -1553,7 +1559,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                 }
                 Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 18.dp)) {
                 DetailTabStrip(
-                    current = DetailTab.values()[tab],
+                    current = currentDetailTab,
                     labels = listOf(
                         stringResource(R.string.lib_tab_overview),
                         stringResource(R.string.lib_tab_run),
@@ -1565,7 +1571,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                 )
                 }
                 // 每个分页有自己的滚动位置，切回来时还在原处
-                val contentScroll = when (DetailTab.values()[tab]) {
+                val contentScroll = when (currentDetailTab) {
                     DetailTab.OVERVIEW -> overviewScroll
                     DetailTab.RUN -> runScroll
                     DetailTab.SAVES -> savesScroll
@@ -1580,7 +1586,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         .padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 90.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    when (DetailTab.values()[tab]) {
+                    when (currentDetailTab) {
                         DetailTab.OVERVIEW -> {
                           // Switch One: el chequeo de compatibilidad — la chapita del detalle:
                           // si este juego va a correr en este teléfono.
@@ -4061,9 +4067,9 @@ private fun ControlsSection(
         Text(locale.str(R.string.controls_gamepad_mapping_title),
             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Hint(locale.str(R.string.controls_gamepad_mapping_hint), size = 11.sp)
-        if (mappingConflict != null) {
+        mappingConflict?.let { conflict ->
             Hint(locale.str(R.string.controls_gamepad_conflict,
-                locale.str(gameActionString(mappingConflict!!))), size = 11.sp)
+                locale.str(gameActionString(conflict))), size = 11.sp)
         }
         MAPPING_ACTIONS.forEach { action ->
             PickRow(locale.str(gameActionString(action)),

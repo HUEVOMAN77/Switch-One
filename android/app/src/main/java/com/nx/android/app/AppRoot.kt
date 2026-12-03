@@ -156,6 +156,14 @@ enum class Tab(@StringRes val label: Int, val icon: ImageVector) {
 }
 
 /**
+ * Un índice de pestaña que viene de fuera (el `tab` del intent de la notificación,
+ * o el estado guardado de una versión anterior con más pestañas) puede no existir ya:
+ * fuera de rango es la primera pestaña, nunca un crash. Puro, probado en la JVM.
+ */
+internal fun coerceTabIndex(index: Int, count: Int): Int =
+    if (count <= 0) 0 else index.coerceIn(0, count - 1)
+
+/**
  * 手柄导航现在归谁：谁在最上面，谁拿走手柄。
  *
  * 判断只在这一处做（页面的根），页面自己只管「我收到这个动作时做什么」——
@@ -527,7 +535,10 @@ fun MainScreen(
     /** 导出一局的攻关档案（库页选中的那局） */
     onExportGamespec: ((String) -> Unit)? = null,
 ) {
-    var tab by rememberSaveable { mutableIntStateOf(startTab) }
+    var tab by rememberSaveable { mutableIntStateOf(coerceTabIndex(startTab, Tab.entries.size)) }
+    // El índice guardado puede ser de una versión con más pestañas: leerlo siempre
+    // por `getOrNull`, nunca por `entries[tab]`.
+    val currentTab = Tab.entries.getOrNull(tab) ?: Tab.LIBRARY
     // 设置是一整页，盖住顶栏与下面的页面：从顶栏的设置图标进来，关掉才回到底下的页面
     var settingsOpen by remember { mutableStateOf(false) }
     var settingsSection by remember { mutableStateOf(SettingsSection.ENVIRONMENT) }
@@ -623,7 +634,7 @@ fun MainScreen(
                 )
             }
             Box(Modifier.weight(1f)) {
-                when (Tab.entries[tab]) {
+                when (currentTab) {
                     Tab.LIBRARY -> LibraryRoute(
                         libraryViewModel, port, actions,
                         onGoBuilds = {
@@ -740,7 +751,7 @@ fun MainScreen(
         // (bottom right, pinned — the pages draw it, so it never floats over another page's content). The
         // rail's quick questions follow the page the player is on (the light version of the context-aware
         // chips — the assistant reads the page state snapshot itself, so the chips need nothing extra)
-        val agentChips = when (Tab.entries[tab]) {
+        val agentChips = when (currentTab) {
             Tab.LIBRARY -> listOf(R.string.agent_chip_crash, R.string.agent_chip_no_build, R.string.agent_chip_playable)
             Tab.BUILDS -> listOf(R.string.agent_chip_build_fail, R.string.agent_chip_build_log, R.string.agent_chip_build_why)
             else -> listOf(R.string.agent_chip_save_backup, R.string.agent_chip_env)
@@ -759,7 +770,7 @@ fun MainScreen(
                 stage = if (port.running) "${port.stageOf}/${port.stages} ${port.stageName}".trim() else null,
                 last = lastBuildOf(port, lastRecord, lib, AppPaths(padCtx).nxHome),
             )
-            val state = when (Tab.entries[tab]) {
+            val state = when (currentTab) {
                 Tab.LIBRARY -> PageState("library", hero?.titleId.orEmpty(), hero?.label.orEmpty(), facts)
                 Tab.BUILDS -> PageState("builds", buildGame?.titleId.orEmpty(), buildGame?.name.orEmpty(), facts)
             }

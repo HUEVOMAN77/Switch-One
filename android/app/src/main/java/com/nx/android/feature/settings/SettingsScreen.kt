@@ -293,8 +293,10 @@ private fun DriversSection(drivers: List<Driver>, repository: DriverRepository, 
                     // y nunca deja la pantalla colgada: si no mide nada,
                     // el resultado es el aviso de fallo.
                     QuietButton(stringResource(R.string.devcap_probe_turnip_probe), onClick = {
+                        // El estado se pone ANTES de lanzar: si se pone dentro del launch,
+                        // dos toques seguidos arrancan dos sondas (dlopen + Vulkan) a la vez.
+                        turnipProbe = TurnipProbeState(label = d.label, probingId = d.id)
                         scope.launch {
-                            turnipProbe = TurnipProbeState(label = d.label, probingId = d.id)
                             val result = withContext(Dispatchers.IO) {
                                 DeviceCapsReader.probeDriver(d.library.absolutePath)
                             }
@@ -375,8 +377,8 @@ private fun DriversSection(drivers: List<Driver>, repository: DriverRepository, 
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = NxPalette.Cream)
             } else {
                 QuietButton(stringResource(R.string.devcap_probe_recheck), onClick = {
+                    checking = true
                     scope.launch {
-                        checking = true
                         val fresh = withContext(Dispatchers.IO) {
                             runCatching { capsStore.refresh(context) }.getOrNull()
                         }
@@ -391,8 +393,9 @@ private fun DriversSection(drivers: List<Driver>, repository: DriverRepository, 
             }
         },
     )
-    if (probe != null && (probe?.probedAt ?: 0L) > 0L) {
-        val caps = probe!!
+    val probedCaps = probe?.takeIf { it.probedAt > 0L }
+    if (probedCaps != null) {
+        val caps = probedCaps
         Hint(stringResource(R.string.devcap_probe_vulkan, caps.vulkanVersionString()), size = 11.sp)
         Hint(stringResource(R.string.devcap_probe_vulkan_coarse), size = 11.sp)
         Hint(
