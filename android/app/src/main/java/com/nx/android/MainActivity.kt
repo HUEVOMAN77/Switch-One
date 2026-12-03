@@ -298,6 +298,8 @@ class MainActivity : ComponentActivity() {
         // Switch One: el contador de FPS del juego (prendido por defecto; Ajustes lo apaga)
         fpsCounter = { prefs.bool(PrefsStore.FPS_COUNTER, true) },
         onSetFpsCounter = { on -> prefs.put(PrefsStore.FPS_COUNTER, on) },
+        modSearchEnabled = { prefs.bool(PrefsStore.MODSEARCH_ENABLED, true) },
+        onSetModSearchEnabled = { on -> prefs.put(PrefsStore.MODSEARCH_ENABLED, on) },
         onShareBuildLog = { id ->
             lifecycleScope.launch {
                 val session = port.history.firstOrNull { it.id == id }

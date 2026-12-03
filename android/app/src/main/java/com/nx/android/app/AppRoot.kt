@@ -199,6 +199,9 @@ data class AppActions(
     // Switch One: the in-game FPS counter (the runtime's own one, top left, white, small; on by default)
     val fpsCounter: () -> Boolean = { true },
     val onSetFpsCounter: (Boolean) -> Unit = {},
+    // Búsqueda automática de traducciones y mods (Fase 7), prendida por defecto.
+    val modSearchEnabled: () -> Boolean = { true },
+    val onSetModSearchEnabled: (Boolean) -> Unit = {},
 )
 
 /** The app's root: the guided setup until it is done, the main shell after */

@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.nx.android.MainActivity
+import com.nx.android.app.GameShortcuts
 import com.nx.android.R
 import com.nx.android.domain.ModSourceId
 import dagger.Binds
@@ -69,7 +70,7 @@ class SystemModSearchNotifier @Inject constructor(
             ),
         )
         val tap = Intent(context, MainActivity::class.java)
-            .putExtra(MainActivity.EXTRA_TITLE_ID, titleId)
+            .putExtra(GameShortcuts.EXTRA_TITLE_ID, titleId)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pending = PendingIntent.getActivity(
             context,

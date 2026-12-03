@@ -46,6 +46,10 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         const val LIB_COMPAT_DB = "lib.compatdb"
         // title ID → the audio error record (Phase 10 of "Fases 1 a 10": audio errors, newest first, at most 20)
         const val LIB_AUDIO_ERRORS = "lib.audioerrors"
+        // online profile updates and mod-search history/settings
+        const val LIB_PROFILE_UPDATE = "lib.profileupdate"
+        const val LIB_MOD_SEARCH = "lib.modsearch"
+        const val MODSEARCH_ENABLED = "modsearch.enabled"
         // the automatic compatibility tests (Phase 5 of "Fases 1 a 10": running session + saved reports per title ID)
         const val LIB_COMP_TEST = "lib.comptest"
         const val LIB_PORTS = "lib.ports"

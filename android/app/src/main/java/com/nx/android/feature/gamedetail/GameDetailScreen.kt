@@ -119,6 +119,7 @@ import com.nx.android.domain.ModMatch
 import com.nx.android.domain.ModSearch
 import com.nx.android.domain.ModSearchResult
 import com.nx.android.domain.ModSearchRunState
+import com.nx.android.domain.ModSearchSafety
 import com.nx.android.domain.ModSourceId
 import com.nx.android.domain.ProfileIndexJson
 import com.nx.android.domain.ProfileSourceKind
