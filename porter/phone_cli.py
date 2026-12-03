@@ -72,6 +72,9 @@ def _parser():
     po.add_argument('--low-mem', action='store_true',
                     help='low-memory devices: the shader translation runs with at most two workers (the number follows the memory the device has '
                          'free anyway; this caps it): slower, but a phone with little memory free survives the build')
+    po.add_argument('--allow-damaged', action='store_true',
+                    help='a damaged NSP (files failing the NCA hash check): write them as read and go on instead of stopping (it does not repair '
+                         'the file; the game may fail when played)')
     po.add_argument('--jobs', type=int, default=os.cpu_count() or 8)
     po.add_argument('--progress', default='auto', choices=('auto', 'bar', 'lines', 'json', 'off'), help='json: one JSON event per line, for the GUI')
     rt = sub.add_parser('rebuild-runtime', help='rebuild a pack runtime without the original game files')

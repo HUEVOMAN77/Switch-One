@@ -11,9 +11,9 @@ class PortRunnerTest {
     private fun args(aliasHeadroom: Int, touch: Boolean = false, fps60: Boolean = false,
                      experimental: Boolean = false,
                      sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
-                     lowMem: Boolean = false): List<String> =
+                     lowMem: Boolean = false, allowDamaged: Boolean = false): List<String> =
         PortRunner.portArgs("/sdcard/game.nsp", "/keys/prod.keys", touch, fps60,
-            experimental, aliasHeadroom, sharedFont, firmware, mtReplay, lowMem)
+            experimental, aliasHeadroom, sharedFont, firmware, mtReplay, lowMem, allowDamaged)
 
     @Test
     fun `Auto passes no address space at all`() {
@@ -107,5 +107,18 @@ class PortRunnerTest {
     fun `no low memory mode means no option`() {
         val a = args(-1)
         assertFalse("no --low-mem without it", a.contains("--low-mem"))
+    }
+
+    /** Un NSP dañado: apagado por defecto (el port se detiene en la comprobación de hash), prendido pasa --allow-damaged */
+    @Test
+    fun `no damaged file allowed by default`() {
+        val a = args(-1)
+        assertFalse("no --allow-damaged without it", a.contains("--allow-damaged"))
+    }
+
+    @Test
+    fun `allowing a damaged file goes on the command line`() {
+        val a = args(-1, allowDamaged = true)
+        assertTrue(a.contains("--allow-damaged"))
     }
 }

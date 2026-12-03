@@ -258,6 +258,7 @@ private fun TaskDetail(lib: LibraryState, record: PortState.Record, viewModel: B
                 stringResource(R.string.builds_touch_game).takeIf { config.touch },
                 stringResource(R.string.builds_60fps).takeIf { config.fps60 },
                 stringResource(R.string.builds_experimental).takeIf { config.experimental },
+                stringResource(R.string.damaged_allow).takeIf { config.allowDamaged },
                 if (config.aliasHeadroom >= 0) stringResource(R.string.builds_alias_short, config.aliasHeadroom) else null,
                 config.sharedFont.takeIf { it.isNotBlank() }?.let { stringResource(R.string.builds_shared_font_short, File(it).name) },
             ).ifEmpty { listOf(stringResource(R.string.builds_default_options)) }
@@ -431,6 +432,8 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
                 ConfigRow(stringResource(R.string.builds_touch_game), cfg.touch) { cfg = cfg.copy(touch = it); lib.setConfig(f, cfg) }
                 ConfigRow(stringResource(R.string.builds_60fps), cfg.fps60) { cfg = cfg.copy(fps60 = it); lib.setConfig(f, cfg) }
                 ConfigRow(stringResource(R.string.builds_experimental), cfg.experimental) { cfg = cfg.copy(experimental = it); lib.setConfig(f, cfg) }
+                ConfigRow(stringResource(R.string.damaged_allow), cfg.allowDamaged) { cfg = cfg.copy(allowDamaged = it); lib.setConfig(f, cfg) }
+                Hint(stringResource(R.string.damaged_allow_hint), size = 11.sp)
                 AliasRow(cfg.aliasHeadroom) { cfg = cfg.copy(aliasHeadroom = it); lib.setConfig(f, cfg) }
                 Hint(stringResource(R.string.builds_alias_hint), size = 11.sp)
                 // 玩家自己的覆盖：系统字体、固件 dump、多线程回放

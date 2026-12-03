@@ -1241,4 +1241,7 @@
     <string name="devrec_evidence_record">Latest result: %1$s</string>
     <string name="devrec_evidence_issue">Noted issue: %1$s</string>
     <string name="devrec_evidence_good_boot">Latest boot was good</string>
+    <!-- Allow damaged file: port an NSP with files failing the NCA hash check. -->
+    <string name="damaged_allow">Allow damaged file (the NSP fails the integrity check)</string>
+    <string name="damaged_allow_hint">It does not repair the file: it only ignores the error and writes it as read. The game may fail while playing; re-download the complete NSP when you can.</string>
 </resources>

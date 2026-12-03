@@ -33,10 +33,11 @@ class PortRunner(
         sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
         packDir: String? = null,
         lowMem: Boolean = false,
+        allowDamaged: Boolean = false,
         onEnd: () -> Unit,
     ): Thread {
         val args = portArgs(gameFile, keys, touch, fps60, experimental, aliasHeadroom,
-            sharedFont, firmware, mtReplay, lowMem)
+            sharedFont, firmware, mtReplay, lowMem, allowDamaged)
         // A file in a netdisk's folder is not there yet in its middle: the port would read it as a broken dump
         GameSource.cloudFolder(gameFile)?.let { onLine(s(R.string.runner_cloud_folder, it)) }
         return start(args, { onEnd() }, if (packDir.isNullOrBlank()) emptyMap() else mapOf("NX2A_PACK_DIR" to packDir))
@@ -59,7 +60,7 @@ class PortRunner(
         fun portArgs(gameFile: String, keys: String, touch: Boolean, fps60: Boolean,
                      experimental: Boolean, aliasHeadroom: Int,
                      sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
-                     lowMem: Boolean = false): List<String> {
+                     lowMem: Boolean = false, allowDamaged: Boolean = false): List<String> {
             val args = mutableListOf("-m", "porter.phone_cli", "port", gameFile, "-k", keys, "--progress", "json", "--app")
             if (touch) args += "--touch"
             if (fps60) args += "--fps60"
@@ -74,6 +75,9 @@ class PortRunner(
             // A phone with little memory free: the shader translation runs with at most two workers (the number follows
             // the free memory anyway; this caps it). Slower, but the build survives.
             if (lowMem) args += "--low-mem"
+            // Un NSP dañado (un archivo que no pasa la comprobación de hash del NCA): escribirlo tal
+            // como está en vez de parar el port (no lo repara; el juego puede fallar al jugar).
+            if (allowDamaged) args += "--allow-damaged"
             return args
         }
     }

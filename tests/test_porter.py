@@ -641,6 +641,16 @@ class Misc(unittest.TestCase):
         self.assertEqual((o.folder, o.keys, o.firmware, o.vulkan_driver, o.jobs, o.alias_headroom, o.vercode_offset), (Path('game'), Path('k.keys'), Path('fw'), 'system', 3, 4, 7))
         self.assertEqual({f.name for f in dataclasses.fields(pipeline.Options)} - set(vars(a)), set(), 'an Options field with no porter port argument of its name')
 
+    def test_allow_damaged_option(self):   # --allow-damaged: off unless given; the phone CLI passes it to Options, and the port sets nsp.ALLOW_DAMAGED for its own run (nx_extract writes the damaged files as read)
+        from porter import phone_cli
+        self.assertTrue(phone_cli._parser().parse_args(['port', 'x', '--allow-damaged']).allow_damaged)
+        self.assertFalse(phone_cli._parser().parse_args(['port', 'x']).allow_damaged)
+        self.assertFalse(phone_port.Options(Path(".")).allow_damaged)
+        self.assertTrue(phone_port.Options.from_args(phone_cli._parser().parse_args(['port', 'x', '--allow-damaged'])).allow_damaged)   # the phone CLI passes it on
+        self.assertNotIn('allow_damaged', pipeline.Options.__dataclass_fields__)   # the pipeline's own Options is untouched: the phone mode owns this switch
+        src = Path(phone_port.__file__).read_text(encoding='utf-8')
+        self.assertIn('nsp.ALLOW_DAMAGED = bool(o.allow_damaged)', src)   # the port sets the module global its extraction reads, and puts it back afterwards
+
     def test_no_menu_button_option(self):   # --no-menu-button (issue #397): off unless given; the port then writes DM_MENU_BUTTON=0 to env.txt (the drawn button honours it through dm_overlay_off; upstream's APK front reads it too, this line does not build it)
         from porter import cli
         self.assertTrue(cli._parser().parse_args(['port', 'x', '--no-menu-button']).no_menu_button)
