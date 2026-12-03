@@ -120,6 +120,34 @@ A change that only one game needs belongs in that game's profile; a change that 
 of NVN, of Vulkan or of the engine belongs in the core, as a rule that holds for every game
 ([ARCHITECTURE.md](ARCHITECTURE.md)).
 
+### Function-matched rules: when the build has no row
+
+A per-build cut (`CUTS`) only covers the builds listed in a profile's `patches.py`. For a build
+that has no row, the rewriter can still patch by matching whole functions instead of build IDs
+(`nxnative/dm/tools/nso_match.py` — a fingerprint is a function's size plus the digest of its whole
+body and its direct callees, with the original bytes asserted after the match):
+
+| Table | What it is |
+|---|---|
+| `MATCH_CUTS` | cuts of a function found by its fingerprint, applied only when the module's build has no `CUTS`. The result of each rule is listed in `<name>.match.tsv`. A rule of several functions applies whole or not at all. |
+| `MATCH_STUBS` | stubs placed by the same matcher, without a frame-step state page. A rule with `fps_required: True` disables the native frame target unless its stub sets `ctx.fps_ready`. |
+| `MATCH_FRAME_STEP` | the frame-step stubs of a `main` with no `FRAME_STEP` row, placed by the function they patch. |
+| `STUBS` | stubs by build ID, like `CUTS`: code a fix needs in the patch area, branched to from its sites. |
+| `sdk_patches.py` / `engine_patches.py` | the same rules SDK-wide (`sdk` modules) and engine-wide (Unity, Unreal, ...): every game's module of that name whose build has no `CUTS`. |
+
+Only the profile selected by `DM_GAME` contributes its `MATCH_*` rules; the SDK and engine rules
+apply to every game. A new build of a game with a `MATCH_*` rule gets the patch without a new row —
+but the rule itself must be enrolled from a reviewed build first:
+`python3 nxnative/dm/tools/nso_match.py <main.nso> <offset> <old> <new> <name>` prepares one from
+a reviewed cut (it only writes the rule; check it against another build before registering it).
+
+Before calling a rule done, prove it: copy the registered build's `main`, forge another build ID
+into the copy (`0x40` in the NSO header), rewrite it with `DM_GAME=<title ID>`, and compare the
+result byte for byte with the registered build's rewrite — `nxnative/dm/tools/tests/test_match_forged.py`
+does this for Xenoblade Chronicles X 1.0.1, Diablo II: Resurrected 1.0.34.0 and Ori and the Will of
+the Wisps 1.2.1 (Ori has only `STUBS` by build ID, so its forged copy is expected to differ: the
+stubs have no function-matched form yet).
+
 Play past the title into real gameplay before calling a game more than *boots*: the first two "soft-locks"
 of a game are often the game's own answer to an input it did not expect, not a bug.
 
