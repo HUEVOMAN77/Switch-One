@@ -12,7 +12,7 @@ import org.json.JSONObject
  *
  * Es una data class pura (sin Android): se prueba en la JVM. Solo refleja lo
  * que la sonda midió; no decide nada. Lo que la app persiste de aquí es solo
- * una parte ([DeviceCapabilities]: las extensiones, los 5 tri-estado y la
+ * una parte ([DeviceCapabilities]: las extensiones, los 6 tri-estado y la
  * clase del controlador); la versión exacta, el nombre del dispositivo, la
  * versión del controlador y los límites se parsean y quedan disponibles,
  * pero esta fase no los guarda en el modelo (ver NOTAS.md).
@@ -23,6 +23,12 @@ import org.json.JSONObject
  * por fidelidad al contrato); el lector no la usa como puerta: si el bloque
  * nativo llega a devolver `{"probed": false}` con JSON en vez de `null`,
  * habrá que cambiar el lector a `probe?.takeIf { it.probed }` (ver NOTAS.md).
+ *
+ * Los 6 tri-estado (`dynamicRendering`, `timelineSemaphore`,
+ * `imagelessFramebuffer`, `bcCompression`, `astcCompression`,
+ * `etc2Compression`) son las funciones que solo la sonda nativa comprueba;
+ * ETC2 es el destino de reserva de la transcodificación de texturas BC
+ * ([com.nx.android.domain.TextureTranscodePolicy]) cuando no hay ASTC.
  */
 data class VulkanProbeResult(
     /** La sonda dice que midió (false cuando la clave falta o no es booleana). */
@@ -47,6 +53,8 @@ data class VulkanProbeResult(
     val bcCompression: Boolean? = null,
     /** Compresión de texturas ASTC LDR (`textureCompressionASTC_LDR`). */
     val astcCompression: Boolean? = null,
+    /** Compresión de texturas ETC2 (`textureCompressionETC2`). */
+    val etc2Compression: Boolean? = null,
     /** Límite de Vulkan `maxImageDimension2D`; 0 = no se midió. No se persiste en esta fase. */
     val maxImageDimension2D: Int = 0,
     /** Límite de Vulkan `maxMemoryAllocationCount`; 0 = no se midió. No se persiste en esta fase. */
@@ -97,6 +105,7 @@ private fun parseProbeObject(o: JSONObject, depth: Int): VulkanProbeResult = Vul
     imagelessFramebuffer = o.optTri("imagelessFramebuffer"),
     bcCompression = o.optTri("bcCompression"),
     astcCompression = o.optTri("astcCompression"),
+    etc2Compression = o.optTri("etc2Compression"),
     maxImageDimension2D = (o.opt("maxImageDimension2D") as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
     maxMemoryAllocationCount = (o.opt("maxMemoryAllocationCount") as? Number)?.toInt()?.coerceAtLeast(0) ?: 0,
     turnip = if (depth < 1) {

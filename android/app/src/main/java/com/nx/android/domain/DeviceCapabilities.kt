@@ -85,6 +85,7 @@ data class DeviceCapabilities(
     val imagelessFramebuffer: Boolean? = null,
     val bcCompression: Boolean? = null,
     val astcCompression: Boolean? = null,
+    val etc2Compression: Boolean? = null,
     // ---- Vulkan, solo con sonda nativa: la clase del controlador ----
     /** La clase del controlador Vulkan activo ("qualcomm", "turnip", "mali", "panvk", "xclipse", "powervr"); "" = desconocido. Solo con sonda nativa: distingue el controlador del fabricante de un Turnip, que `turnipInstalled` (hay un Turnip instalado) no distingue. */
     val vulkanDriverKind: String = "",
@@ -147,7 +148,7 @@ data class DeviceCapabilities(
      * caché (com.nx.android.data.DeviceCapabilitiesStore). Son solo campos
      * baratos (Build, PackageManager y la lista de Turnip) más los
      * resultados de la sonda Vulkan: si sondeó, la clase del controlador,
-     * los 5 tri-estado y un hash barato del conjunto de extensiones
+     * los 6 tri-estado y un hash barato del conjunto de extensiones
      * ordenado. La GPU GLES no entra porque leerla es la sonda cara que la
      * caché evita; un cambio de controlador del sistema sin cambio de
      * Android SÍ invalida ahora la caché (la sonda lo nota: cambian las
@@ -171,7 +172,7 @@ data class DeviceCapabilities(
         vulkanExtensionsProbed.toString(), vulkanDriverKind,
         triChar(dynamicRendering), triChar(timelineSemaphore),
         triChar(imagelessFramebuffer), triChar(bcCompression),
-        triChar(astcCompression),
+        triChar(astcCompression), triChar(etc2Compression),
         vulkanExtensions.sorted().joinToString(",").hashCode().toString(16),
     ).joinToString("|")
 
@@ -222,6 +223,7 @@ object DeviceCapabilitiesJson {
         .put("img", tri(c.imagelessFramebuffer))
         .put("bc", tri(c.bcCompression))
         .put("astc", tri(c.astcCompression))
+        .put("etc2", tri(c.etc2Compression))
         .put("vkdrv", c.vulkanDriverKind)
         .put("ram", c.totalRamBytes)
         .put("free", c.freeSpaceBytes)
@@ -267,6 +269,7 @@ object DeviceCapabilitiesJson {
             imagelessFramebuffer = if (o.has("img")) untri(o.optInt("img", -1)) else null,
             bcCompression = if (o.has("bc")) untri(o.optInt("bc", -1)) else null,
             astcCompression = if (o.has("astc")) untri(o.optInt("astc", -1)) else null,
+            etc2Compression = if (o.has("etc2")) untri(o.optInt("etc2", -1)) else null,
             // Una caché vieja (esquema 1) no trae "vkdrv": queda en "" =
             // desconocido, y el esquema 1 ya la invalida de todas formas.
             // Un valor que no sea una clase conocida no se guarda.

@@ -85,6 +85,8 @@ import com.nx.android.data.MotionSettings
 import com.nx.android.data.PrefsStore
 import com.nx.android.data.FpsCounterSettings
 import com.nx.android.data.FpsPinSettings
+import com.nx.android.data.PacingChoiceStore
+import com.nx.android.data.PacingScaleSettings
 import com.nx.android.data.RuntimeCompiler
 import com.nx.android.data.RuntimeStorage
 import com.nx.android.data.RuntimeLibraries
@@ -560,6 +562,14 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         // la app escribe el estilo en settings.txt antes de Native.start, y el host
         // lo lee al arrancar (settings_load) y lo dibuja en cada present.
         FpsCounterSettings.apply(File(pack), prefs.bool(PrefsStore.FPS_COUNTER, true))
+        // Ítem 4 de rendimiento: la escala de render y la súper resolución de
+        // este juego. Un % explícito manda sobre el nivel con nombre del perfil
+        // técnico; en auto no se toca nada y manda el perfil. Se aplica en cada
+        // arranque, como el contador de arriba: si el jugador lo cambió en el
+        // detalle, aquí queda escrito antes de Native.start.
+        titleId?.takeIf { it.isNotBlank() }?.let { tid ->
+            PacingScaleSettings.apply(File(pack), PacingChoiceStore(prefs, tid).load())
+        }
         val motion = MotionSettings(prefs, titleId.orEmpty()).load(hasGyroscope(this))
         // 模组：玩家在这个游戏上选中的 RomFS 模组，经 DM_ROMFS_OVERLAY 交给宿主（启动 env 行先进、
         // 包 env.txt 的行后读且赢——jni_android.c 的顺序如此——所以包自带 overlay 的包明确不套）。

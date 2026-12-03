@@ -1580,4 +1580,56 @@
     <string name="audio_resume_offer_title">El juego no volvió</string>
     <string name="audio_resume_offer_text">«%1$s» se pausó, o se bloqueó la pantalla, y ya no está corriendo. Vuelve a entrar, o reconstruye su runtime e inténtalo de nuevo.</string>
     <string name="audio_resume_resume">Reanudar</string>
+    <!-- Rendimiento: 5 items (arm @ b0d7e6fe + 46 claves nuevas). -->
+    <!-- Item 1 (texturas BC): 9 claves nuevas. -->
+    <string name="devcap_probe_feat_etc2">Compresión de texturas ETC2</string>
+    <string name="tex_predict_astc">Texturas BC: sin compresión nativa, el destino es ASTC</string>
+    <string name="tex_predict_etc2">Texturas BC: sin compresión nativa, el destino es ETC2</string>
+    <string name="tex_predict_off_bc">Texturas BC: compresión nativa, no hace falta transcodificar</string>
+    <string name="tex_predict_off_gl">Texturas: este juego dibuja con OpenGL, el controlador del teléfono las maneja</string>
+    <string name="tex_predict_off_none">Texturas BC: sin BC, ASTC ni ETC2, se sigue decodificando por CPU</string>
+    <string name="tex_predict_off_unknown">Texturas BC: sin medir, no hay destino decidido</string>
+    <string name="tex_transcode_allow">Transcodificar texturas BC (GPUs sin BC)</string>
+    <string name="tex_transcode_allow_hint">Solo para juegos que dibujan con NVN y solo en GPUs sin compresión BC (Mali, PowerVR, Xclipse): el paquete guarda el pedido y el host transcodifica las texturas BC a ASTC o ETC2 al jugar, en vez de decodificarlas por CPU. Todavía no cambia nada: el host no tiene transcodificador, así que las texturas se siguen decodificando por CPU hasta que llegue. Al apagarlo, o al volver a portar sin él, el pedido se quita.</string>
+    <!-- Item 2 (precache shaders): 2 claves nuevas. -->
+    <string name="set_precache_note">Al terminar un porteo, el juego queda en precalentar sus sombreadores al inicio, para que la segunda vez vaya con menos tirones. Apagarlo deja los porteos nuevos como antes; por juego es el ajuste de Sombreadores en el detalle.</string>
+    <string name="set_precache_title">Precalentar sombreadores al portar</string>
+    <!-- Item 3 (autoperfil hardware): 20 claves nuevas. -->
+    <string name="autoprofile_alias_auto">Espacio de direcciones: Auto (decide el porter)</string>
+    <string name="autoprofile_applied_toast">Ajuste automático aplicado para este juego.</string>
+    <string name="autoprofile_driver">Controlador: %1$s</string>
+    <string name="autoprofile_driver_hint">El controlador Vulkan que se empaqueta en el port. Turnip es el controlador de Mesa para Adreno; el propio del dispositivo es el que trae el teléfono. Auto no empaqueta nada extra: decide el perfil.</string>
+    <string name="autoprofile_driver_short">Controlador: %1$s</string>
+    <string name="autoprofile_hint">Lo que este teléfono elegiría para este juego, y por qué. Cambie lo que quiera a mano: el port usa lo que diga la tarjeta.</string>
+    <string name="autoprofile_lowmem_off">Modo de poca memoria: apagado</string>
+    <string name="autoprofile_lowmem_on">Modo de poca memoria: prendido</string>
+    <string name="autoprofile_mt_off">Repetición multihilo: apagada</string>
+    <string name="autoprofile_mt_on">Repetición multihilo: prendida</string>
+    <string name="autoprofile_reason_alias_auto">Espacio de direcciones en Auto: el porter ya pone 8 GB si la versión no es la probada, nada si lo es.</string>
+    <string name="autoprofile_reason_low_memory">Poca memoria libre: la traducción de sombreadores usa dos procesos como mucho.</string>
+    <string name="autoprofile_reason_mt_cores">Repetición multihilo prendida: a este teléfono le sobran núcleos y RAM para el hilo extra (sin medir: apáguela si el juego va peor).</string>
+    <string name="autoprofile_reason_mt_off">Repetición multihilo apagada: nada dice que ayude a este juego en este teléfono.</string>
+    <string name="autoprofile_reason_no_turnip">Pide Vulkan 1.3 pero no hay Turnip instalado: el port usa el controlador del dispositivo. Instale Turnip en Ajustes → Controlador Vulkan.</string>
+    <string name="autoprofile_reason_no_turnip_gpu">Turnip solo corre en Adreno, y este teléfono tiene otra GPU.</string>
+    <string name="autoprofile_reason_probe_no_dynamic">La sonda confirmó que el controlador del sistema no tiene lo que el host necesita, así que se empaqueta Turnip.</string>
+    <string name="autoprofile_reason_requires_vulkan13">El perfil pide Vulkan 1.3, así que se empaqueta Turnip.</string>
+    <string name="autoprofile_reason_vulkan13_system">El controlador del dispositivo ya es Vulkan 1.3: no hace falta Turnip.</string>
+    <string name="autoprofile_title">Ajuste automático para este teléfono</string>
+    <!-- Item 4 (frame pacing y escalado): 12 claves nuevas. -->
+    <string name="pacing_apply_recommended">Aplicar lo recomendado</string>
+    <string name="pacing_fifo">La presentación siempre es FIFO (con sincronización vertical): el host no tiene interruptor para otro modo.</string>
+    <string name="pacing_follow">Seguir el perfil</string>
+    <string name="pacing_fps">Límite de FPS</string>
+    <string name="pacing_hint">Escala mínima de render, súper resolución y límite de FPS para este juego. Se aplica la próxima vez que se inicie el juego.</string>
+    <string name="pacing_scale">Escala mínima de render</string>
+    <string name="pacing_scale_hint">El host baja la resolución hasta aquí cuando el fotograma va justo; no es una resolución fija. 100% es la resolución completa.</string>
+    <string name="pacing_sharpness">Nitidez</string>
+    <string name="pacing_sharpness_hint">0 es el filtro tal cual se publicó, sin halos; 100 marca mucho los bordes.</string>
+    <string name="pacing_sr">Súper resolución (SGSR)</string>
+    <string name="pacing_sr_hint">Amplía la imagen con el filtro SGSR 1.0 del host cuando el juego renderiza por debajo de la resolución de la pantalla. Solo se nota con una escala menor al 100%.</string>
+    <string name="pacing_title">Frame pacing y escalado</string>
+    <!-- Item 5 (APK por partes): 3 claves nuevas. -->
+    <string name="env_phase_download">Descargando el entorno…</string>
+    <string name="env_phase_unpack">Desempaquetando el entorno…</string>
+    <string name="env_phase_verify">Verificando la descarga…</string>
 </resources>

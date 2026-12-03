@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import com.nx.android.R
 import com.nx.android.core.ui.components.CapsuleButton
 import com.nx.android.core.ui.theme.NxPalette
+import com.nx.android.domain.environment.EnvPhase
 
 /**
  * The environment's build, in a dialog the player cannot skip.
@@ -22,12 +23,17 @@ import com.nx.android.core.ui.theme.NxPalette
  * built with, the whole thing is built again. It takes a while (the rootfs, the compiler and the .NET runtime
  * are half a gigabyte), so the progress is shown and the app waits - a half-built environment is not something
  * the player should be let near.
+ *
+ * A small build carries no archive: it downloads the environment in parts from the project's own releases
+ * instead. The download is the slow part (minutes on a mobile line, where the unpack was seconds), so the
+ * dialog says which phase the build is in, not just how far along it is.
  */
 @Composable
 fun EnvBuildDialog(
     progress: Int,
     error: String,
     onRetry: () -> Unit,
+    phase: EnvPhase = EnvPhase.UNPACK,
 ) {
     val failed = error.isNotEmpty()
     AlertDialog(
@@ -47,6 +53,16 @@ fun EnvBuildDialog(
                     Text(
                         stringResource(R.string.env_build_progress, progress),
                         style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        stringResource(
+                            when (phase) {
+                                EnvPhase.DOWNLOAD -> R.string.env_phase_download
+                                EnvPhase.VERIFY -> R.string.env_phase_verify
+                                EnvPhase.UNPACK -> R.string.env_phase_unpack
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
                     )
                     LinearProgressIndicator(
                         progress = { progress / 100f },

@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.nx.android.domain.environment.EnvPhase
 import com.nx.android.domain.environment.EnvironmentSetup
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -34,6 +35,9 @@ class EnvBuildState @Inject constructor(
     /** How much of it is done (0-100) */
     var progress by mutableStateOf(0); private set
 
+    /** What the build is doing (downloading, checking, unpacking) */
+    var phase by mutableStateOf(EnvPhase.UNPACK); private set
+
     /** What went wrong (empty when there is nothing wrong) */
     var error by mutableStateOf(""); private set
 
@@ -56,12 +60,16 @@ class EnvBuildState @Inject constructor(
         if (running) return
         running = true
         progress = 0
+        phase = EnvPhase.DOWNLOAD
         error = ""
         envCheck.preparing = true
         Log.i(TAG, "the environment's build starts ($reason)")
         thread(name = "env-build") {
             try {
-                env.rebuild { p -> post { progress = p } }
+                env.rebuild(
+                    { p -> post { progress = p } },
+                    { ph -> post { phase = ph } },
+                )
                 post {
                     running = false
                     progress = 100

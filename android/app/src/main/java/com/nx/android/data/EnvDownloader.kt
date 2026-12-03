@@ -1,0 +1,193 @@
+package com.nx.android.data
+
+import com.nx.android.domain.ProfileUpdate
+import com.nx.android.domain.environment.EnvPhase
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * One part of the environment, fetched over the network.
+ *
+ * The download lands in a .part file and is only put in place when it is whole and it is the
+ * part the manifest promises: what makes it whole is its length (the manifest says how many
+ * bytes it sends, and a download that came up short was cut off), and what makes it the
+ * promised one is its SHA-256 ([ProfileUpdate.sha256Hex], the same check the profile
+ * updates use for their files). A part that fails either check never reaches the unpacker.
+ *
+ * A download that stops halfway is resumed, not restarted: the .part file keeps the bytes
+ * that arrived, and the next attempt asks for the rest with `Range: bytes=<have>-`. A
+ * server that answers 206 sends the rest; a server that ignores the range answers 200 with
+ * the whole file, and the download starts from zero (the .part file is cut). Either way the
+ * length and the hash at the end say whether the part is whole — the resume is an
+ * optimisation, never a matter of trust.
+ *
+ * The digest is checked here, unlike the profiles package ([ProfilesDownloader], which
+ * does not check one): the environment is programs the phone runs, and a part that is not
+ * the one this build made is not a usable one. A part that is whole but whose hash is not
+ * the manifest's means the release's environment is newer than this app's manifest — the
+ * player is told to update the app, not to try the download again.
+ *
+ * No Android in it: the tests run on the JVM, against a small local server.
+ */
+object EnvDownloader {
+
+    /** Why a download did not finish: the connection was cut before the server had sent everything */
+    private const val CUT_SHORT = "the download was cut short"
+
+    /**
+     * Why a whole download is still not the part: its bytes are not the ones the manifest
+     * promises. The release's environment is newer than this app's manifest (or the bytes
+     * were changed on the way): downloading again would fetch the same bytes.
+     */
+    private const val HASH_MISMATCH =
+        "the download does not match the environment this app expects " +
+            "(SHA-256 mismatch): update the app to the newest release and try again"
+
+    /** The user agent, like the update check and the profile updates */
+    private const val USER_AGENT = "nx2arm"
+
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_MS = 60_000
+
+    /**
+     * Downloads a part into [dest].
+     *
+     * A part that is already on disk, whole and with the right hash, is not downloaded
+     * again: an interrupted rebuild (or a retry after a failure) picks up where it left
+     * off. A download that was cut short is tried once more, resuming from the bytes that
+     * arrived; the second attempt is the last one.
+     *
+     * @param expectedSha256 the part's SHA-256 from the manifest (lowercase, 64 hex)
+     * @param expectedSizeBytes the part's size packed, in bytes
+     * @param onProgress how far along this part is (downloaded bytes, total bytes)
+     * @param onPhase what the download is doing (downloading, then checking)
+     * @param cancelled whether the download was called off; it stops at the next chunk
+     */
+    fun downloadPart(
+        url: String,
+        dest: File,
+        expectedSha256: String,
+        expectedSizeBytes: Long,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+        onPhase: (EnvPhase) -> Unit = {},
+        cancelled: () -> Boolean = { false },
+    ): Result<File> {
+        val tmp = File(dest.path + ".part")
+        return runCatching {
+            tmp.parentFile?.mkdirs()
+            // the whole part is already there: the hash says so, no download
+            if (dest.isFile && dest.length() == expectedSizeBytes &&
+                ProfileUpdate.sha256Hex(dest) == expectedSha256
+            ) {
+                onProgress(expectedSizeBytes, expectedSizeBytes)
+                return@runCatching dest
+            }
+            onPhase(EnvPhase.DOWNLOAD)
+            var attempt = 0
+            while (true) {
+                try {
+                    fetch(url, tmp, expectedSizeBytes, onProgress, cancelled)
+                    break
+                } catch (e: IOException) {
+                    if (e.message != CUT_SHORT || attempt > 0 || cancelled()) throw e
+                    attempt++
+                }
+            }
+            onPhase(EnvPhase.VERIFY)
+            if (tmp.length() != expectedSizeBytes) throw IOException(CUT_SHORT)
+            if (ProfileUpdate.sha256Hex(tmp) != expectedSha256) {
+                tmp.delete()
+                dest.delete()
+                throw IOException(HASH_MISMATCH)
+            }
+            if (dest.exists() && !dest.delete()) throw IOException("the old part could not be replaced")
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+            dest
+        }.also { if (it.isFailure) tmp.delete() }
+    }
+
+    /**
+     * One transfer: the bytes land in [tmp], resuming from the bytes that are already there.
+     *
+     * A stream that ends before the expected length is reached is a download that was cut
+     * short — the connection ending quietly looks like the end of the file, so the count
+     * is what tells the two apart.
+     */
+    private fun fetch(
+        url: String,
+        tmp: File,
+        expectedSizeBytes: Long,
+        onProgress: (Long, Long) -> Unit,
+        cancelled: () -> Boolean,
+    ) {
+        var have = if (tmp.isFile) tmp.length() else 0L
+        // a .part file that is already whole (or longer than the part) is not resumed: the
+        // check after the fetch decides what it is
+        if (have >= expectedSizeBytes) have = 0L
+        // the range was refused once: the second attempt asks for the whole file, and a
+        // second refusal is a failure, not another attempt
+        var rangeRefused = false
+        while (true) {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                setRequestProperty("User-Agent", USER_AGENT)
+                if (have > 0) setRequestProperty("Range", "bytes=$have-")
+            }
+            try {
+                val code = conn.responseCode
+                if (code == HttpURLConnection.HTTP_REQUESTED_RANGE_NOT_SATISFIABLE) {
+                    if (rangeRefused) throw IOException(CUT_SHORT)
+                    tmp.delete()
+                    have = 0L
+                    rangeRefused = true
+                    continue
+                }
+                if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
+                    throw IOException("HTTP $code")
+                }
+                if (code == HttpURLConnection.HTTP_OK && have > 0) {
+                    // the server ignored the range: the whole file comes, so the bytes that
+                    // arrived before are cut and the download starts from zero
+                    tmp.delete()
+                    have = 0L
+                }
+                var done = have
+                onProgress(done, expectedSizeBytes)
+                try {
+                    conn.inputStream.use { input ->
+                        // append when resuming (the bytes that arrived stay), write from zero
+                        // when starting over: outputStream() alone would cut the file, so the
+                        // append flag is what keeps a resumed download whole
+                        FileOutputStream(tmp, have > 0).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                if (cancelled()) throw IOException("cancelled")
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                done += read
+                                onProgress(done, expectedSizeBytes)
+                            }
+                        }
+                    }
+                } catch (e: IOException) {
+                    // The transfer died in the middle (a reset, a closed socket): fewer bytes
+                    // came than the part promises, which is a cut-short download.
+                    if (cancelled()) throw e
+                    throw IOException(CUT_SHORT, e)
+                }
+                if (done < expectedSizeBytes) throw IOException(CUT_SHORT)
+                return
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+}

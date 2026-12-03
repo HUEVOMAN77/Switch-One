@@ -199,6 +199,12 @@ data class AppActions(
     // Switch One: the in-game FPS counter (the runtime's own one, top left, white, small; on by default)
     val fpsCounter: () -> Boolean = { true },
     val onSetFpsCounter: (Boolean) -> Unit = {},
+    // Switch One: the translation and mod search (Phase 7 of "Fases 1 a 10", Part B; on by default)
+    val modSearchEnabled: () -> Boolean = { true },
+    val onSetModSearchEnabled: (Boolean) -> Unit = {},
+    // Switch One: the shader precache after porting (Performance item 2; on by default; Settings turns it off)
+    val precacheEnabled: () -> Boolean = { true },
+    val onSetPrecacheEnabled: (Boolean) -> Unit = {},
 )
 
 /** The app's root: the guided setup until it is done, the main shell after */
@@ -367,6 +373,7 @@ fun AppRoot(
                         progress = envBuild.progress,
                         error = envBuild.error,
                         onRetry = { envBuild.retry() },
+                        phase = envBuild.phase,
                     )
                 }
                 // 环境检查清单：顶栏胶囊点开的，盖住整屏

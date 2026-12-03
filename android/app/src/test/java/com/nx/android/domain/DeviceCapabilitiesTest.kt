@@ -38,6 +38,7 @@ class DeviceCapabilitiesTest {
         imagelessFramebuffer = false,
         bcCompression = true,
         astcCompression = true,
+        etc2Compression = true,
         totalRamBytes = 8L * 1024 * 1024 * 1024,
         freeSpaceBytes = 20L * 1024 * 1024 * 1024,
         screenWidthPx = 1080,
@@ -70,6 +71,7 @@ class DeviceCapabilitiesTest {
         assertNull(decoded.imagelessFramebuffer)
         assertNull(decoded.bcCompression)
         assertNull(decoded.astcCompression)
+        assertNull(decoded.etc2Compression)
         assertEquals(0L, decoded.totalRamBytes)
         assertEquals(0, decoded.screenWidthPx)
         assertEquals(0L, decoded.probedAt)
@@ -209,6 +211,8 @@ class DeviceCapabilitiesTest {
         assertTrue(base != full.copy(bcCompression = null).fingerprint())
         assertTrue(base != full.copy(astcCompression = false).fingerprint())
         assertTrue(base != full.copy(astcCompression = null).fingerprint())
+        assertTrue(base != full.copy(etc2Compression = false).fingerprint())
+        assertTrue(base != full.copy(etc2Compression = null).fingerprint())
         // El conjunto de extensiones: una más, una menos, otro orden no.
         assertTrue(base != full.copy(vulkanExtensions = setOf("VK_KHR_timeline_semaphore", "VK_KHR_dynamic_rendering")).fingerprint())
         assertTrue(base != full.copy(vulkanExtensions = emptySet()).fingerprint())
@@ -281,6 +285,7 @@ class DeviceCapabilitiesTest {
         assertNull(decoded.imagelessFramebuffer)
         assertNull(decoded.bcCompression)
         assertNull(decoded.astcCompression)
+        assertNull(decoded.etc2Compression)
     }
 
     @Test
@@ -295,6 +300,7 @@ class DeviceCapabilitiesTest {
             .put("img", -1)
             .put("bc", -1)
             .put("astc", -1)
+            .put("etc2", -1)
 
         val decoded = DeviceCapabilitiesJson.decode(viejo)
 
@@ -307,5 +313,21 @@ class DeviceCapabilitiesTest {
         assertNull(decoded.imagelessFramebuffer)
         assertNull(decoded.bcCompression)
         assertNull(decoded.astcCompression)
+        assertNull(decoded.etc2Compression)
+    }
+
+    @Test
+    fun `el tri-estado etc2 se guarda como -1 0 1 con la clave etc2`() {
+        val nulo = full.copy(etc2Compression = null)
+        assertEquals(-1, DeviceCapabilitiesJson.encode(nulo).getInt("etc2"))
+        assertNull(DeviceCapabilitiesJson.decode(DeviceCapabilitiesJson.encode(nulo)).etc2Compression)
+
+        val no = full.copy(etc2Compression = false)
+        assertEquals(0, DeviceCapabilitiesJson.encode(no).getInt("etc2"))
+        assertEquals(false, DeviceCapabilitiesJson.decode(DeviceCapabilitiesJson.encode(no)).etc2Compression)
+
+        val si = full.copy(etc2Compression = true)
+        assertEquals(1, DeviceCapabilitiesJson.encode(si).getInt("etc2"))
+        assertEquals(true, DeviceCapabilitiesJson.decode(DeviceCapabilitiesJson.encode(si)).etc2Compression)
     }
 }

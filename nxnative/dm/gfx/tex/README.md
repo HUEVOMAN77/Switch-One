@@ -15,6 +15,7 @@ Block linear is how the Tegra X1 GPU stores textures: the data is not one row af
 | `nvn_fmt_mtl.h`, `nvn_fmt_mtl.c` | `nvn_fmt_to_mtl()`: NVN format (0x01–0x9C) → Metal pixel format + component remapping. Returns 1 for an exact match, 2 for a substitute (precision, bit order or interpretation differs and a conversion is needed), 0 when Metal has no corresponding format. How each format is handled is written in the comments inside the table. Pure C, no dependency on Metal headers |
 | `nvn_deswizzle.h`, `nvn_deswizzle.c` | `nvn_deswizzle()`: deswizzles one level and one layer from block linear to linear; `nvn_swizzle()`: the reverse, used for round trips in unit tests; `nvn_bl_offset()`: the block-linear address of a single point. Pure C |
 | `nvn_deswizzle_gpu.h`, `nvn_deswizzle_gpu.m` | A Metal compute shader version of the same deswizzling algorithm, used by the replay layer when uploading packaged textures; when initialization fails or an unsupported format is encountered, the replay layer falls back to the CPU version |
+| `nvn_transcode.h` | The BC → ASTC/ETC2 transcode contract and seam (header-only, pure C): the target choice, the per-format gate, and `nvn_bc_transcode()` with the exact signature of `nvn_bc_decode()` |
 | `tests/` | Unit tests |
 
 The offsets of each level and layer within the storage, and the block height and block depth actually used by each level, are all taken from `../nvn/nvn_tex.c` (`nvn_tex_layout`, `nvn_tex_level_offset`, `nvn_tex_level_tiles`); this directory only does addressing and moving within a level. The game's packaged textures carry their own layout parameters, whose byte 0 is the log2 of the level 0 block height; when it is present it takes precedence (the `pkg_block_h` field of `nvn_texdesc`).
@@ -22,6 +23,12 @@ The offsets of each level and layer within the storage, and the block height and
 ## BC textures
 
 Only GPUs with BC compressed textures are supported (`supportsBCTextureCompression` of `MTLDevice`: Apple silicon Macs and the latest iPhones), so BC textures are created and uploaded as BC; there is no decompression path. A BC texture is never a render target and its raw blocks are not sampled through an uncompressed view (Metal has no such views; Breath of the Wild encodes one 32×32 BC4 texture on the GPU, GitHub issue #4).
+
+## BC → ASTC/ETC2 transcode (seam, not a transcoder yet)
+
+On Android the Vulkan backend (`nxnative/dm/android/gfx_vk_tex.c`) does have a decompression path: when the device has no BC (`!V.has_bc`), BC textures are decoded on the CPU to an uncompressed image ("4 to 8 times the memory"). The transcode replaces that decode with a block-to-block transcode (BC block → ASTC 4x4 or ETC2 block, uploaded compressed), but only on GPUs without BC that do have ASTC or ETC2 (Mali, PowerVR, Xclipse); Adreno keeps BC native.
+
+There is no transcoder in the tree yet, and none is vendored here: the contract lives in `nvn_transcode.h` (target choice, per-format gate, `nvn_bc_transcode()` with the signature of `nvn_bc_decode()`), and the stub returns -1 so the host still decodes on CPU. The porter does not transcode at port time — it cannot: the game's textures live inside its own RomFS archives, which no generic step of the porter opens. What the porter records, per title ID, is the player's request (`DM_VK_TEX_TRANSCODE=1` in the pack's env.txt, only for a game that renders with NVN); the host decides the target at run time from the active driver's features. The app-side decision (`TextureTranscodePolicy`, from the Vulkan probe's measured BC/ASTC/ETC2) only predicts that target for the system driver. No performance claim is made here: the gain is unmeasured until the transcoder lands and a phone without BC measures frame time and RAM before/after.
 
 ## Tests
 

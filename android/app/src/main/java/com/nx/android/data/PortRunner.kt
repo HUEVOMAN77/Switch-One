@@ -3,6 +3,7 @@ package com.nx.android.data
 import com.nx.android.BuildConfig
 import com.nx.android.R
 import com.nx.android.domain.GameSource
+import com.nx.android.domain.VULKAN_DRIVER_SYSTEM
 import com.nx.android.domain.environment.EnvironmentSetup
 import com.nx.android.domain.environment.GuestProcessLauncher
 import java.io.File
@@ -34,10 +35,12 @@ class PortRunner(
         packDir: String? = null,
         lowMem: Boolean = false,
         allowDamaged: Boolean = false,
+        textureTranscode: Boolean = false,
+        vulkanDriver: String = "",
         onEnd: () -> Unit,
     ): Thread {
         val args = portArgs(gameFile, keys, touch, fps60, experimental, aliasHeadroom,
-            sharedFont, firmware, mtReplay, lowMem, allowDamaged)
+            sharedFont, firmware, mtReplay, lowMem, allowDamaged, textureTranscode, vulkanDriver)
         // A file in a netdisk's folder is not there yet in its middle: the port would read it as a broken dump
         GameSource.cloudFolder(gameFile)?.let { onLine(s(R.string.runner_cloud_folder, it)) }
         return start(args, { onEnd() }, if (packDir.isNullOrBlank()) emptyMap() else mapOf("NX2A_PACK_DIR" to packDir))
@@ -56,11 +59,19 @@ class PortRunner(
          *
          * The player's own overrides: the system font (a .ttf; empty = the app's own, which has the CJK
          * glyphs), the firmware dump's system content folder (empty = none) and the multithread replay.
+         *
+         * The Vulkan driver to pack (item 3 de rendimiento: the hardware auto-profile preselects it):
+         * "" = Auto (no `--vulkan-driver`: the game's profile / the porter decides — a profile with
+         * `vulkan_driver turnip` packs Turnip by itself); "system" = the device's own driver even when
+         * the profile asks for Turnip; any other value = the absolute path of an installed Turnip .so,
+         * packed as the game's driver (`DM_VK_DRIVER` in env.txt, with fallback to the device driver
+         * when the library does not load).
          */
         fun portArgs(gameFile: String, keys: String, touch: Boolean, fps60: Boolean,
                      experimental: Boolean, aliasHeadroom: Int,
                      sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
-                     lowMem: Boolean = false, allowDamaged: Boolean = false): List<String> {
+                     lowMem: Boolean = false, allowDamaged: Boolean = false,
+                     textureTranscode: Boolean = false, vulkanDriver: String = ""): List<String> {
             val args = mutableListOf("-m", "porter.phone_cli", "port", gameFile, "-k", keys, "--progress", "json", "--app")
             if (touch) args += "--touch"
             if (fps60) args += "--fps60"
@@ -78,6 +89,12 @@ class PortRunner(
             // Un NSP dañado (un archivo que no pasa la comprobación de hash del NCA): escribirlo tal
             // como está en vez de parar el port (no lo repara; el juego puede fallar al jugar).
             if (allowDamaged) args += "--allow-damaged"
+            // Transcodificar texturas BC a ASTC o ETC2 en vez de decodificarlas por CPU: el paquete
+            // le pide al host (DM_VK_TEX_TRANSCODE=1 en env.txt) que las transcodifique al jugar.
+            // Solo para un juego que dibuja con NVN; el porter ignora el pedido en un juego OpenGL.
+            if (textureTranscode) args += "--texture-transcode"
+            if (vulkanDriver == VULKAN_DRIVER_SYSTEM) args += listOf("--vulkan-driver", VULKAN_DRIVER_SYSTEM)
+            else if (vulkanDriver.isNotBlank()) args += listOf("--vulkan-driver", vulkanDriver.trim())
             return args
         }
     }

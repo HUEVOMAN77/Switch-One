@@ -252,4 +252,244 @@ object ConfigSelector {
             reasons = reasons,
         )
     }
+
+    // ---- El auto-perfil de porteo (ítem 3 de rendimiento) -----------------
+    //
+    // Lo mismo que [select], pero para el momento del porteo: qué controlador
+    // Vulkan se empaqueta (Turnip o el del dispositivo), qué `--alias-headroom`,
+    // si va `--mt-replay` y si va `--low-mem`, además de la decisión de
+    // ejecución ([Decision]) que ya daba [select] (preajuste y resolución).
+    // La pantalla de porteo (Builds) lo calcula al abrir la tarjeta del juego
+    // y lo aplica solo en el primer port (sin opciones guardadas ni foto del
+    // reintento); después solo lo sugiere con el botón "Aplicar recomendación".
+    //
+    // Lo que decide cada cosa, y de dónde sale (verificado en código, no
+    // inventado):
+    // - Controlador: el perfil del juego (`requires vulkan13`, la marca que la
+    //   app ya usa en el chequeo) o la sonda Vulkan P2 (cuando comprobó que
+    //   el controlador del sistema no da el renderizado dinámico ni los
+    //   imageless framebuffers que el host necesita) piden Turnip; el sistema
+    //   mismo con Vulkan 1.3 no necesita Turnip. Sin Turnip instalado no se
+    //   inventa uno: queda Auto y la razón lo dice (el porter avisa y usa el
+    //   del sistema, `phone_port.py`:586). Turnip solo corre en Adreno
+    //   ([GpuFamily.supportsTurnip]): en otra familia no se empaqueta.
+    // - Alias: SIEMPRE Auto. El porter ya decide solo (`pipeline.py`:153, 8 GB
+    //   para una versión que el perfil no probó, 0 para una probada; y nada
+    //   cuando el juego no declara memoria virtual). La RAM del teléfono no
+    //   mueve este número: es espacio virtual, "no usa memoria ni cambia la
+    //   velocidad" (`builds_alias_hint`). Inventar un número desde la RAM
+    //   sería forzar el ítem.
+    // - Multihilo: HIPÓTESIS SIN MEDIR (se dice así en la razón y en NOTAS):
+    //   prendido solo con 8 núcleos o más y 6 GB de RAM o más (hilo propio
+    //   con sitio de sobra); apagado en el resto. No hay ninguna señal por
+    //   juego en el repo que diga que un juego se beneficia (el perfil solo
+    //   trae estado, gráficos, LAN y `requires`), así que el umbral es
+    //   conservador y el interruptor queda a la vista. El valor del port es
+    //   solo el predeterminado: en el detalle del juego se puede cambiar por
+    //   lanzamiento sin volver a portar (`lib_mt_replay`).
+    // - Poca memoria: se reusa [MemoryCheck.advise] como hace [select]: con
+    //   poca RAM o poco espacio, `--low-mem` (la traducción de sombreadores
+    //   con dos procesos como mucho).
+    // - Resolución: es la [Decision] de [select] con los mismos datos (el
+    //   Turnip elegido cuenta como Vulkan 1.3 para este juego): preajuste y
+    //   % de resolución, con sus razones. El preajuste se guarda como perfil
+    //   técnico del juego solo si todavía no hay uno; el applier que lo
+    //   escribe en el paquete NO se toca (corre al lanzar, como hoy).
+    //
+    // Puro Kotlin, sin Android, como [select]: las pruebas corren en la JVM.
+    // La decisión es reproducible: mismas entradas, misma salida. El primer
+    // Turnip de la lista es el que se empaqueta: quien llama ordena la lista
+    // (el integrado primero, luego por nombre).
+
+    /** El controlador Vulkan que el port empaqueta. */
+    enum class PortDriver {
+        /** No se pasa `--vulkan-driver`: decide el perfil / el porter. */
+        AUTO,
+        /** `--vulkan-driver system`: el del dispositivo aunque el perfil pida Turnip. */
+        SYSTEM,
+        /** `--vulkan-driver <ruta .so>`: el Turnip instalado que se empaqueta. */
+        TURNIP,
+    }
+
+    /**
+     * La razón de la decisión de porteo: una sola cosa cada una, para que la
+     * pantalla la explique en una línea.
+     */
+    enum class PortReason {
+        /** El perfil pide Vulkan 1.3: se empaqueta Turnip. */
+        REQUIRES_VULKAN13,
+        /** Pide 1.3 pero no hay Turnip instalado: queda Auto. */
+        NO_TURNIP_INSTALLED,
+        /** Turnip solo corre en Adreno, y este teléfono tiene otra GPU. */
+        NO_TURNIP_FOR_GPU,
+        /** La sonda comprobó que el sistema no da lo que el host necesita. */
+        PROBE_NO_DYNAMIC_RENDERING,
+        /** El controlador del dispositivo ya es Vulkan 1.3: no hace falta Turnip. */
+        VULKAN_13_SYSTEM,
+        /** Multihilo prendido: núcleos y RAM de sobra para el hilo extra (sin medir). */
+        MT_CORES,
+        /** Multihilo apagado: ninguna señal dice que ayude a este juego en este teléfono. */
+        MT_OFF_NO_SIGNAL,
+        /** Poca memoria o poco espacio libre ahora mismo. */
+        LOW_MEMORY,
+        /** Alias en Auto: el porter ya pone 8 GB / 0 según la versión. */
+        ALIAS_AUTO_PORTER,
+    }
+
+    /** Un Turnip instalado, listo para empaquetar: etiqueta y ruta de su .so. */
+    data class PortTurnipDriver(
+        val label: String,
+        val libraryPath: String,
+    )
+
+    /**
+     * Todo lo que el auto-perfil mira. Un 0 es "no se pudo leer", como en
+     * [Input]. `dynamicRendering` e `imagelessFramebuffer` son null cuando la
+     * sonda no corrió o no los midió ("no comprobado", nunca "no lo tiene").
+     *
+     * @param turnipDrivers los Turnip instalados, el preferido primero.
+     * @param cpuCores los núcleos del teléfono (0 = no se pudo leer).
+     * @param profileRequiresVulkan13 el perfil del juego pide Vulkan 1.3
+     *   (`requires` con `vulkan13`).
+     * @param profileGraphics la gráfica del juego (`graphics` del perfil:
+     *   vulkan / gl / nvn, "" = no se sabe). Hoy solo se guarda por si la
+     *   pantalla la quiere mostrar: ninguna regla decide por ella.
+     */
+    data class PortInput(
+        val gpuFamily: GpuFamily = GpuFamily.UNKNOWN,
+        val vulkanVersion: Int = 0,
+        val vulkanProbed: Boolean = false,
+        val dynamicRendering: Boolean? = null,
+        val imagelessFramebuffer: Boolean? = null,
+        val turnipDrivers: List<PortTurnipDriver> = emptyList(),
+        val memory: MemorySnapshot = MemorySnapshot(),
+        val cpuCores: Int = 0,
+        val screenWidthPx: Int = 0,
+        val screenHeightPx: Int = 0,
+        val boot: BootLedgerEntry? = null,
+        val currentProfile: GameTechnicalProfile? = null,
+        val profileRequiresVulkan13: Boolean = false,
+        val profileGraphics: String = "",
+    )
+
+    /**
+     * La decisión del auto-perfil para un port.
+     *
+     * @param driver el controlador que se empaqueta.
+     * @param driverLibraryPath la .so del Turnip (solo [PortDriver.TURNIP]).
+     * @param driverLabel la etiqueta del Turnip (solo [PortDriver.TURNIP]).
+     * @param aliasHeadroom el espacio extra, siempre [ALIAS_AUTO]: el porter
+     *   ya decide (8 GB versión no probada, 0 probada).
+     * @param mtReplay multihilo prendido (hipótesis sin medir: 8 núcleos y
+     *   6 GB o más).
+     * @param lowMem modo de poca memoria (traducción con dos procesos).
+     * @param runtime la decisión de ejecución ([select]): preajuste,
+     *   resolución, FPS, presentación, con sus razones.
+     * @param reasons las razones del porteo, en orden fijo: controlador,
+     *   multihilo, memoria, alias.
+     */
+    data class PortDecision(
+        val driver: PortDriver,
+        val driverLibraryPath: String = "",
+        val driverLabel: String = "",
+        val aliasHeadroom: Int = ALIAS_AUTO,
+        val mtReplay: Boolean,
+        val lowMem: Boolean,
+        val runtime: Decision,
+        val reasons: List<PortReason>,
+    )
+
+    /** Multihilo: núcleos mínimos para darle un hilo propio a la grabación. */
+    const val MT_MIN_CORES = 8
+
+    /** Multihilo: RAM total mínima para el hilo extra y sus búferes. */
+    const val MT_MIN_RAM_BYTES = 6L * 1024 * 1024 * 1024
+
+    /** La decisión del auto-perfil para este juego en este teléfono. */
+    fun portProfile(input: PortInput): PortDecision {
+        val reasons = mutableListOf<PortReason>()
+        // 1. Controlador. El sistema mismo con 1.3 manda sobre el perfil: no
+        // hace falta Turnip aunque el juego pida 1.3.
+        val driver: PortDriver
+        var driverLibraryPath = ""
+        var driverLabel = ""
+        if (input.vulkanVersion != 0 && input.vulkanVersion >= CompatibilityCheck.VULKAN_1_3) {
+            driver = PortDriver.SYSTEM
+            reasons += PortReason.VULKAN_13_SYSTEM
+        } else if (input.profileRequiresVulkan13) {
+            val first = input.turnipDrivers.firstOrNull()
+            if (first != null &&
+                (input.gpuFamily.supportsTurnip || input.gpuFamily == GpuFamily.UNKNOWN)
+            ) {
+                driver = PortDriver.TURNIP
+                driverLibraryPath = first.libraryPath
+                driverLabel = first.label
+                reasons += PortReason.REQUIRES_VULKAN13
+            } else {
+                driver = PortDriver.AUTO
+                reasons += if (input.gpuFamily != GpuFamily.UNKNOWN && !input.gpuFamily.supportsTurnip) {
+                    PortReason.NO_TURNIP_FOR_GPU
+                } else {
+                    PortReason.NO_TURNIP_INSTALLED
+                }
+            }
+        } else if (input.vulkanProbed && input.dynamicRendering == false &&
+            input.imagelessFramebuffer == false
+        ) {
+            // La sonda comprobó que el controlador del sistema no da lo que
+            // el host necesita (ni renderizado dinámico ni imageless
+            // framebuffers): Turnip es la única ruta, solo en Adreno.
+            val first = input.turnipDrivers.firstOrNull()
+            if (first != null &&
+                (input.gpuFamily.supportsTurnip || input.gpuFamily == GpuFamily.UNKNOWN)
+            ) {
+                driver = PortDriver.TURNIP
+                driverLibraryPath = first.libraryPath
+                driverLabel = first.label
+            } else {
+                driver = PortDriver.AUTO
+            }
+            reasons += PortReason.PROBE_NO_DYNAMIC_RENDERING
+        } else {
+            driver = PortDriver.AUTO
+        }
+        // 2. Multihilo: hipótesis sin medir (ver el comentario de arriba).
+        val mtReplay = input.cpuCores >= MT_MIN_CORES &&
+            input.memory.totalRamBytes >= MT_MIN_RAM_BYTES
+        reasons += if (mtReplay) PortReason.MT_CORES else PortReason.MT_OFF_NO_SIGNAL
+        // 3. Poca memoria: el mismo consejo que usa [select].
+        val memoryAdvice = MemoryCheck.advise(input.memory, null)
+        val lowMem = memoryAdvice.reasons.any {
+            it == MemoryCheck.Reason.LOW_FREE_RAM || it == MemoryCheck.Reason.LOW_MEMORY_FLAG ||
+                it == MemoryCheck.Reason.LOW_TOTAL_RAM || it == MemoryCheck.Reason.LOW_SPACE
+        }
+        if (lowMem) reasons += PortReason.LOW_MEMORY
+        // 4. Alias: siempre Auto (el porter ya decide); la razón lo explica.
+        reasons += PortReason.ALIAS_AUTO_PORTER
+        // 5. Ejecución: el selector de siempre, con el Turnip elegido
+        // contando como Vulkan 1.3 para este juego.
+        val runtime = select(
+            Input(
+                gpuFamily = input.gpuFamily,
+                vulkanVersion = input.vulkanVersion,
+                vulkanProbed = input.vulkanProbed,
+                turnipAvailable = input.turnipDrivers.isNotEmpty() || driver == PortDriver.TURNIP,
+                memory = input.memory,
+                screenWidthPx = input.screenWidthPx,
+                screenHeightPx = input.screenHeightPx,
+                boot = input.boot,
+                currentProfile = input.currentProfile,
+            )
+        )
+        return PortDecision(
+            driver = driver,
+            driverLibraryPath = driverLibraryPath,
+            driverLabel = driverLabel,
+            aliasHeadroom = ALIAS_AUTO,
+            mtReplay = mtReplay,
+            lowMem = lowMem,
+            runtime = runtime,
+            reasons = reasons,
+        )
+    }
 }

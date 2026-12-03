@@ -1532,4 +1532,56 @@
     <string name="audio_resume_offer_title">The game did not come back</string>
     <string name="audio_resume_offer_text">\u201c%1$s\u201d was paused, or the screen was locked, and it is no longer running. Resume it, or rebuild its runtime and try again.</string>
     <string name="audio_resume_resume">Resume</string>
+    <!-- Rendimiento: 5 items (arm @ b0d7e6fe + 46 claves nuevas). -->
+    <!-- Item 1 (texturas BC): 9 claves nuevas. -->
+    <string name="devcap_probe_feat_etc2">ETC2 texture compression</string>
+    <string name="tex_predict_astc">BC textures: no native compression, the target is ASTC</string>
+    <string name="tex_predict_etc2">BC textures: no native compression, the target is ETC2</string>
+    <string name="tex_predict_off_bc">BC textures: native compression, no transcoding needed</string>
+    <string name="tex_predict_off_gl">Textures: this game renders with OpenGL, the phone driver handles them</string>
+    <string name="tex_predict_off_none">BC textures: no BC, ASTC or ETC2, still decoded on the CPU</string>
+    <string name="tex_predict_off_unknown">BC textures: not measured yet, no target decided</string>
+    <string name="tex_transcode_allow">Transcode BC textures (GPUs without BC)</string>
+    <string name="tex_transcode_allow_hint">Only for games that render with NVN, and only on GPUs without BC compression (Mali, PowerVR, Xclipse): the pack records the request and the host transcodes BC textures to ASTC or ETC2 while playing, instead of decoding them on the CPU. It changes nothing yet: the host has no transcoder, so textures still decode on the CPU until one lands. Turning it off, or porting again without it, removes the request.</string>
+    <!-- Item 2 (precache shaders): 2 claves nuevas. -->
+    <string name="set_precache_note">After a port finishes, the game is set to warm up its shaders at launch, so the second run stutters less. Turning it off leaves new ports as they were; per game it is the Shaders setting in the game detail.</string>
+    <string name="set_precache_title">Warm up shaders after porting</string>
+    <!-- Item 3 (autoperfil hardware): 20 claves nuevas. -->
+    <string name="autoprofile_alias_auto">Address space: Auto (the porter decides)</string>
+    <string name="autoprofile_applied_toast">Auto setup applied for this game.</string>
+    <string name="autoprofile_driver">Driver: %1$s</string>
+    <string name="autoprofile_driver_hint">The Vulkan driver packed in the port. Turnip is Mesa\'s driver for Adreno; the device\'s own driver is the one the phone ships with. Auto packs nothing extra: the profile decides.</string>
+    <string name="autoprofile_driver_short">Driver: %1$s</string>
+    <string name="autoprofile_hint">What this phone would pick for this game, and why. Change anything by hand — the port uses what the card says.</string>
+    <string name="autoprofile_lowmem_off">Low memory mode: off</string>
+    <string name="autoprofile_lowmem_on">Low memory mode: on</string>
+    <string name="autoprofile_mt_off">Multithread replay: off</string>
+    <string name="autoprofile_mt_on">Multithread replay: on</string>
+    <string name="autoprofile_reason_alias_auto">Address space Auto: the porter already adds 8 GB for a version the profile was not tested with, none for a tested one.</string>
+    <string name="autoprofile_reason_low_memory">Little memory free: the shader translation uses at most two processes.</string>
+    <string name="autoprofile_reason_mt_cores">Multithread replay on: this phone has cores and RAM to spare for the extra thread (not measured — turn it off if the game runs worse).</string>
+    <string name="autoprofile_reason_mt_off">Multithread replay off: nothing says it helps this game on this phone.</string>
+    <string name="autoprofile_reason_no_turnip">It needs Vulkan 1.3 but no Turnip is installed: the port falls back to the device driver. Install Turnip in Settings → Vulkan driver.</string>
+    <string name="autoprofile_reason_no_turnip_gpu">Turnip only runs on Adreno, and this phone has another GPU.</string>
+    <string name="autoprofile_reason_probe_no_dynamic">The probe confirmed the system driver lacks what the game host needs, so Turnip is packed.</string>
+    <string name="autoprofile_reason_requires_vulkan13">The profile needs Vulkan 1.3, so Turnip is packed.</string>
+    <string name="autoprofile_reason_vulkan13_system">The device driver is already Vulkan 1.3: no Turnip needed.</string>
+    <string name="autoprofile_title">Auto setup for this phone</string>
+    <!-- Item 4 (frame pacing y escalado): 12 claves nuevas. -->
+    <string name="pacing_apply_recommended">Apply the recommendation</string>
+    <string name="pacing_fifo">Presentation is always FIFO (with vertical sync): the host has no switch for another mode.</string>
+    <string name="pacing_follow">Follow the profile</string>
+    <string name="pacing_fps">FPS limit</string>
+    <string name="pacing_hint">Minimum render scale, super resolution and FPS limit for this game. Applies the next time the game starts.</string>
+    <string name="pacing_scale">Minimum render scale</string>
+    <string name="pacing_scale_hint">The host lowers the resolution down to here when a frame is heavy; it is not a fixed resolution. 100% is full resolution.</string>
+    <string name="pacing_sharpness">Sharpness</string>
+    <string name="pacing_sharpness_hint">0 is the filter as published, with no halos; 100 sharpens edges strongly.</string>
+    <string name="pacing_sr">Super resolution (SGSR)</string>
+    <string name="pacing_sr_hint">Upscales the picture with the host\'s SGSR 1.0 filter when the game renders below the screen resolution. Only noticeable with a scale below 100%.</string>
+    <string name="pacing_title">Frame pacing and scaling</string>
+    <!-- Item 5 (APK por partes): 3 claves nuevas. -->
+    <string name="env_phase_download">Downloading the environment…</string>
+    <string name="env_phase_unpack">Unpacking the environment…</string>
+    <string name="env_phase_verify">Checking the download…</string>
 </resources>

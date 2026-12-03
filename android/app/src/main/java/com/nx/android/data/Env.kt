@@ -7,6 +7,13 @@ import java.io.File
 import java.io.IOException
 import java.util.zip.GZIPInputStream
 import com.nx.android.core.storage.AppPaths
+import com.nx.android.domain.UpdateVersion
+import com.nx.android.domain.environment.EnvManifest
+import com.nx.android.domain.environment.EnvManifestJson
+import com.nx.android.domain.environment.EnvPart
+import com.nx.android.domain.environment.EnvPartStamps
+import com.nx.android.domain.environment.EnvParts
+import com.nx.android.domain.environment.EnvPhase
 import com.nx.android.domain.environment.EnvironmentSetup
 import com.nx.android.domain.environment.EnvPayload
 import com.nx.android.domain.environment.GuestProcessLauncher
@@ -22,8 +29,9 @@ import org.json.JSONObject
 /**
  * The environment the porter runs in.
  *
- * The app is a shell: it unpacks the environment (the rootfs, the tool's tree and the assistant's engine, in
- * one archive) into its files folder, and runs the porter inside it. The guest programs are Linux binaries:
+ * The app is a shell: it unpacks the environment (the rootfs, the tool's tree and the assistant's engine — in
+ * one archive the app carries, or, in a small build, in parts downloaded from the project's own releases) into
+ * its files folder, and runs the porter inside it. The guest programs are Linux binaries:
  * Android has no /lib and the guest is not a chroot, so they are started through the rootfs's dynamic loader,
  * and the programs the porter starts itself (the compiler, the .NET runtime) get their interpreter path
  * rewritten to the app's own rootfs.
@@ -45,6 +53,18 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
 
         /** The app's assets' manifest: it says how much space the environment needs */
         private const val MANIFEST_ASSET = "manifest.json"
+
+        /** The environment's manifest: what a small build carries instead of the archive */
+        private const val ENV_MANIFEST_ASSET = "environment.json"
+
+        /** Where the downloaded parts live (the app's own folder: they survive an update) */
+        private const val ENV_PARTS_DIR = "env-parts"
+
+        /** Where a part remembers the stamp it was unpacked with (one file per tree) */
+        private const val PART_STAMP_PREFIX = ".nx2a-part-"
+
+        /** The download's share of the progress (0-70); the unpack's is 70-99 */
+        private const val DOWNLOAD_SHARE = 70
 
         /** The room the environment needs on top of its own size (the archive's own copy is not counted) */
         private const val SPACE_MARGIN = 64L * 1024 * 1024
@@ -147,15 +167,31 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
         return pb.start()
     }
 
-    // ---- the environment: one archive, one stamp ----------------------------------------------------------------
+    // ---- the environment: one archive (or three parts), one stamp -------------------------------------------------
 
     /**
-     * The stamp the app's archive carries (empty when the app carries no environment at all).
+     * The stamp the app's environment carries.
+     *
+     * A small build carries the environment's manifest instead of the archive: the stamp is
+     * the manifest's. A build with the archive carries the old payload-stamp asset. Empty
+     * when the app carries no environment at all.
      */
-    private fun payloadStamp(): String = try {
-        ctx.assets.open(PAYLOAD_STAMP_ASSET).use { it.readBytes().toString(Charsets.UTF_8).trim() }
+    private fun payloadStamp(): String {
+        envManifest()?.let { return it.stamp }
+        return try {
+            ctx.assets.open(PAYLOAD_STAMP_ASSET).use { it.readBytes().toString(Charsets.UTF_8).trim() }
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    /** The environment's manifest (assets/environment.json), or null when the app carries the archive instead */
+    private fun envManifest(): EnvManifest? = try {
+        ctx.assets.open(ENV_MANIFEST_ASSET).use { raw ->
+            EnvManifestJson.decode(raw.readBytes().toString(Charsets.UTF_8))
+        }
     } catch (e: Exception) {
-        ""
+        null
     }
 
     /** The stamp the environment on this phone was built with. */
@@ -167,6 +203,41 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
     /** The environment remembers the stamp it was built with. */
     private fun storePayloadStamp(stamp: String) {
         runCatching { File(files, PAYLOAD_STAMP_FILE).writeText(stamp) }
+    }
+
+    /** The stamp the tree on this phone was unpacked with (one file per tree; empty when never) */
+    private fun storedPartStamp(root: String): String {
+        val mark = File(files, PART_STAMP_PREFIX + root)
+        return if (mark.isFile) mark.readText().trim() else ""
+    }
+
+    /** A part remembers the stamp it was unpacked with (written last, after its unpack) */
+    private fun storePartStamp(part: EnvPart) {
+        runCatching { File(files, PART_STAMP_PREFIX + part.root).writeText(part.sha256) }
+    }
+
+    /** Whether a part is already unpacked and good: its stamp matches and its tree is there */
+    private fun partInstalled(part: EnvPart): Boolean =
+        storedPartStamp(part.root) == part.sha256 && partTreeOk(part)
+
+    /**
+     * Whether a part's tree is there and whole: the same files [ready] asks for. A part
+     * whose tree is gone is not installed, even when its stamp matches.
+     */
+    private fun partTreeOk(part: EnvPart): Boolean = when (part.root) {
+        EnvParts.PART_ROOTFS -> python.exists()
+        EnvParts.PART_TOOL -> File(tool, "porter").isDirectory &&
+            File(tool, "toolchain/clang/bin/clang").exists()
+        EnvParts.PART_AGENT -> File(agentRuntime, "pi").isFile
+        else -> false
+    }
+
+    /** The folder a part unpacks into: the rootfs, the tool tree, or the engine's own folder */
+    private fun partDir(part: EnvPart): File = when (part.root) {
+        EnvParts.PART_ROOTFS -> rootfs
+        EnvParts.PART_TOOL -> tool
+        EnvParts.PART_AGENT -> agentRuntime
+        else -> tool
     }
 
     /**
@@ -182,6 +253,95 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
     }
 
     /**
+     * Builds the environment again: with the archive the app carries, or — when the app is a
+     * small build that carries only the environment's manifest — with the parts it downloads
+     * from the project's own releases.
+     *
+     * @param onProgress how much of it is done (0-100)
+     * @param onPhase what the build is doing (downloading, checking, unpacking)
+     */
+    override fun rebuild(onProgress: (Int) -> Unit, onPhase: (EnvPhase) -> Unit) {
+        val manifest = envManifest()
+        if (manifest == null) {
+            rebuildBundled(onProgress, onPhase)
+            return
+        }
+        rebuildFromParts(manifest, onProgress, onPhase)
+    }
+
+    /**
+     * Builds the environment again, with the parts the manifest names.
+     *
+     * The parts are downloaded first, and only then does the old tree go: a download that
+     * fails leaves a working environment alone, where the bundled build (whose archive is
+     * already on the phone) deletes the tree first. Only the parts that changed are
+     * downloaded and unpacked — a part whose stamp is already the manifest's stays, with
+     * its tree. The downloaded parts stay on the phone afterwards (files/env-parts): the
+     * next rebuild reuses them instead of downloading again.
+     *
+     * The progress is split in two: the download is 0-70 (by packed bytes, so a big part
+     * weighs more than a small one), the unpack 70-99 (by unpacked bytes), and 100 when
+     * the stamp is written.
+     */
+    private fun rebuildFromParts(manifest: EnvManifest, onProgress: (Int) -> Unit, onPhase: (EnvPhase) -> Unit) {
+        onPhase(EnvPhase.DOWNLOAD)
+        val partsDir = File(files, ENV_PARTS_DIR)
+        partsDir.mkdirs()
+        val installed = EnvParts.PARTS.associateWith { storedPartStamp(it) }
+        val stale = EnvPartStamps.staleParts(manifest, installed)
+        val staleRoots = stale.map { it.root }.toSet()
+        val totalPacked = manifest.parts.sumOf { it.sizeBytes }.coerceAtLeast(1L)
+        val alreadyHave = manifest.parts.filter { it.root !in staleRoots }.sumOf { it.sizeBytes }
+        checkSpace(stale.sumOf { it.sizeBytes } + stale.sumOf { it.unpackedBytes })
+        var downloaded = alreadyHave
+        fun downloadProgress(done: Long) =
+            ((done * DOWNLOAD_SHARE) / totalPacked).toInt().coerceIn(0, DOWNLOAD_SHARE)
+        onProgress(downloadProgress(downloaded))
+        for (part in manifest.parts) {
+            if (part.root !in staleRoots) continue
+            val dest = File(partsDir, part.name)
+            val url = EnvParts.assetUrl(UpdateVersion.UPDATE_REPO_URL, part.root)
+            EnvDownloader.downloadPart(
+                url, dest, part.sha256, part.sizeBytes,
+                onProgress = { done, _ -> onProgress(downloadProgress(downloaded + done)) },
+                onPhase = onPhase,
+            ).getOrElse { throw it }
+            downloaded += part.sizeBytes
+            onProgress(downloadProgress(downloaded))
+        }
+        onPhase(EnvPhase.UNPACK)
+        val totalUnpacked = stale.sumOf { it.unpackedBytes }.coerceAtLeast(1L)
+        var unpacked = 0L
+        for (part in stale) {
+            // only this part's tree goes: the parts that stayed keep theirs
+            partDir(part).deleteRecursively()
+            val dest = File(partsDir, part.name)
+            dest.inputStream().buffered().use { raw ->
+                GZIPInputStream(raw).use { gz ->
+                    Tar.unpack(gz, EnvPayload.roots(rootfs, tool, agent)) { written ->
+                        val p = DOWNLOAD_SHARE +
+                            ((unpacked + written) * (99 - DOWNLOAD_SHARE) / totalUnpacked).toInt()
+                        onProgress(p.coerceIn(DOWNLOAD_SHARE, 99))
+                    }
+                }
+            }
+            unpacked += part.unpackedBytes
+            storePartStamp(part)
+        }
+        onProgress(99)
+        fixGlobalization()
+        patchInterpreters()
+        check()
+        storePayloadStamp(manifest.stamp)
+        // the markers of the old way (one stamp per part of the environment) go: they say nothing anymore
+        for (old in listOf(".nx2a-build", ".nx2a-rootfs-version", ".nx2a-tool", ".nx2a-toolchain", ".nx2a-unpacked")) {
+            File(files, old).delete()
+        }
+        onProgress(100)
+        Log.i(TAG, "the environment is built")
+    }
+
+    /**
      * Builds the environment again, with the archive the app carries.
      *
      * The old tree goes first and the stamp is written last: a build that was cut short (the process died) is
@@ -191,9 +351,17 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
      *
      * @param onProgress how much of it is done (0-100)
      */
-    override fun rebuild(onProgress: (Int) -> Unit) {
+    private fun rebuildBundled(onProgress: (Int) -> Unit, onPhase: (EnvPhase) -> Unit) {
         val want = payloadStamp()
-        if (want.isEmpty()) return
+        if (want.isEmpty()) {
+            // a build with neither the archive nor the manifest cannot provide an environment:
+            // the player is told, instead of the button doing nothing
+            throw IOException(
+                "this build carries no environment: it has neither the archive nor " +
+                    "the manifest that says where to download it"
+            )
+        }
+        onPhase(EnvPhase.UNPACK)
         checkSpace()
         Log.i(TAG, "the environment is built again: $want")
         // The tree has to GO, not just be written over: the port compiles every source it finds (build.py globs
@@ -227,13 +395,16 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
     }
 
     /** How much space the environment needs on the phone: the archive's own size, unpacked. */
-    private fun payloadBytes(): Long = try {
-        ctx.assets.open(MANIFEST_ASSET).use { raw ->
-            val text = raw.readBytes().toString(Charsets.UTF_8)
-            JSONObject(text).optLong("payload_bytes", 0L)
+    private fun payloadBytes(): Long {
+        envManifest()?.let { return it.totalUnpackedBytes }
+        return try {
+            ctx.assets.open(MANIFEST_ASSET).use { raw ->
+                val text = raw.readBytes().toString(Charsets.UTF_8)
+                JSONObject(text).optLong("payload_bytes", 0L)
+            }
+        } catch (e: Exception) {
+            0L
         }
-    } catch (e: Exception) {
-        0L
     }
 
     /**
@@ -241,7 +412,11 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
      * missing instead of getting a half-built environment.
      */
     private fun checkSpace() {
-        val bytes = payloadBytes()
+        checkSpace(payloadBytes())
+    }
+
+    /** The space [bytes] needs: checked before anything is downloaded or deleted */
+    private fun checkSpace(bytes: Long) {
         if (bytes <= 0) return
         val free = try {
             StatFs(files.absolutePath).availableBytes

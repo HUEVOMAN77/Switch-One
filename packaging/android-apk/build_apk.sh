@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
 # Build the phone app: the payload (the rootfs, the build tools, the tool's tree) and the APK.
 #
-#   bash packaging/android-apk/build_apk.sh [debug|release]
+#   bash packaging/android-apk/build_apk.sh [debug|release] [--bundle-payload] [--force-env] [--no-payload]
 #
 # The steps:
 #   1. the rootfs from the nixport payload release (the patched glibc, Python and the rest of the runtime)
 #   2. the build tools: Google's NDK (its sysroot and compiler-rt) + an ARM64 LLVM + glslc from Debian
 #   3. the tool's own tree and the Python modules, staged as the app's assets
 #   4. the APK (Gradle)
+#
+# The APK is small by default: the environment is packed once as three separate parts
+# (packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg, with
+# environment.json saying what they are) and uploaded beside the APK as release assets; the
+# app downloads them on its first start. The parts are only packed again when the environment
+# changed (build_assets.py fingerprints the inputs) — so rebuilding the app is a Gradle build,
+# not a repack of the environment. --bundle-payload packs the whole environment into the APK
+# instead, the old way; --force-env packs the parts again whatever the fingerprint says.
+# --no-payload builds only the app (the phone must already have the environment unpacked).
 #
 # The downloads are kept in packaging/android-apk/.cache (not committed). The payload release is public: the
 # download needs the gh CLI signed in (any account), not a token with access to NixPort/nixport-rootfs.
@@ -19,8 +28,14 @@ cache=$here/.cache
 variant=${1:-debug}
 # --no-payload: only the app, without the rootfs and the build tools (the phone already has them unpacked)
 payload_flag=""
+# --bundle-payload: the whole environment in the APK, the old way (a big APK, no download)
+bundle_flag=""
+# --force-env: pack the environment parts again whatever the fingerprint says
+force_env_flag=""
 for a in "$@"; do
     [[ $a == --no-payload ]] && payload_flag="-PnoPayload"
+    [[ $a == --bundle-payload ]] && bundle_flag="1"
+    [[ $a == --force-env ]] && force_env_flag="--force-env"
 done
 
 die() { echo "android-apk: $*" >&2; exit 1; }
@@ -63,11 +78,12 @@ echo ">> the build tools"
 "$py" "$here/fetch_debs.py" --out "$cache/debs" --cache "$cache/.deb-cache" glslc >/dev/null
 "$py" "$here/build_toolchain.py" --out "$cache/toolchain" --cache "$cache" --debs "$cache/debs"
 
-# 3. the payload the app ships
+# 3. the payload the app ships (small by default: the environment as separate artifacts)
 echo ">> the app's assets"
+env_reused=""
 if [[ -n $payload_flag ]]; then
     echo "   skipped (--no-payload): the phone must already have the environment"
-else
+elif [[ -n $bundle_flag ]]; then
     "$py" "$here/build_assets.py" --out "$cache/assets" --apk-out "$cache/apk-assets" \
         --payload "$cache/payload-arm64.tar.gz" --toolchain "$cache/toolchain"
     # nx_extract for the phone, built here (the phone's .NET SDK cannot): after the assets, which it joins
@@ -77,20 +93,53 @@ else
     for t in "$cache/assets/tool/tools/nx_extract/nx_extract" "$cache/assets/tool/tools/dmsh_xlate/dmsh_xlate.dll"; do
         [[ -f $t ]] || die "the app's C# tools are missing: $t (build_nx_extract.py needs the .NET SDK: install it or set DOTNET=/path/to/dotnet)"
     done
+else
+    # The environment as three parts, beside the APK: packed again only when it changed
+    # (build_assets.py fingerprints the inputs). When it is reused, the C# tools and the
+    # loader's hooks are already in the parts, so they are not built again either.
+    "$py" "$here/build_assets.py" --out "$cache/assets" --apk-out "$cache/apk-assets" \
+        --env-out "$cache/env-dist" $force_env_flag \
+        --payload "$cache/payload-arm64.tar.gz" --toolchain "$cache/toolchain"
+    if [[ -f "$cache/env-dist/.env-reused" ]]; then
+        env_reused="1"
+        echo "   reused: the environment did not change, so no repack (and no C# tools rebuild)"
+    else
+        # nx_extract for the phone, built here (the phone's .NET SDK cannot): after the assets, which it joins
+        "$py" "$here/build_nx_extract.py" || echo "   (no nx_extract for the phone: the .NET SDK is missing)"
+        # The phone runs the C# tools but cannot build them: without them it would try to build the shader
+        # translator itself and wait for a network that is not there.
+        for t in "$cache/assets/tool/tools/nx_extract/nx_extract" "$cache/assets/tool/tools/dmsh_xlate/dmsh_xlate.dll"; do
+            [[ -f $t ]] || die "the app's C# tools are missing: $t (build_nx_extract.py needs the .NET SDK: install it or set DOTNET=/path/to/dotnet)"
+        done
+    fi
 fi
 
 # The Vulkan driver loader: the host dlopens it by name, so it goes into the app's own native library folder
 # (the one the Android linker searches). Its four hooks go into the app's assets, where the porter takes them
 # for the data pack (the host hands the loader the folder it sits in, and the loader looks the hooks up there).
 # The phone has no C++ compiler, so it is built here. Not part of the payload: the app needs it either way.
-echo ">> the Vulkan driver loader"
-"$py" "$here/build_adrenotools.py" --out "$cache/assets/tool/tools/adrenotools" --jni-out "$cache/jniLibs/arm64-v8a" \
-    || die "the driver loader did not build: a Vulkan driver the player picks would not load"
-[[ -f "$cache/jniLibs/arm64-v8a/libadrenotools.so" ]] || die "the driver loader is not in the app's native library folder"
+# When the environment was reused, the hooks are already in the parts and the loader is already in the
+# native library folder from the last build — it is only checked, not built again.
+if [[ -n $env_reused ]]; then
+    [[ -f "$cache/jniLibs/arm64-v8a/libadrenotools.so" ]] || die "the driver loader is missing from the cache (run with --force-env to rebuild the environment)"
+    echo ">> the Vulkan driver loader (reused)"
+else
+    echo ">> the Vulkan driver loader"
+    "$py" "$here/build_adrenotools.py" --out "$cache/assets/tool/tools/adrenotools" --jni-out "$cache/jniLibs/arm64-v8a" \
+        || die "the driver loader did not build: a Vulkan driver the player picks would not load"
+    [[ -f "$cache/jniLibs/arm64-v8a/libadrenotools.so" ]] || die "the driver loader is not in the app's native library folder"
+fi
 
 # Finalize after the C# tools and hooks have joined the tree: the archive is packed again, so it holds them.
+# In the small build the parts are packed instead (with the tools and the hooks in them). When the
+# environment was reused there is nothing to pack.
 if [[ -z $payload_flag ]]; then
-    "$py" "$here/build_assets.py" --out "$cache/assets" --apk-out "$cache/apk-assets" --finalize
+    if [[ -n $bundle_flag ]]; then
+        "$py" "$here/build_assets.py" --out "$cache/assets" --apk-out "$cache/apk-assets" --finalize
+    elif [[ -z $env_reused ]]; then
+        "$py" "$here/build_assets.py" --out "$cache/assets" --apk-out "$cache/apk-assets" \
+            --env-out "$cache/env-dist" --finalize
+    fi
 fi
 
 # 4. the APK
@@ -103,3 +152,8 @@ cd "$root/android"
 apk=$(ls -t "$root/android/app/build/outputs/apk/$variant"/*.apk | head -1)
 echo
 echo "APK: $apk ($(du -m "$apk" | cut -f1) MB)"
+if [[ -z $payload_flag && -z $bundle_flag ]]; then
+    echo "Environment: $cache/env-dist ($(du -m "$cache/env-dist" | cut -f1) MB: the three parts and environment.json)"
+    echo "   upload beside the APK as release assets: environment-rootfs.pkg, environment-tool.pkg,"
+    echo "   environment-agent.pkg (environment.json already rides inside the APK)"
+fi

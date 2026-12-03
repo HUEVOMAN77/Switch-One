@@ -42,12 +42,21 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         const val LIB_BOOT_LEDGER = "lib.bootledger"
         // title ID → the shader cache record (Phase 1 of "Fases 1 a 10": key, size, date, structure)
         const val LIB_SHADER_CACHES = "lib.shadercaches"
+        // el precalentamiento de sombreadores tras el porteo (ítem 2 de rendimiento):
+        // prendido por defecto; apagarlo deja el porteo como antes (nada se arma)
+        const val PRECACHE_ENABLED = "precache.enabled"
         // title ID → the local compatibility record (Phase 4 of "Fases 1 a 10": last result, setup used, boot time)
         const val LIB_COMPAT_DB = "lib.compatdb"
         // title ID → the audio error record (Phase 10 of "Fases 1 a 10": audio errors, newest first, at most 20)
         const val LIB_AUDIO_ERRORS = "lib.audioerrors"
         // the automatic compatibility tests (Phase 5 of "Fases 1 a 10": running session + saved reports per title ID)
         const val LIB_COMP_TEST = "lib.comptest"
+        // the profile updates (Phase 7 of "Fases 1 a 10", Part A: current and previous index + files, status, sources)
+        const val LIB_PROFILE_UPDATE = "lib.profileupdate"
+        // the translation and mod search (Phase 7 of "Fases 1 a 10", Part B: history, pending notices, sources on)
+        const val LIB_MOD_SEARCH = "lib.modsearch"
+        // the translation and mod search: on by default (Settings turns it off; same key the repository reads)
+        const val MODSEARCH_ENABLED = "modsearch.enabled"
         const val LIB_PORTS = "lib.ports"
         // title ID → the data pack's path the last time it was seen (for the storage page's "out of reach")
         const val LIB_PACKS = "lib.packs"

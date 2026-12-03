@@ -11,9 +11,11 @@ class PortRunnerTest {
     private fun args(aliasHeadroom: Int, touch: Boolean = false, fps60: Boolean = false,
                      experimental: Boolean = false,
                      sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
-                     lowMem: Boolean = false, allowDamaged: Boolean = false): List<String> =
+                     lowMem: Boolean = false, allowDamaged: Boolean = false,
+                     textureTranscode: Boolean = false, vulkanDriver: String = ""): List<String> =
         PortRunner.portArgs("/sdcard/game.nsp", "/keys/prod.keys", touch, fps60,
-            experimental, aliasHeadroom, sharedFont, firmware, mtReplay, lowMem, allowDamaged)
+            experimental, aliasHeadroom, sharedFont, firmware, mtReplay, lowMem, allowDamaged,
+            textureTranscode, vulkanDriver)
 
     @Test
     fun `Auto passes no address space at all`() {
@@ -120,5 +122,42 @@ class PortRunnerTest {
     fun `allowing a damaged file goes on the command line`() {
         val a = args(-1, allowDamaged = true)
         assertTrue(a.contains("--allow-damaged"))
+    }
+
+    /** Transcodificar texturas BC: apagado por defecto (opt-in), prendido pasa --texture-transcode */
+    @Test
+    fun `no texture transcode by default`() {
+        val a = args(-1)
+        assertFalse("no --texture-transcode without it", a.contains("--texture-transcode"))
+    }
+
+    @Test
+    fun `transcoding textures goes on the command line`() {
+        val a = args(-1, textureTranscode = true)
+        assertTrue(a.contains("--texture-transcode"))
+    }
+
+    /** El controlador Vulkan del port (ítem 3 de rendimiento): Auto no pasa nada, "system" pide el del dispositivo, una ruta empaqueta ese Turnip */
+    @Test
+    fun `Auto passes no Vulkan driver at all`() {
+        val a = args(-1)
+        assertFalse("no --vulkan-driver on Auto", a.contains("--vulkan-driver"))
+    }
+
+    @Test
+    fun `system asks for the device driver even when the profile asks for Turnip`() {
+        val a = args(-1, vulkanDriver = "system")
+        val i = a.indexOf("--vulkan-driver")
+        assertTrue("the option is there", i >= 0)
+        assertEquals("system", a[i + 1])
+    }
+
+    @Test
+    fun `an installed Turnip library goes on the command line`() {
+        val lib = "/data/user/0/com.nx.android/files/drivers/Turnip_Gen8_V39/libvulkan_freedreno.so"
+        val a = args(-1, vulkanDriver = lib)
+        val i = a.indexOf("--vulkan-driver")
+        assertTrue("the option is there", i >= 0)
+        assertEquals(lib, a[i + 1])
     }
 }

@@ -56,7 +56,12 @@ import com.nx.android.appstate.LibraryState
 import com.nx.android.appstate.PortState
 import com.nx.android.domain.ALIAS_AUTO
 import com.nx.android.domain.BuildOptions
+import com.nx.android.domain.ConfigSelector
+import com.nx.android.domain.GameConfig
 import com.nx.android.domain.GameFile
+import com.nx.android.domain.GameProfilePreset
+import com.nx.android.domain.VULKAN_DRIVER_SYSTEM
+import com.nx.android.domain.drivers.Driver
 import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.GameInfo
 import com.nx.android.data.library.GameProfile
@@ -112,12 +117,17 @@ fun BuildsRoute(viewModel: BuildsViewModel, keys: String, envReady: Boolean,
     LaunchedEffect(uiState.running) { if (uiState.running) viewModel.buildStarted() }
     // 档案：玩家可能刚导入过，进页面时读一次回执
     LaunchedEffect(Unit) { viewModel.refreshProfiles() }
-    // 页面自己要说的话（没有档案的游戏被勾上了实验性移植）：屏幕把它念出来
+    // 页面自己要说的话（没有档案的游戏被勾上了实验性移植；el auto-perfil se
+    // aplicó en el primer port）：屏幕把它念出来
     LaunchedEffect(viewModel.noticeSeq) {
         when (viewModel.notice) {
             BuildsNotice.EXPERIMENTAL_AUTO -> {
                 viewModel.clearNotice()
                 actions.onToast(locale.str(R.string.builds_experimental_auto))
+            }
+            BuildsNotice.AUTO_PROFILE_APPLIED -> {
+                viewModel.clearNotice()
+                actions.onToast(locale.str(R.string.autoprofile_applied_toast))
             }
             null -> Unit
         }
@@ -260,7 +270,17 @@ private fun TaskDetail(lib: LibraryState, record: PortState.Record, viewModel: B
                 stringResource(R.string.builds_60fps).takeIf { config.fps60 },
                 stringResource(R.string.builds_experimental).takeIf { config.experimental },
                 stringResource(R.string.damaged_allow).takeIf { config.allowDamaged },
+                stringResource(R.string.tex_transcode_allow).takeIf { config.textureTranscode },
                 if (config.aliasHeadroom >= 0) stringResource(R.string.builds_alias_short, config.aliasHeadroom) else null,
+                config.vulkanDriver.takeIf { it.isNotBlank() }?.let { vkd ->
+                    stringResource(R.string.autoprofile_driver_short, when (vkd) {
+                        VULKAN_DRIVER_SYSTEM -> stringResource(R.string.driver_system_default)
+                        else -> viewModel.installedDrivers.firstOrNull { it.library.absolutePath == vkd }?.label
+                            ?: File(vkd).name
+                    })
+                },
+                stringResource(R.string.builds_mt_replay).takeIf { config.mtReplay },
+                stringResource(R.string.builds_low_mem).takeIf { config.lowMem },
                 config.sharedFont.takeIf { it.isNotBlank() }?.let { stringResource(R.string.builds_shared_font_short, File(it).name) },
             ).ifEmpty { listOf(stringResource(R.string.builds_default_options)) }
             Hint(stringResource(R.string.builds_used_options, options.joinToString(" · ")))
@@ -375,6 +395,15 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
         // no se bloquea: el aviso es lo que cambia.
         CompatCard(compat, modifier = Modifier.fillMaxWidth())
 
+        // Ítem 3 de rendimiento: el auto-perfil por hardware — lo que este
+        // teléfono elegiría para este juego y por qué, con el botón para
+        // aplicarlo cuando la tarjeta todavía no lo lleva puesto.
+        viewModel.autoProfile?.let { decision ->
+            AutoProfileCard(decision, cfg, onApply = {
+                viewModel.applyAutoProfileNow(f, cfg)?.let { cfg = it }
+            })
+        }
+
         // 识别到的文件：移植器认出了什么、从哪认出的、这一轮打哪个版本，以及文件该怎么放
         val readError = viewModel.gameInfo.error
         if (info != null || viewModel.gameInfo.reading || readError != null) {
@@ -445,8 +474,22 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
                 ConfigRow(stringResource(R.string.builds_experimental), cfg.experimental) { cfg = cfg.copy(experimental = it); lib.setConfig(f, cfg) }
                 ConfigRow(stringResource(R.string.damaged_allow), cfg.allowDamaged) { cfg = cfg.copy(allowDamaged = it); lib.setConfig(f, cfg) }
                 Hint(stringResource(R.string.damaged_allow_hint), size = 11.sp)
+                ConfigRow(stringResource(R.string.tex_transcode_allow), cfg.textureTranscode) { cfg = cfg.copy(textureTranscode = it); lib.setConfig(f, cfg) }
+                Hint(stringResource(R.string.tex_transcode_allow_hint), size = 11.sp)
                 AliasRow(cfg.aliasHeadroom) { cfg = cfg.copy(aliasHeadroom = it); lib.setConfig(f, cfg) }
                 Hint(stringResource(R.string.builds_alias_hint), size = 11.sp)
+                // Ítem 3 de rendimiento: el controlador Vulkan que se empaqueta
+                // en el port (Auto = decide el perfil; Sistema = el del
+                // dispositivo aunque el perfil pida Turnip; Turnip = la .so
+                // instalada que se empaqueta). El auto-perfil lo preselecciona.
+                DriverRow(cfg.vulkanDriver, viewModel.installedDrivers) { cfg = cfg.copy(vulkanDriver = it); lib.setConfig(f, cfg) }
+                Hint(stringResource(R.string.autoprofile_driver_hint), size = 11.sp)
+                // Ítem 3 de rendimiento: la repetición multihilo del port (antes
+                // no tenía interruptor en esta tarjeta: solo existía el texto).
+                // El auto-perfil la preselecciona; en el detalle del juego se
+                // puede cambiar por lanzamiento sin volver a portar.
+                ConfigRow(stringResource(R.string.builds_mt_replay), cfg.mtReplay) { cfg = cfg.copy(mtReplay = it); lib.setConfig(f, cfg) }
+                Hint(stringResource(R.string.builds_mt_replay_hint), size = 11.sp)
                 // 玩家自己的覆盖：系统字体、固件 dump、多线程回放
                 PathOptionRow(
                     label = stringResource(R.string.builds_shared_font),
@@ -797,6 +840,115 @@ private fun AliasRow(headroom: Int, onChange: (Int) -> Unit) {
         options = ALIAS_CHOICES.map { it.toString() to (if (it < 0) auto else "$it GB") },
         current = headroom.toString(),
         onSelect = { onChange(it.toIntOrNull() ?: ALIAS_AUTO) },
+        fallback = auto,
+    )
+}
+
+/**
+ * Ítem 3 de rendimiento: el auto-perfil por hardware en la tarjeta del juego.
+ * Lo que este teléfono elegiría para este juego y por qué: controlador,
+ * alias, multihilo, poca memoria y el preajuste con resolución del selector.
+ * Solo informa y ofrece aplicar: el port usa lo que diga la tarjeta, y el
+ * jugador puede cambiar cada cosa a mano en las opciones de abajo.
+ */
+@Composable
+private fun AutoProfileCard(
+    decision: ConfigSelector.PortDecision,
+    cfg: GameConfig,
+    onApply: () -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    val runtime = decision.runtime
+    // Lo que la decisión dice para el controlador, en el mismo idioma que la
+    // tarjeta de opciones ("" = Auto, "system" = el del dispositivo, si no la
+    // ruta de la .so del Turnip).
+    val decisionDriverValue = when (decision.driver) {
+        ConfigSelector.PortDriver.TURNIP -> decision.driverLibraryPath
+        ConfigSelector.PortDriver.SYSTEM -> VULKAN_DRIVER_SYSTEM
+        ConfigSelector.PortDriver.AUTO -> ""
+    }
+    val applied = cfg.vulkanDriver == decisionDriverValue &&
+        cfg.aliasHeadroom == decision.aliasHeadroom &&
+        cfg.mtReplay == decision.mtReplay && cfg.lowMem == decision.lowMem
+    Section(stringResource(R.string.autoprofile_title)) {
+        Hint(stringResource(R.string.autoprofile_hint), size = 11.sp)
+        Hint(stringResource(R.string.autoprofile_driver, when (decision.driver) {
+            ConfigSelector.PortDriver.TURNIP -> decision.driverLabel
+            ConfigSelector.PortDriver.SYSTEM -> stringResource(R.string.driver_system_default)
+            ConfigSelector.PortDriver.AUTO -> stringResource(R.string.builds_alias_auto)
+        }), size = 11.sp)
+        Hint(stringResource(R.string.autoprofile_alias_auto), size = 11.sp)
+        Hint(stringResource(if (decision.mtReplay) R.string.autoprofile_mt_on else R.string.autoprofile_mt_off), size = 11.sp)
+        Hint(stringResource(if (decision.lowMem) R.string.autoprofile_lowmem_on else R.string.autoprofile_lowmem_off), size = 11.sp)
+        Hint(stringResource(R.string.selector_decision_preset,
+            locale.str(autoprofilePresetString(runtime.preset))), size = 11.sp)
+        Hint(stringResource(R.string.selector_resolution, runtime.resolutionPercent.toString()), size = 11.sp)
+        decision.reasons.forEach { reason ->
+            Hint(stringResource(autoprofilePortReasonString(reason)), size = 11.sp)
+        }
+        runtime.reasons.forEach { reason ->
+            Hint(stringResource(autoprofileRuntimeReasonString(reason)), size = 11.sp)
+        }
+        if (applied) {
+            Hint(stringResource(R.string.selector_applied), size = 11.sp)
+        } else {
+            QuietButton(stringResource(R.string.selector_apply), onClick = onApply, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/** El texto de cada razón del auto-perfil (recursos `autoprofile_reason_*`). */
+private fun autoprofilePortReasonString(reason: ConfigSelector.PortReason): Int = when (reason) {
+    ConfigSelector.PortReason.REQUIRES_VULKAN13 -> R.string.autoprofile_reason_requires_vulkan13
+    ConfigSelector.PortReason.NO_TURNIP_INSTALLED -> R.string.autoprofile_reason_no_turnip
+    ConfigSelector.PortReason.NO_TURNIP_FOR_GPU -> R.string.autoprofile_reason_no_turnip_gpu
+    ConfigSelector.PortReason.PROBE_NO_DYNAMIC_RENDERING -> R.string.autoprofile_reason_probe_no_dynamic
+    ConfigSelector.PortReason.VULKAN_13_SYSTEM -> R.string.autoprofile_reason_vulkan13_system
+    ConfigSelector.PortReason.MT_CORES -> R.string.autoprofile_reason_mt_cores
+    ConfigSelector.PortReason.MT_OFF_NO_SIGNAL -> R.string.autoprofile_reason_mt_off
+    ConfigSelector.PortReason.LOW_MEMORY -> R.string.autoprofile_reason_low_memory
+    ConfigSelector.PortReason.ALIAS_AUTO_PORTER -> R.string.autoprofile_reason_alias_auto
+}
+
+/**
+ * El texto de cada razón del selector (recursos `selector_reason_*`): el mismo
+ * mapa que `GameDetailScreen.selectorReasonString`, duplicado porque es
+ * privado allí y esta tarjeta no es el detalle del juego.
+ */
+private fun autoprofileRuntimeReasonString(reason: ConfigSelector.Reason): Int = when (reason) {
+    ConfigSelector.Reason.VULKAN_11 -> R.string.selector_reason_vulkan11
+    ConfigSelector.Reason.UNKNOWN_VULKAN -> R.string.selector_reason_unknown_vulkan
+    ConfigSelector.Reason.LOW_MEMORY -> R.string.selector_reason_low_memory
+    ConfigSelector.Reason.BIG_SCREEN -> R.string.selector_reason_big_screen
+    ConfigSelector.Reason.BOOT_FAILURES -> R.string.selector_reason_boot_failures
+    ConfigSelector.Reason.UNKNOWN_GPU -> R.string.selector_reason_unknown_gpu
+    ConfigSelector.Reason.CAPPED_BY_STABLE -> R.string.selector_reason_capped_stable
+}
+
+/** El texto de cada preajuste (recursos `game_profile_preset_*`): el mismo mapa que el detalle del juego. */
+private fun autoprofilePresetString(preset: GameProfilePreset): Int = when (preset) {
+    GameProfilePreset.COMPATIBILITY -> R.string.game_profile_preset_compatibility
+    GameProfilePreset.BALANCED -> R.string.game_profile_preset_balanced
+    GameProfilePreset.QUALITY -> R.string.game_profile_preset_quality
+}
+
+/**
+ * El controlador Vulkan del port: Auto, el del dispositivo o un Turnip
+ * instalado. Como AliasRow, con PickRow: el valor es lo que se guarda en
+ * [GameConfig.vulkanDriver] ("" = Auto, "system" = el del dispositivo, si no
+ * la ruta de la .so). Un controlador borrado después muestra su nombre de
+ * archivo, como hace PickRow con lo que ya no está en la lista.
+ */
+@Composable
+private fun DriverRow(current: String, installed: List<Driver>, onChange: (String) -> Unit) {
+    val auto = stringResource(R.string.builds_alias_auto)
+    val system = stringResource(R.string.driver_system_default)
+    PickRow(
+        label = stringResource(R.string.driver_section),
+        options = listOf("" to auto, VULKAN_DRIVER_SYSTEM to system) +
+            installed.map { it.library.absolutePath to it.label },
+        current = current,
+        onSelect = onChange,
         fallback = auto,
     )
 }

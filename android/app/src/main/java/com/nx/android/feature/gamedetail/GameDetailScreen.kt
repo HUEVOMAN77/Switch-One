@@ -68,6 +68,8 @@ import com.nx.android.data.DeviceCapabilitiesStore
 import com.nx.android.data.DeviceCapsReader
 import com.nx.android.data.GamepadProbe
 import com.nx.android.data.MemoryReader
+import com.nx.android.data.PacingChoiceStore
+import com.nx.android.data.PacingScaleSettings
 import com.nx.android.data.PrefsStore
 import com.nx.android.domain.CompatibilityCheck
 import com.nx.android.domain.CompatDb
@@ -97,6 +99,7 @@ import com.nx.android.domain.GameAction
 import com.nx.android.domain.GamepadMapping
 import com.nx.android.domain.GamepadSettings
 import com.nx.android.domain.PhysicalButton
+import com.nx.android.domain.TextureTranscodePolicy
 import com.nx.android.domain.TouchButton
 import com.nx.android.domain.TouchButtonAdjust
 import com.nx.android.domain.TouchTheme
@@ -120,6 +123,7 @@ import com.nx.android.domain.ModSearch
 import com.nx.android.domain.ModSearchResult
 import com.nx.android.domain.ModSearchRunState
 import com.nx.android.domain.ModSourceId
+import com.nx.android.domain.PacingChoice
 import com.nx.android.domain.ProfileIndexJson
 import com.nx.android.domain.ProfileSourceKind
 import com.nx.android.domain.ProfileUpdateState
@@ -520,6 +524,23 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
             boot = detailState.bootLedger,
             currentProfile = detailState.gameProfile,
         ))
+    }
+    // Ítem 4 de rendimiento: la escala de render y la súper resolución de
+    // este juego, guardadas por Title ID. El estado vive en la pantalla (como
+    // la decisión del selector de arriba), no en el ViewModel: la elección
+    // se aplica al paquete en el momento y en cada arranque
+    // (`GameActivity.startGame`), y el límite de FPS sigue siendo del perfil
+    // técnico (no se duplica aquí).
+    val pacingStore = remember(context, titleId) {
+        titleId.takeIf { it.isNotBlank() }?.let { PacingChoiceStore(PrefsStore(context), it) }
+    }
+    var pacingChoice by remember(titleId) {
+        mutableStateOf(pacingStore?.load() ?: PacingChoice.AUTO)
+    }
+    val applyPacingChoice: (PacingChoice) -> Unit = { choice ->
+        pacingChoice = choice
+        pacingStore?.save(choice)
+        e.pack?.pack?.let { pack -> PacingScaleSettings.apply(pack, choice) }
     }
     // Fase 6 de "Fases 1 a 10": las recomendaciones por dispositivo. El
     // selector de la Fase 3 es la base; estas reglas (datos en JSON, no
@@ -1544,7 +1565,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                           // recomienda esta configuración. Reusa la tarjeta de arriba y
                           // sus textos: esto solo explica, no es otra pantalla de
                           // compatibilidad.
-                          ProbeSection(deviceCaps, deviceCheck, cacheDriverLabel)
+                          ProbeSection(deviceCaps, deviceCheck, cacheDriverLabel, ported?.graphics.orEmpty())
                           // Fase 2 de "Fases 1 a 10": la memoria de ahora
                           // mismo (RAM libre, espacio, cachés) y la
                           // recomendación de preajuste con su razón, junto
@@ -1565,6 +1586,29 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                           SelectorSection(selectorDecision,
                               currentPreset = detailState.gameProfile?.preset,
                               onApplyPreset = onSelectPreset)
+                          // Ítem 4 de rendimiento: frame pacing y escalado
+                          // de este juego (la escala mínima de render y la
+                          // súper resolución SGSR). La recomendación es la
+                          // del selector de arriba; aplicarla pone la escala
+                          // y la SGSR, y el límite de FPS del perfil. El
+                          // límite de FPS no se escribe aquí: es del perfil
+                          // técnico y se cambia por su camino.
+                          PacingSection(choice = pacingChoice,
+                              recommendation = selectorDecision,
+                              profileFpsLimit = detailState.gameProfile?.fpsLimit,
+                              onChoiceChange = applyPacingChoice,
+                              onFpsLimitChange = { fps ->
+                                  detailState.gameProfile?.let { profile ->
+                                      onUpdateProfile(profile.copy(fpsLimit = fps))
+                                  }
+                              },
+                              onApplyRecommendation = { recommended ->
+                                  detailState.gameProfile?.let { profile ->
+                                      onUpdateProfile(profile.copy(
+                                          fpsLimit = selectorDecision.fpsLimit))
+                                  }
+                                  applyPacingChoice(recommended)
+                              })
                           // Fase 6 de "Fases 1 a 10": las recomendaciones
                           // por dispositivo: la decisión del selector
                           // afinada para ESTE teléfono, solo cuando el
@@ -2751,25 +2795,34 @@ private fun deviceRecReasonString(reason: DeviceRecReason): Int = when (reason) 
  * del sistema, la GPU, el controlador y las funciones de Vulkan) y el motivo
  * principal del veredicto. Lo sin comprobar se dice como tal ("todavía sin
  * comprobar"), distinto de lo que falta de verdad: sin sonda nativa, el
- * renderizado dinámico, el timeline, los imageless framebuffers, BC y ASTC
- * quedan sin comprobar, y eso por sí solo nunca significa "no compatible".
- * El nombre comercial del teléfono no decide nada: la recomendación sale del
- * chequeo y del selector. Solo informa: el botón de ejecutar no lee esto.
+ * renderizado dinámico, el timeline, los imageless framebuffers, BC, ASTC y
+ * ETC2 quedan sin comprobar, y eso por sí solo nunca significa "no
+ * compatible". El nombre comercial del teléfono no decide nada: la
+ * recomendación sale del chequeo y del selector. Solo informa: el botón de
+ * ejecutar no lee esto.
+ *
+ * La línea de texturas es la predicción de [TextureTranscodePolicy] para
+ * este juego con el controlador del sistema (la sonda solo mide ese
+ * controlador): a dónde irían las texturas BC si el jugador prende el
+ * interruptor al portar. Con otro controlador elegido (Turnip) no se muestra:
+ * el host vuelve a decidir al arrancar con el controlador activo.
  */
 @Composable
 private fun ProbeSection(
     caps: DeviceCapabilities,
     result: DeviceCapabilityCheck.Result,
     driverLabel: String,
+    gameGraphics: String = "",
 ) {
     val locale = LocalAppLocale.current
-    // Las cinco funciones de Vulkan que solo la sonda nativa comprueba.
+    // Las seis funciones de Vulkan que solo la sonda nativa comprueba.
     val featureLines = listOf(
         probeTriState(caps.dynamicRendering, R.string.devcap_probe_feat_dynrender),
         probeTriState(caps.timelineSemaphore, R.string.devcap_probe_feat_timeline),
         probeTriState(caps.imagelessFramebuffer, R.string.devcap_probe_feat_imageless),
         probeTriState(caps.bcCompression, R.string.devcap_probe_feat_bc),
         probeTriState(caps.astcCompression, R.string.devcap_probe_feat_astc),
+        probeTriState(caps.etc2Compression, R.string.devcap_probe_feat_etc2),
     )
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(locale.str(R.string.devcap_probe_title),
@@ -2817,8 +2870,7 @@ private fun ProbeSection(
         Hint(probeTriState(if (caps.abisKnown) caps.hasArm64 else null,
             R.string.devcap_probe_feat_arm64), size = 11.sp)
         // La sonda nativa: si corrió, sus funciones en sí o no; si no, quedan
-        // sin comprobar (el estado de hoy: el bloque Kotlin todavía no la
-        // conecta y `vulkanExtensionsProbed` es siempre falso).
+        // sin comprobar (sin sonda nativa, `vulkanExtensionsProbed` es falso).
         if (caps.vulkanExtensionsProbed) {
             Hint(locale.str(R.string.devcap_probe_native_ran, caps.vulkanExtensions.size), size = 11.sp)
             featureLines.forEach { line -> Hint(line, size = 11.sp) }
@@ -2832,6 +2884,14 @@ private fun ProbeSection(
         // Por qué se recomienda esta configuración: el motivo principal del
         // veredicto (lo que falta o lo que no se pudo comprobar) y el preajuste
         // que sale de ahí. La lista completa ya está en la tarjeta de arriba.
+        // Texturas BC (ítem 1 de rendimiento): a dónde irían con el
+        // controlador del sistema, según lo medido. Solo con ese controlador:
+        // con un Turnip elegido, el host decide al arrancar con el activo.
+        if (driverLabel == ShaderCacheKey.SYSTEM_DRIVER) {
+            textureTranscodeLine(caps, gameGraphics)?.let { line ->
+                Hint(line, size = 11.sp)
+            }
+        }
         Text(locale.str(R.string.devcap_probe_why_title),
             style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         Hint(locale.str(R.string.devcap_probe_why_hint), size = 11.sp)
@@ -2856,6 +2916,26 @@ private fun probeTriState(value: Boolean?, feature: Int): String {
         false -> stringResource(R.string.devcap_probe_state_no, name)
         null -> stringResource(R.string.devcap_probe_state_unchecked, name)
     }
+}
+
+/**
+ * La línea de texturas BC para la sonda: la predicción de
+ * [TextureTranscodePolicy] como texto, o null cuando no hay nada que decir
+ * (un juego con otra interfaz que no es NVN ni OpenGL).
+ */
+@Composable
+private fun textureTranscodeLine(caps: DeviceCapabilities, gameGraphics: String): String? {
+    val decision = TextureTranscodePolicy.decide(caps, gameGraphics)
+    val res = when (decision.reason) {
+        TextureTranscodePolicy.Reason.ASTC -> R.string.tex_predict_astc
+        TextureTranscodePolicy.Reason.ETC2 -> R.string.tex_predict_etc2
+        TextureTranscodePolicy.Reason.BC_NATIVE -> R.string.tex_predict_off_bc
+        TextureTranscodePolicy.Reason.UNKNOWN -> R.string.tex_predict_off_unknown
+        TextureTranscodePolicy.Reason.NO_TARGET -> R.string.tex_predict_off_none
+        TextureTranscodePolicy.Reason.GL_GAME -> R.string.tex_predict_off_gl
+        TextureTranscodePolicy.Reason.OTHER_API -> return null
+    }
+    return stringResource(res)
 }
 
 /**

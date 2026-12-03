@@ -17,6 +17,17 @@ build takes as the app's assets:
     <apk>/payload-stamp    the archive's SHA-256: the app compares it with the one the environment was built with
     <apk>/drivers/         the Vulkan driver the app ships (Mesa's Turnip), unpacked by the app itself
     <apk>/manifest.json    what is in there and what it is for
+
+--env-out <dir> packs the environment as three separate parts instead (the APK stays small): one archive per
+tree the environment is made of — environment-rootfs.pkg, environment-tool.pkg, environment-agent.pkg — plus
+environment.json, the manifest that says what they are (each part's SHA-256 and size, and the stamp of the
+whole environment). The APK then carries only environment.json (a few hundred bytes), and the app downloads
+the parts from the project's own releases on its first start, checks each one and unpacks it. The parts are
+only packed again when the environment changed: a fingerprint of the inputs (the payload, the tool's tree,
+the C# tools' and the loader's sources, the toolchain) is recorded in the manifest, and a build whose
+fingerprint matches the one on disk reuses the parts — so rebuilding the app is a Gradle build, not a
+repack of the environment. --force-env packs them again whatever the fingerprint says. --finalize packs
+the parts after the C# tools and the loader's hooks joined the tree, as it packs the single archive.
 """
 import argparse, gzip, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tarfile, urllib.request
 from pathlib import Path
@@ -82,17 +93,48 @@ def profiles_out(cache: Path):
     return d
 
 
+def profiles_fingerprint(games: Path) -> str:
+    """Whether the game profiles changed: the revision that counts them, and each profile
+    file's path, size and mtime. The package is reproducible (the same profiles give the
+    same bytes), so an unchanged fingerprint means the package on disk is still the one
+    this build would cut — it is reused, not cut again (half a gigabyte of shader tables,
+    re-zipped on every build otherwise)."""
+    h = hashlib.sha256()
+    rev = REPO / 'porter' / 'revision.py'
+    if rev.is_file():
+        h.update(rev.read_bytes())
+    if games.is_dir():
+        for p in sorted(games.rglob('*')):
+            if p.is_file() and '__pycache__' not in p.parts:
+                st = p.stat()
+                h.update(f'{p.relative_to(games).as_posix()}|{st.st_size}|{st.st_mtime_ns}\n'.encode())
+    return h.hexdigest()
+
+
 def cut_profiles(games: Path, out: Path):
     """Cuts the game profiles package and returns (its manifest, the package's path).
 
     The package is the app's second artifact: the app carries only the manifest (the package's name, its digest
     and its revision), so the player can tell whether the package they imported is the one this build made.
+    A package whose fingerprint matches the one on disk is reused: cutting it again would give the same bytes.
     """
     spec = importlib.util.spec_from_file_location('profiles_zip', REPO / 'devtools/profiles_zip.py')
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    manifest, path = mod.cut(games, out / f'nx2arm-profiles-r{mod.PROFILES_REVISION}-{mod.PROFILES_COMMIT[:8]}.zip')
+    name = f'nx2arm-profiles-r{mod.PROFILES_REVISION}-{mod.PROFILES_COMMIT[:8]}.zip'
+    fingerprint = profiles_fingerprint(games)
+    sidecar = out / '.profiles-fingerprint'
+    existing = out / 'profiles.json'
+    if (sidecar.is_file() and sidecar.read_text(encoding='utf-8').strip() == fingerprint
+            and existing.is_file()):
+        manifest = json.loads(existing.read_text(encoding='utf-8'))
+        path = out / manifest.get('name', name)
+        if path.is_file() and manifest.get('sha256') == file_sha256(path):
+            print(f'   {manifest["count"]} game profile(s), unchanged, sha256 {manifest["sha256"][:16]}')
+            return manifest, path
+    manifest, path = mod.cut(games, out / name)
     mod.write_manifest(manifest, out / 'profiles.json')
+    sidecar.write_text(fingerprint + '\n', encoding='utf-8')
     print(f'   {manifest["count"]} game profile(s), {manifest["size"] / 2**20:.1f} MB, sha256 {manifest["sha256"][:16]}')
     return manifest, path
 
@@ -124,12 +166,22 @@ def nuget_packages(target: Path, cache: Path = None):
 
 def wheels(target: Path, cache: Path = None):
     """The Python modules, as the aarch64 wheels for the rootfs's Python (3.13).
-    A copy in the cache is used when there is one: the download needs the network."""
+    A copy in the cache is used when there is one: the download needs the network.
+    The cache records which modules it holds (.modules): a cache whose marker says other
+    modules is not used — the download below runs instead, and the cache is replaced with
+    what was fetched, so the next build reuses it. A cache with no marker is used as it
+    is (the old behaviour) and marked with the modules it is taken to hold."""
     if target.exists(): return target
     if cache and cache.exists():
-        print(f'>> the Python modules (from {cache})')
-        shutil.copytree(cache, target)
-        return target
+        marker = cache / '.modules'
+        if marker.is_file() and marker.read_text(encoding='utf-8').strip() != '\n'.join(MODULES):
+            print(f'>> the Python modules (the cache is stale: the modules changed)')
+            shutil.rmtree(cache, ignore_errors=True)
+        else:
+            print(f'>> the Python modules (from {cache})')
+            shutil.copytree(cache, target, ignore=shutil.ignore_patterns('.modules'))
+            marker.write_text('\n'.join(MODULES) + '\n', encoding='utf-8')
+            return target
     print('>> the Python modules (aarch64 wheels for Python 3.13)')
     tmp = Path(str(target) + '.tmp')
     shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir(parents=True)
@@ -145,6 +197,10 @@ def wheels(target: Path, cache: Path = None):
         with zipfile.ZipFile(wheel) as z: z.extractall(target)
         print(f'   {wheel.name}')
     shutil.rmtree(tmp, ignore_errors=True)
+    if cache:
+        # the cache holds what was just fetched, so the next build reuses it
+        shutil.copytree(target, cache, ignore=shutil.ignore_patterns('.modules'))
+        (cache / '.modules').write_text('\n'.join(MODULES) + '\n', encoding='utf-8')
     return target
 
 
@@ -164,7 +220,12 @@ def payload_rootfs(payload: Path, out: Path, assets: Path):
     print(f'>> the rootfs out of {payload.name}')
     # the name matters: the build expands an asset called *.tar.gz, and the app wants the stream as it is
     target = out / 'rootfs.pkg'
-    if target.exists(): return target
+    # what the cached rootfs was trimmed from: a new payload has to be trimmed again, or the
+    # environment would keep the old rootfs while claiming to be the new one
+    src_mark = out / 'rootfs.src'
+    src_id = f'{payload.stat().st_size}|{file_sha256(payload)}' if payload.is_file() else ''
+    if target.exists() and src_mark.is_file() and src_mark.read_text(encoding='utf-8').strip() == src_id:
+        return target
     trimmed = out / 'rootfs-trim.tar'
     cmd = [sys.executable, str(Path(__file__).resolve().parent / 'rootfs_trim.py'),
            '--rootfs', str(payload), '--out', str(trimmed), '--ext-dir', str(assets),
@@ -176,6 +237,7 @@ def payload_rootfs(payload: Path, out: Path, assets: Path):
     with trimmed.open('rb') as src, gzip.open(target, 'wb', compresslevel=6) as f:
         shutil.copyfileobj(src, f, 1 << 20)
     trimmed.unlink()
+    src_mark.write_text(src_id + '\n', encoding='utf-8')
     return target
 
 
@@ -537,30 +599,171 @@ def payload_manifest(apk: Path, size: int, modules) -> None:
     (apk / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--out', required=True, help="the working tree: the tool's tree is staged there")
-    ap.add_argument('--apk-out', required=True, help="what the Gradle build takes as the app's assets")
-    ap.add_argument('--finalize', action='store_true', help='pack the environment again after the runtime tools have been staged')
-    ap.add_argument('--payload', default='')
-    ap.add_argument('--toolchain', default='')
-    ap.add_argument('--cache', default='')
-    ap.add_argument('--no-wheels', action='store_true')
-    a = ap.parse_args()
-    out = Path(a.out); apk = Path(a.apk_out)
-    cache = Path(a.cache or (Path(__file__).resolve().parent / '.cache'))
-    if a.finalize:
-        # the C# tools and the driver's hooks joined the tool's tree: the archive is packed again
-        size = payload_archive(out, apk)
-        payload_manifest(apk, size, MODULES if not a.no_wheels else [])
-        return 0
-    shutil.rmtree(out, ignore_errors=True)
-    out.mkdir(parents=True)
-    shutil.rmtree(apk, ignore_errors=True)
-    apk.mkdir(parents=True)
+# ---- the environment in parts (the APK stays small) ------------------------------------------------------
 
-    # the overlay's pixel font (front_android.c asset('font/ui.bin'), upstream pipeline.ui_font_assets): without it
-    # the pause menu draws Latin-1 only and the Chinese/Japanese/Korean labels come out as boxes
+# The manifest's schema: the app reads it, and a manifest of another schema is not this manifest.
+ENV_SCHEMA = 'nx2a.phone-env.v1'
+# The parts, one per tree the environment is made of, in the order they are downloaded and unpacked.
+ENV_PARTS = ('rootfs', 'tool', 'agent')
+# The marker that says the parts on disk were reused (written by the reuse path, removed by a pack).
+ENV_REUSED_MARKER = '.env-reused'
+
+
+def env_part_name(root: str) -> str:
+    """The release asset a part travels as (a stable name: the SHA-256 in the manifest is the guard)"""
+    return f'environment-{root}.pkg'
+
+
+def file_sha256(path: Path) -> str:
+    """A file's SHA-256, read by chunks (a part weighs what it weighs)"""
+    digest = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def combined_stamp(parts) -> str:
+    """The environment's version: the SHA-256 of the parts' own hashes and sizes, in canonical form
+    (`root=sha256=size`, one per part, sorted by root, joined by `;`) — the same canonical-hash idea the
+    profile updates use for their index. Any change to any part changes it; the same parts give the same
+    stamp. The app compares it with the stamp the phone's environment was built with; it never recomputes
+    it, so this form only has to agree with itself, build after build."""
+    body = ';'.join(f'{p["root"]}={p["sha256"]}={p["sizeBytes"]}' for p in sorted(parts, key=lambda p: p['root']))
+    return hashlib.sha256(body.encode('utf-8')).hexdigest()
+
+
+def _tree_listing(root: Path, skip):
+    """A tree's listing for the fingerprint: each file's path, size and mtime, in order.
+    The content is not read: a file that changed size or mtime is a changed tree, and a file
+    that changed neither is the same file for this purpose (the same rule make uses)."""
+    out = []
+    if not root.is_dir():
+        return out
+    for p in sorted(root.rglob('*')):
+        rel = p.relative_to(root)
+        if any(part in skip for part in rel.parts):
+            continue
+        if in_profile_dir(rel):
+            continue
+        if p.is_file():
+            st = p.stat()
+            out.append(f'{rel.as_posix()}|{st.st_size}|{st.st_mtime_ns}')
+    return out
+
+
+def env_fingerprint(payload: Path, cache: Path) -> str:
+    """Whether the environment's inputs changed: the payload, the scripts, the tool's tree, the C# tools'
+    and the loader's sources (all inside the tree), the toolchain, the Python modules, the engine package,
+    the .NET runtime and the driver archive.
+    A fingerprint that matches the one the last pack recorded means the parts on disk are still the
+    environment this build would pack — so they are reused, not packed again. It is a build-time check,
+    not a security one: the parts themselves are checked by SHA-256 on the phone."""
+    h = hashlib.sha256()
+    # the rootfs' own tarball (a gigabyte: hashed, not read into memory)
+    h.update(b'payload|' + (file_sha256(payload) if payload.is_file() else b'missing') + b'\n')
+    # the scripts that shape the environment
+    here = Path(__file__).resolve().parent
+    for name in ('build_assets.py', 'rootfs_trim.py', 'patch_interp.py', 'fix_globalization.py'):
+        p = here / name
+        h.update(f'script|{name}|'.encode() + (file_sha256(p) if p.is_file() else b'missing') + b'\n')
+    # the tool's tree, as the app stages it (the profiles are not in it: they travel on their own)
+    for name in ('porter', 'nxnative', 'phone_tools'):
+        for line in _tree_listing(REPO / name, TOOL_SKIP):
+            h.update(f'tree|{name}|{line}\n'.encode())
+    # the build tools, as build_toolchain.py left them (built before this script runs)
+    for line in _tree_listing(cache / 'toolchain', set()):
+        h.update(f'toolchain|{line}\n'.encode())
+    # the Python modules and the engine package: their names say which ones they are
+    for folder, prefix in ((cache / 'pylibs', 'pylibs'), (cache / 'pi-respack', 'engine')):
+        names = sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+        for n in names:
+            h.update(f'{prefix}|{n}\n'.encode())
+    dotnet = sorted(cache.glob('dotnet-runtime-linux-arm64.tar.gz'))
+    h.update(b'dotnet|' + (dotnet[0].name.encode() if dotnet else b'missing') + b'\n')
+    driver = cache / DRIVER_NAME
+    h.update(b'driver|' + (file_sha256(driver) if driver.is_file() else b'missing') + b'\n')
+    return h.hexdigest()
+
+
+def env_reusable(env_out: Path, fingerprint: str):
+    """The manifest the last pack recorded, when its fingerprint matches and every part is still
+    there with the hash the manifest promises (checked, not trusted). None otherwise."""
+    manifest_path = env_out / 'environment.json'
+    if not manifest_path.is_file():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if manifest.get('schema') != ENV_SCHEMA or manifest.get('fingerprint') != fingerprint:
+        return None
+    parts = manifest.get('parts') or []
+    if {p.get('root') for p in parts} != set(ENV_PARTS):
+        return None
+    for p in parts:
+        f = env_out / p.get('name', '')
+        if not f.is_file() or f.stat().st_size != p.get('sizeBytes') or file_sha256(f) != p.get('sha256'):
+            return None
+    return manifest
+
+
+def _pack_one(tar: tarfile.TarFile, root: str, out: Path) -> int:
+    """One part's trees into the archive (the same layout the single archive has, so the app
+    unpacks a part with the same roots map). The bytes it holds unpacked are returned."""
+    if root == 'rootfs':
+        return add_tarball(tar, out / 'rootfs.pkg', 'rootfs')
+    if root == 'tool':
+        size = add_tree(tar, out / 'tool', 'tool')
+        # the toolchain: the compiler and the .NET runtime, the one folder the porter's own tools live in
+        size += add_tree(tar, out / 'toolchain', 'tool/toolchain')
+        size += add_tarball(tar, out / 'dotnet.pkg', 'tool/toolchain/dotnet')
+        return size
+    if root == 'agent':
+        return add_tree(tar, out / 'agent', 'agent')
+    raise SystemExit(f'android-apk: no such environment part: {root}')
+
+
+def environment_parts(out: Path, env_out: Path, apk: Path, fingerprint: str) -> dict:
+    """Packs the environment in three parts and writes the manifest that says what they are.
+    The manifest goes to the parts' own folder (what a release carries beside the parts) and to
+    the app's assets (what the APK carries, so the app knows what to download). The stamp is
+    made from the parts, so a part that changed changes the stamp and the phone rebuilds.
+    The gzip header carries no timestamp (mtime=0): the same trees give the same bytes, so the
+    same environment gives the same stamp on the next build too."""
+    env_out.mkdir(parents=True, exist_ok=True)
+    apk.mkdir(parents=True, exist_ok=True)
+    parts = []
+    for root in ENV_PARTS:
+        archive = env_out / env_part_name(root)
+        with archive.open('wb') as raw, \
+                gzip.GzipFile(filename='', mode='wb', fileobj=raw, compresslevel=6, mtime=0) as gz, \
+                tarfile.open(fileobj=gz, mode='w') as tar:
+            unpacked = _pack_one(tar, root, out)
+        part = {'root': root, 'name': archive.name, 'sha256': file_sha256(archive),
+                'sizeBytes': archive.stat().st_size, 'unpackedBytes': unpacked}
+        parts.append(part)
+        print(f'   {archive.name} ({part["sizeBytes"] / 2**20:.0f} MB packed, '
+              f'{unpacked / 2**20:.0f} MB unpacked), sha256 {part["sha256"][:16]}')
+    manifest = {'schema': ENV_SCHEMA,
+                'stamp': combined_stamp(parts),
+                'appVersion': app_version(),
+                'totalPackedBytes': sum(p['sizeBytes'] for p in parts),
+                'totalUnpackedBytes': sum(p['unpackedBytes'] for p in parts),
+                'parts': parts,
+                'fingerprint': fingerprint}
+    text = json.dumps(manifest, indent=2) + '\n'
+    (env_out / 'environment.json').write_text(text, encoding='utf-8')
+    (apk / 'environment.json').write_text(text, encoding='utf-8')
+    (env_out / ENV_REUSED_MARKER).unlink(missing_ok=True)
+    print(f'>> the environment in three parts: {manifest["totalPackedBytes"] / 2**20:.0f} MB '
+          f'({manifest["totalUnpackedBytes"] / 2**20:.0f} MB unpacked), stamp {manifest["stamp"][:16]}')
+    return manifest
+
+
+def stage_font(apk: Path) -> None:
+    """The overlay's pixel font (front_android.c asset('font/ui.bin'), upstream pipeline.ui_font_assets): without it
+    the pause menu draws Latin-1 only and the Chinese/Japanese/Korean labels come out as boxes"""
     font_d = REPO / 'nxnative/dm/third_party/fusion-pixel-font'
     ui_font = font_d / 'fusion-pixel-12px-proportional-zh_tw.nxpf'
     if not ui_font.is_file(): raise SystemExit(f'{ui_font} is missing (the overlay menu would draw Chinese as boxes)')
@@ -571,7 +774,73 @@ def main():
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(lic, dst)
 
-    payload = Path(a.payload) if a.payload else cache / 'payload-arm64.tar.gz'
+
+def refresh_slim_assets(apk: Path, env_out: Path, cache: Path) -> None:
+    """The small build's assets, without staging the environment again: the manifest (copied from
+    the parts' own folder), the profiles' manifest, the font and the drivers. The parts are
+    reused, so nothing here needs the staged tree. The assets folder is cleared first: a
+    payload.pkg a bundled build left there would otherwise ride along, silently, in the
+    small APK."""
+    shutil.rmtree(apk, ignore_errors=True)
+    apk.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(env_out / 'environment.json', apk / 'environment.json')
+    profiles_manifest, _ = cut_profiles(REPO / 'nxnative/dm/games', profiles_out(cache))
+    (apk / 'profiles.json').write_text(json.dumps(profiles_manifest, indent=2) + '\n')
+    stage_font(apk)
+    driver_archive(cache, apk / 'drivers')
+
+
+def payload_file(a, cache: Path) -> Path:
+    """The nixport payload tarball this build trims (the fingerprint reads it)"""
+    return Path(a.payload) if a.payload else cache / 'payload-arm64.tar.gz'
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--out', required=True, help="the working tree: the tool's tree is staged there")
+    ap.add_argument('--apk-out', required=True, help="what the Gradle build takes as the app's assets")
+    ap.add_argument('--finalize', action='store_true', help='pack the environment again after the runtime tools have been staged')
+    ap.add_argument('--env-out', default='', help='pack the environment as three separate parts into this folder (the APK stays small) instead of one archive into the APK')
+    ap.add_argument('--force-env', action='store_true', help='pack the environment parts again whatever the fingerprint says')
+    ap.add_argument('--payload', default='')
+    ap.add_argument('--toolchain', default='')
+    ap.add_argument('--cache', default='')
+    ap.add_argument('--no-wheels', action='store_true')
+    a = ap.parse_args()
+    out = Path(a.out); apk = Path(a.apk_out)
+    cache = Path(a.cache or (Path(__file__).resolve().parent / '.cache'))
+    if a.finalize:
+        if a.env_out:
+            # the C# tools and the driver's hooks joined the tool's tree: the parts are packed
+            # (with them in it), and the manifest says what they are
+            if not (out / 'tool').is_dir():
+                raise SystemExit('android-apk: nothing is staged (run build_assets.py --env-out without --finalize first)')
+            environment_parts(out, Path(a.env_out), apk,
+                              env_fingerprint(payload_file(a, cache), cache))
+            return 0
+        # the C# tools and the driver's hooks joined the tool's tree: the archive is packed again
+        size = payload_archive(out, apk)
+        payload_manifest(apk, size, MODULES if not a.no_wheels else [])
+        return 0
+    if a.env_out and not a.force_env:
+        # the environment is unchanged since the last pack: the parts are reused, the APK
+        # stays small, and nothing is staged (the C# tools and the hooks are already in them)
+        fingerprint = env_fingerprint(payload_file(a, cache), cache)
+        if env_reusable(Path(a.env_out), fingerprint) is not None:
+            refresh_slim_assets(apk, Path(a.env_out), cache)
+            (Path(a.env_out) / ENV_REUSED_MARKER).write_text(fingerprint + '\n', encoding='utf-8')
+            print(f'>> the environment is unchanged ({fingerprint[:16]}): the parts are reused, the APK stays small')
+            return 0
+    if a.env_out:
+        (Path(a.env_out) / ENV_REUSED_MARKER).unlink(missing_ok=True)
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    shutil.rmtree(apk, ignore_errors=True)
+    apk.mkdir(parents=True)
+
+    stage_font(apk)
+
+    payload = payload_file(a, cache)
     if not payload.exists(): raise SystemExit(f'{payload} is missing (fetch it from the nixport payload release)')
 
     tool = out / 'tool'
@@ -657,6 +926,13 @@ def main():
     profiles_manifest, profiles_zip = cut_profiles(REPO / 'nxnative/dm/games', profiles_out(cache))
     (apk / 'profiles.json').write_text(json.dumps(profiles_manifest, indent=2) + '\n')
 
+    if a.env_out:
+        # the parts are packed at --finalize (the C# tools and the driver's hooks join the
+        # tree first); the APK's assets already hold the profiles' manifest, the font and
+        # the drivers, and the manifest joins them at --finalize
+        print(f'>> the environment is staged: run again with --finalize to pack the parts into {a.env_out}')
+        print(f'>> the app\'s assets at {apk}')
+        return 0
     size = payload_archive(out, apk)
     payload_manifest(apk, size, MODULES if not a.no_wheels else [])
     print(f'>> the app\'s assets at {apk}')

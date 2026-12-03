@@ -2,6 +2,12 @@
 //
 // The app is a shell: it unpacks the environment (the rootfs from the nixport payload, the toolchain and the
 // tool's own tree) into its files folder, and runs the porter inside it. The UI is Android's own.
+//
+// The environment travels in parts since the split (item 5): the APK is small and carries only the
+// environment's manifest (assets/environment.json, a few hundred bytes); the parts themselves
+// (environment-rootfs.pkg, environment-tool.pkg, environment-agent.pkg) are release assets the app
+// downloads, checks and unpacks on its first start. A build with --bundle-payload still packs the
+// whole environment into the APK as payload.pkg, the old way.
 plugins {
     id("com.android.application")
     // The Compose compiler: from Kotlin 2.0 it is a plugin of its own
@@ -10,9 +16,12 @@ plugins {
     id("com.google.dagger.hilt.android")
 }
 
-// The payload (the environment in one archive, the driver) is built by packaging/android-apk/build_assets.py and
+// The payload (the environment in parts, the driver) is built by packaging/android-apk/build_assets.py and
 // staged outside the source tree: it is a few hundred megabytes and not committed. The working tree the build
-// stages the tool's tree in is .cache/assets; what goes into the APK is .cache/apk-assets.
+// stages the tool's tree in is .cache/assets; what goes into the APK is .cache/apk-assets — normally only the
+// environment's manifest (environment.json) and the small assets (the profiles' manifest, the font, the
+// drivers), not the parts themselves: those are release assets, and the app downloads them. A build with
+// --bundle-payload packs the whole environment into .cache/apk-assets as payload.pkg instead.
 val assetsDir = rootProject.layout.projectDirectory.dir("../packaging/android-apk/.cache/apk-assets")
 
 // The Vulkan driver loader (libadrenotools.so), built by packaging/android-apk/build_adrenotools.py and staged
@@ -89,9 +98,11 @@ android {
         getByName("main") {
             // The list of the games the porter knows: copied into the assets by the task above
             assets.srcDir(gameListAssets.get().asFile)
-            // The payload (the environment in one archive, the driver): built by packaging/android-apk/build_assets.py.
+            // The payload (the environment's manifest, the driver): built by packaging/android-apk/build_assets.py.
             // -PnoPayload leaves it out: a quick build of the app itself, for a phone that already has the
             // environment unpacked (the unpacked tree is in the app's own folder, so it survives the update).
+            // Note it leaves the manifest out too: such a build cannot download an environment it does not
+            // have, so it is only for a phone whose environment is already there.
             if (!project.hasProperty("noPayload") && assetsDir.asFile.exists()) {
                 assets.directories.add(assetsDir.asFile.absolutePath)
             }
@@ -103,8 +114,9 @@ android {
         }
     }
 
-    // The payload is big: no compression of the assets that are already compressed (the environment's archive),
-    // and the whole thing is a single big blob the app unpacks on the first start.
+    // The payload is big in a bundled build: no compression of the assets that are already compressed (the
+    // environment's archive), and the whole thing is a single big blob the app unpacks on the first start.
+    // A small build carries no such blob (only the manifest), so this costs nothing there.
     androidResources {
         noCompress += listOf("gz", "so", "zip", "pkg")
     }

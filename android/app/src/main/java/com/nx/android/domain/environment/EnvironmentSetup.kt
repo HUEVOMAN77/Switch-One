@@ -12,11 +12,14 @@ interface EnvironmentSetup {
     fun needsRebuild(): Boolean
 
     /**
-     * Builds the environment again, with the archive the app carries.
+     * Builds the environment again, with the archive the app carries — or, when the app is a
+     * small build that carries only the environment's manifest, with the parts it downloads
+     * from the project's own releases (see [EnvParts]).
      *
      * @param onProgress how much of it is done (0-100)
+     * @param onPhase what the build is doing (downloading, checking, unpacking)
      */
-    fun rebuild(onProgress: (Int) -> Unit)
+    fun rebuild(onProgress: (Int) -> Unit, onPhase: (EnvPhase) -> Unit = {})
 
     /**
      * Rewrites the interpreter of the programs that are started in the guest (the compiler, the .NET runtime,

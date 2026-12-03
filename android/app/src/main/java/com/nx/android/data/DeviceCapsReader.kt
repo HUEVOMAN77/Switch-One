@@ -100,8 +100,8 @@ object DeviceCapsReader {
      * cara, y su resultado vive en la caché ([DeviceCapabilitiesStore]), así
      * que el teléfono se sondea una vez, no en cada pantalla. La sonda
      * Vulkan ([probeVulkan]) corre también aquí: si devuelve un JSON
-     * válido, llena los 7 campos de sonda (`vulkanExtensionsProbed`,
-     * `vulkanExtensions`, los 5 tri-estado), la clase del controlador
+     * válido, llena los 8 campos de sonda (`vulkanExtensionsProbed`,
+     * `vulkanExtensions`, los 6 tri-estado), la clase del controlador
      * (`vulkanDriverKind`) y la versión exacta (`vulkanVersion`, solo si la
      * sonda trae una `api` mayor que 0; si no, conserva la de
      * PackageManager). Si devuelve null o el JSON no se entiende, los
@@ -150,6 +150,7 @@ object DeviceCapsReader {
             imagelessFramebuffer = probe?.imagelessFramebuffer,
             bcCompression = probe?.bcCompression,
             astcCompression = probe?.astcCompression,
+            etc2Compression = probe?.etc2Compression,
             vulkanDriverKind = probe?.driver.orEmpty(),
             totalRamBytes = mem.totalMem,
             freeSpaceBytes = free,
@@ -191,6 +192,7 @@ object DeviceCapsReader {
             imagelessFramebuffer = probe?.imagelessFramebuffer,
             bcCompression = probe?.bcCompression,
             astcCompression = probe?.astcCompression,
+            etc2Compression = probe?.etc2Compression,
             vulkanDriverKind = probe?.driver.orEmpty(),
         ).fingerprint()
     }

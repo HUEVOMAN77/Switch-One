@@ -256,7 +256,7 @@ class MainActivity : ComponentActivity() {
                 val packDir = library.packDirOf(file)?.absolutePath
                 PortService.start(this, file.absolutePath, prefs.keys,
                                   cfg.touch, cfg.fps60, cfg.experimental, cfg.aliasHeadroom,
-                                  cfg.sharedFont, firmwareRepo.folder ?: "", cfg.mtReplay, packDir, cfg.lowMem)
+                                  cfg.sharedFont, firmwareRepo.folder ?: "", cfg.mtReplay, packDir, cfg.lowMem, cfg.allowDamaged, cfg.textureTranscode, vulkanDriver = cfg.vulkanDriver)
             } else {
                 toast(locale.str(R.string.builds_needs_storage)); askStorage()
             }
@@ -298,6 +298,12 @@ class MainActivity : ComponentActivity() {
         // Switch One: el contador de FPS del juego (prendido por defecto; Ajustes lo apaga)
         fpsCounter = { prefs.bool(PrefsStore.FPS_COUNTER, true) },
         onSetFpsCounter = { on -> prefs.put(PrefsStore.FPS_COUNTER, on) },
+        // Switch One: la búsqueda de traducciones y mods (prendida por defecto; Ajustes la apaga)
+        modSearchEnabled = { prefs.bool(PrefsStore.MODSEARCH_ENABLED, true) },
+        onSetModSearchEnabled = { on -> prefs.put(PrefsStore.MODSEARCH_ENABLED, on) },
+        // Switch One: el precaché de shaders tras el porteo (prendido por defecto; Ajustes lo apaga)
+        precacheEnabled = { prefs.bool(PrefsStore.PRECACHE_ENABLED, true) },
+        onSetPrecacheEnabled = { on -> prefs.put(PrefsStore.PRECACHE_ENABLED, on) },
         onShareBuildLog = { id ->
             lifecycleScope.launch {
                 val session = port.history.firstOrNull { it.id == id }

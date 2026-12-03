@@ -69,6 +69,9 @@ data class GameEntry(
  */
 const val ALIAS_AUTO = -1
 
+/** [GameConfig.vulkanDriver] == "system"：el controlador del dispositivo aunque el perfil pida Turnip (`--vulkan-driver system`). */
+const val VULKAN_DRIVER_SYSTEM = "system"
+
 data class GameConfig(
     val touch: Boolean = false,
     val fps60: Boolean = false,
@@ -82,12 +85,25 @@ data class GameConfig(
     val lowMem: Boolean = false,
     /** 允许损坏的文件：NSP 里某个文件没通过 NCA 的哈希检查时，移植器把它照原样写下来而不是停下（不修补它；游戏可能在玩的时候失败） */
     val allowDamaged: Boolean = false,
+    /** Transcodificar texturas BC a ASTC o ETC2 en vez de decodificarlas por CPU: el paquete le pide al host (DM_VK_TEX_TRANSCODE=1 en env.txt) que las transcodifique al jugar, con el formato que el controlador activo soporte (ASTC primero, ETC2 si no hay ASTC). Solo sirve para un juego que dibuja con NVN y solo en una GPU sin compresión BC; apagado por defecto (opt-in). Todavía no cambia nada al jugar: el host no tiene transcodificador (nxnative/dm/gfx/tex/nvn_transcode.h es el punto de inserción), así que BC se sigue decodificando por CPU hasta que llegue */
+    val textureTranscode: Boolean = false,
+    /**
+     * El controlador Vulkan que se empaqueta en el port (ítem 3 de
+     * rendimiento: lo preselecciona el auto-perfil por hardware, el jugador
+     * lo puede cambiar a mano en la tarjeta): "" = Auto (no se pasa
+     * `--vulkan-driver`: decide el perfil del juego / el porter);
+     * "system" = el controlador del dispositivo aunque el perfil pida Turnip;
+     * si no, la ruta absoluta de la .so de un Turnip instalado
+     * (`--vulkan-driver <ruta>`). Auto es lo de siempre: una configuración
+     * vieja sin este campo se lee como Auto y el port no cambia.
+     */
+    val vulkanDriver: String = "",
 )
 
 /**
  * 按游戏配置的存取：JSON 一个游戏一条。纯值，不碰 Android，测试跑在 JVM 上。
  * 旧版本存下的配置没有 "alias" 这一项，读出来是 Auto，构建行为与那时一致；
- * "font" / "mt" / "lowmem" / "damaged" 同样是新加的，老配置读出来是"没填 / 关"。
+ * "font" / "mt" / "lowmem" / "damaged" / "tex" / "vkd" 同样是新加的，老配置读出来是"没填 / 关 / Auto"。
  * 固件不是按游戏的：它是整机级的一份（环境里导入，移植时统一带上），所以不在这里。
  */
 object GameConfigJson {
@@ -97,10 +113,13 @@ object GameConfigJson {
         .put("alias", c.aliasHeadroom)
         .put("font", c.sharedFont).put("mt", c.mtReplay)
         .put("lowmem", c.lowMem).put("damaged", c.allowDamaged)
+        .put("tex", c.textureTranscode)
+        .put("vkd", c.vulkanDriver)
 
     fun decode(o: JSONObject): GameConfig = GameConfig(
         o.optBoolean("touch"), o.optBoolean("fps60"), o.optBoolean("exp"), o.optInt("alias", ALIAS_AUTO),
-        o.optString("font", ""), o.optBoolean("mt", false), o.optBoolean("lowmem", false), o.optBoolean("damaged", false))
+        o.optString("font", ""), o.optBoolean("mt", false), o.optBoolean("lowmem", false), o.optBoolean("damaged", false),
+        o.optBoolean("tex", false), o.optString("vkd", ""))
 }
 
 /** Moves filename-keyed legacy options to title IDs once the library can identify their games. */

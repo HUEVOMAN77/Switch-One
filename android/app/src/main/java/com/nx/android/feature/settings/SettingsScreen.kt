@@ -392,6 +392,8 @@ private fun AboutSection(ob: OnboardingState, update: UpdateViewModel, actions: 
     var showFpsOn by remember { mutableStateOf(actions.fpsCounter()) }
     // Switch One: la búsqueda de traducciones y mods (Fase 7 de "Fases 1 a 10", Parte B). Prendida por defecto.
     var modSearchOn by remember { mutableStateOf(actions.modSearchEnabled()) }
+    // Switch One: el precaché de sombreadores tras el porteo (ítem 2 de rendimiento). Prendido por defecto.
+    var precacheOn by remember { mutableStateOf(actions.precacheEnabled()) }
 
     // 版本号点一下去 GitHub 仓库
     InfoRow(title = stringResource(R.string.set_version), value = actions.version(), onClick = { openRepo(ctx) })
@@ -443,6 +445,20 @@ private fun AboutSection(ob: OnboardingState, update: UpdateViewModel, actions: 
         onChange = { on ->
             actions.onSetModSearchEnabled(on)
             modSearchOn = on
+        },
+    )
+    // Switch One: el precaché de sombreadores tras el porteo (ítem 2 de
+    // rendimiento): al terminar un porteo el juego queda en precalentar sus
+    // sombreadores al inicio, para que la segunda vez vaya con menos tirones.
+    // Apagarlo aquí deja los porteos nuevos como antes; por juego es el ajuste
+    // de Sombreadores en el detalle.
+    SwitchRow(
+        title = stringResource(R.string.set_precache_title),
+        checked = precacheOn,
+        note = stringResource(R.string.set_precache_note),
+        onChange = { on ->
+            actions.onSetPrecacheEnabled(on)
+            precacheOn = on
         },
     )
     ActionRow(

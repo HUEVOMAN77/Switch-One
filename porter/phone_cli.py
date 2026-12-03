@@ -75,6 +75,12 @@ def _parser():
     po.add_argument('--allow-damaged', action='store_true',
                     help='a damaged NSP (files failing the NCA hash check): write them as read and go on instead of stopping (it does not repair '
                          'the file; the game may fail when played)')
+    po.add_argument('--texture-transcode', action='store_true',
+                    help='transcode BC textures to ASTC or ETC2 instead of decoding them on the CPU: the pack asks the host (DM_VK_TEX_TRANSCODE=1 '
+                         'in env.txt) and the host picks the format from the active driver\'s features at run time (ASTC first, ETC2 if there is '
+                         'no ASTC). Only for a game that renders with NVN; an OpenGL game uses the device\'s own driver and the request is '
+                         'ignored. It changes nothing yet: the host has no transcoder (nxnative/dm/gfx/tex/nvn_transcode.h is the seam), so BC '
+                         'still decodes on the CPU until one lands')
     po.add_argument('--jobs', type=int, default=os.cpu_count() or 8)
     po.add_argument('--progress', default='auto', choices=('auto', 'bar', 'lines', 'json', 'off'), help='json: one JSON event per line, for the GUI')
     rt = sub.add_parser('rebuild-runtime', help='rebuild a pack runtime without the original game files')

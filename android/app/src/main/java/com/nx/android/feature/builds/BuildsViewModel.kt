@@ -14,10 +14,20 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import com.nx.android.domain.porting.PortPhase
 import com.nx.android.domain.BuildOptions
+import com.nx.android.domain.BootLedgerRepository
+import com.nx.android.domain.ConfigSelector
+import com.nx.android.domain.DeviceCapabilities
 import com.nx.android.domain.GameConfig
 import com.nx.android.domain.GameInfo
 import com.nx.android.domain.GameInspector
+import com.nx.android.domain.MemorySnapshot
+import com.nx.android.domain.VULKAN_DRIVER_SYSTEM
+import com.nx.android.domain.drivers.Driver
+import com.nx.android.domain.library.GameTechnicalProfileRepository
+import com.nx.android.data.DeviceCapabilitiesStore
+import com.nx.android.data.MemoryReader
 import com.nx.android.data.PrefsStore
+import com.nx.android.data.drivers.Drivers
 import com.nx.android.data.porting.BuildSessionRepository
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
@@ -47,6 +57,8 @@ data class BuildsUiState(
 enum class BuildsNotice {
     /** The game has no profile for Android: the experimental port is ticked and the player is told why. */
     EXPERIMENTAL_AUTO,
+    /** The hardware auto-profile was applied to this game (first port): the player is told what changed. */
+    AUTO_PROFILE_APPLIED,
 }
 
 @HiltViewModel
@@ -56,6 +68,8 @@ class BuildsViewModel @Inject constructor(
     private val sessions: BuildSessionRepository,
     inspector: GameInspector,
     private val prefs: PrefsStore,
+    private val profileRepository: GameTechnicalProfileRepository,
+    private val bootLedgerRepository: BootLedgerRepository,
     private val envCheck: EnvCheckState,
     @ApplicationContext app: Context,
     paths: AppPaths,
@@ -85,6 +99,18 @@ class BuildsViewModel @Inject constructor(
     var preparedConfigWasMissing by mutableStateOf(false)
         private set
     var preparing by mutableStateOf(false)
+        private set
+
+    /** Los controladores Vulkan instalados (Turnip): la lista del auto-perfil y de la fila de controlador. */
+    val installedDrivers: List<Driver> =
+        runCatching { Drivers.list(app) }.getOrDefault(emptyList())
+
+    /** El auto-perfil por hardware del juego abierto (null hasta que el porter lo lea). */
+    var autoProfile by mutableStateOf<ConfigSelector.PortDecision?>(null)
+        private set
+
+    /** El Title ID para el que se calculó [autoProfile] ("" = todavía sin leer). */
+    var autoProfileTitleId by mutableStateOf("")
         private set
 
     /** What the selected game file holds (the porter's own reading of it) */
@@ -158,6 +184,9 @@ class BuildsViewModel @Inject constructor(
      * The game the porter has no profile for: the port can only run as an experimental one, so the option is
      * ticked for the player and the reason is given. The choice is written to the game's own options, so the
      * library's panel and the next build say the same.
+     *
+     * Después, el auto-perfil por hardware (ítem 3 de rendimiento): controlador, alias, multihilo, poca
+     * memoria y preajuste con resolución ([applyAutoProfile]).
      */
     private fun applyProfile(info: GameInfo?) {
         if (info == null) return
@@ -169,11 +198,160 @@ class BuildsViewModel @Inject constructor(
         // borraría la foto del registro en ese último caso: configOf devuelve
         // los globales viejos cuando no hay nada guardado, y el auto-tick
         // los escribiría de vuelta perdiendo las opciones del porteo anterior.
-        val config = if (library.hasConfig(file)) library.configOf(file) else preparedConfig ?: library.configOf(file)
-        val updated = BuildOptions.withExperimental(config, info) ?: return
+        // Se lee ANTES del tick experimental: ese tick ya escribe en
+        // lib.setConfig, y después de él hasConfig es true aunque antes no
+        // hubiera nada guardado (el auto-perfil lo necesita saber).
+        val hadSavedConfig = library.hasConfig(file)
+        val hadPreparedConfig = preparedConfig != null
+        val config = if (hadSavedConfig) library.configOf(file) else preparedConfig ?: library.configOf(file)
+        val updated = BuildOptions.withExperimental(config, info)
+        if (updated != null) {
+            library.setConfig(file, updated)
+            preparedConfig = updated
+            notice = BuildsNotice.EXPERIMENTAL_AUTO
+            noticeSeq++
+        }
+        applyAutoProfile(
+            info, file, updated ?: config,
+            experimentalApplied = updated != null,
+            firstPort = !hadSavedConfig && !hadPreparedConfig,
+        )
+    }
+
+    /**
+     * El auto-perfil por hardware (ítem 3 de rendimiento): qué controlador
+     * Vulkan se empaqueta, qué alias, si va multihilo y poca memoria, y qué
+     * preajuste con resolución conviene para ESTE juego en ESTE teléfono
+     * ([ConfigSelector.portProfile], puro y probado en la JVM).
+     *
+     * Solo se APLICA en el primer port del juego: sin opciones guardadas y
+     * sin foto del reintento. Con algo guardado (o con foto), las opciones del
+     * jugador son su última palabra y el auto-perfil solo se muestra en la
+     * tarjeta, con el botón "Aplicar recomendación" ([applyAutoProfileNow]).
+     * Así un reintento nunca pisa el interruptor que el jugador prendió a mano
+     * (la misma regla del arreglo del reintento).
+     *
+     * El preajuste recomendado se guarda como perfil técnico del juego solo
+     * cuando todavía no hay uno guardado: el applier que lo escribe en el
+     * paquete no se toca (corre al lanzar, como hoy).
+     */
+    private fun applyAutoProfile(
+        info: GameInfo, file: File, base: GameConfig,
+        experimentalApplied: Boolean, firstPort: Boolean,
+    ) {
+        val decision = computeAutoProfile(info)
+        autoProfile = decision
+        autoProfileTitleId = info.titleId
+        if (!firstPort) return
+        val updated = base.copy(
+            vulkanDriver = when (decision.driver) {
+                ConfigSelector.PortDriver.TURNIP -> decision.driverLibraryPath
+                ConfigSelector.PortDriver.SYSTEM -> VULKAN_DRIVER_SYSTEM
+                ConfigSelector.PortDriver.AUTO -> ""
+            },
+            mtReplay = decision.mtReplay,
+            lowMem = decision.lowMem,
+        )
+        // aliasHeadroom: la decisión siempre es Auto y el porter ya decide
+        // (8 GB versión no probada, 0 probada): no se toca lo de la base.
         library.setConfig(file, updated)
         preparedConfig = updated
-        notice = BuildsNotice.EXPERIMENTAL_AUTO
-        noticeSeq++
+        saveRecommendedPreset(info.titleId, decision)
+        // Un solo aviso por llamada: si el tick experimental ya avisó, el
+        // auto-perfil se aplicó igual pero no pisa su aviso (la tarjeta lo
+        // muestra de todas formas).
+        if (!experimentalApplied) {
+            notice = BuildsNotice.AUTO_PROFILE_APPLIED
+            noticeSeq++
+        }
+    }
+
+    /**
+     * El jugador toca "Aplicar recomendación" en la tarjeta: la decisión del
+     * auto-perfil pasa a ser la configuración del juego (y se guarda, así la
+     * tarjeta y el próximo "Portar de nuevo" dicen lo mismo). El preajuste
+     * recomendado se guarda como perfil técnico solo si todavía no hay uno.
+     */
+    fun applyAutoProfileNow(file: File, current: GameConfig): GameConfig? {
+        val decision = autoProfile ?: return null
+        val updated = current.copy(
+            vulkanDriver = when (decision.driver) {
+                ConfigSelector.PortDriver.TURNIP -> decision.driverLibraryPath
+                ConfigSelector.PortDriver.SYSTEM -> VULKAN_DRIVER_SYSTEM
+                ConfigSelector.PortDriver.AUTO -> ""
+            },
+            aliasHeadroom = decision.aliasHeadroom,
+            mtReplay = decision.mtReplay,
+            lowMem = decision.lowMem,
+        )
+        library.setConfig(file, updated)
+        preparedConfig = updated
+        saveRecommendedPreset(autoProfileTitleId, decision)
+        return updated
+    }
+
+    /** Guarda el preajuste recomendado como perfil técnico, solo si todavía no hay uno guardado. */
+    private fun saveRecommendedPreset(titleId: String, decision: ConfigSelector.PortDecision) {
+        if (titleId.isEmpty()) return
+        if (runCatching { profileRepository.has(titleId) }.getOrDefault(true)) return
+        runCatching {
+            val current = profileRepository.profileFor(titleId)
+            profileRepository.save(current.withPreset(decision.runtime.preset))
+        }
+    }
+
+    /**
+     * El auto-perfil de este juego en este teléfono: las capacidades cacheadas
+     * (GPU por GLES, Vulkan exacto y sonda P2, pantalla, Turnip instalados),
+     * la memoria de ahora, el historial de arranques y el perfil técnico del
+     * juego. Cada lectura va con red: lo que no se puede leer queda en su
+     * neutro y la decisión lo trata como "no se sabe".
+     *
+     * La primera lectura de las capacidades puede sondear el teléfono (la
+     * sonda GLES, cara); después vive en la caché, como en el detalle del
+     * juego ([DeviceCapabilitiesStore]).
+     */
+    private fun computeAutoProfile(info: GameInfo): ConfigSelector.PortDecision {
+        val caps = runCatching { DeviceCapabilitiesStore(prefs).get(app) }
+            .getOrDefault(DeviceCapabilities())
+        val live = runCatching { MemoryReader.read(app) }.getOrNull()
+        val memory = MemorySnapshot(
+            availRamBytes = live?.availRamBytes ?: 0L,
+            totalRamBytes = live?.totalRamBytes ?: caps.totalRamBytes,
+            lowMemory = live?.lowMemory ?: false,
+            freeSpaceBytes = live?.freeSpaceBytes ?: caps.freeSpaceBytes,
+        )
+        val titleId = info.titleId
+        val profile = titleId.takeIf { it.isNotEmpty() }?.let { library.profileOf(it) }
+        val technical = titleId.takeIf { it.isNotEmpty() }?.let {
+            runCatching { profileRepository.profileFor(it, info.packVersion) }.getOrNull()
+        }
+        val boot = titleId.takeIf { it.isNotEmpty() }?.let {
+            runCatching { bootLedgerRepository.entryFor(it) }.getOrNull()
+        }
+        // Turnip instalados: el integrado primero (es el que trae la app),
+        // luego por nombre. El primero de la lista es el que se empaqueta.
+        val turnips = installedDrivers.sortedWith(
+            compareByDescending<Driver> { it.name == Drivers.SHIPPED_NAME }
+                .thenBy { it.label.lowercase() }
+        ).map { ConfigSelector.PortTurnipDriver(it.label, it.library.absolutePath) }
+        return ConfigSelector.portProfile(
+            ConfigSelector.PortInput(
+                gpuFamily = caps.gpuFamily,
+                vulkanVersion = caps.vulkanVersion,
+                vulkanProbed = caps.vulkanExtensionsProbed,
+                dynamicRendering = caps.dynamicRendering,
+                imagelessFramebuffer = caps.imagelessFramebuffer,
+                turnipDrivers = turnips,
+                memory = memory,
+                cpuCores = Runtime.getRuntime().availableProcessors(),
+                screenWidthPx = caps.screenWidthPx,
+                screenHeightPx = caps.screenHeightPx,
+                boot = boot,
+                currentProfile = technical,
+                profileRequiresVulkan13 = profile?.requires?.contains("vulkan13") == true,
+                profileGraphics = profile?.graphics.orEmpty(),
+            )
+        )
     }
 }

@@ -58,6 +58,8 @@ class PortService : Service() {
         const val MT = "mt";
         const val LOW_MEM = "lowmem"
         const val DAMAGED = "damaged"
+        const val TEX = "tex"
+        const val VKD = "vulkanDriver"
         const val PACK_DIR = "packDir"
         // The Intent's extras: the port's parameters, handed over from the UI to the service
         // Intent 的 extra：移植的参数，从界面交到服务手里
@@ -73,6 +75,8 @@ class PortService : Service() {
             packDir: String? = null,
             lowMem: Boolean = false,
             allowDamaged: Boolean = false,
+            textureTranscode: Boolean = false,
+            vulkanDriver: String = "",
         ) {
             val i = Intent(ctx, PortService::class.java)
                 .setAction(ACTION_START)
@@ -84,6 +88,8 @@ class PortService : Service() {
             if (mtReplay) i.putExtra(MT, true)
             if (lowMem) i.putExtra(LOW_MEM, true)
             if (allowDamaged) i.putExtra(DAMAGED, true)
+            if (textureTranscode) i.putExtra(TEX, true)
+            if (vulkanDriver.isNotBlank()) i.putExtra(VKD, vulkanDriver)
             if (!packDir.isNullOrBlank()) i.putExtra(PACK_DIR, packDir)
             ContextCompat.startForegroundService(ctx, i)
         }
@@ -161,6 +167,8 @@ class PortService : Service() {
             mtReplay = intent.getBooleanExtra(MT, false),
             lowMem = intent.getBooleanExtra(LOW_MEM, false),
             allowDamaged = intent.getBooleanExtra(DAMAGED, false),
+            textureTranscode = intent.getBooleanExtra(TEX, false),
+            vulkanDriver = intent.getStringExtra(VKD) ?: "",
         )
         val began = try { operations.beginBuild(game, cfg) } catch (e: Exception) {
             AppLog.line("[RED] Build history could not be saved: ${e.message}")
@@ -195,6 +203,8 @@ class PortService : Service() {
                 intent.getBooleanExtra(MT, false), intent.getStringExtra(PACK_DIR),
                 intent.getBooleanExtra(LOW_MEM, false),
                 intent.getBooleanExtra(DAMAGED, false),
+                intent.getBooleanExtra(TEX, false),
+                intent.getStringExtra(VKD) ?: "",
             ) {
                 handler.post {
                     if (runner === taskRunner) {

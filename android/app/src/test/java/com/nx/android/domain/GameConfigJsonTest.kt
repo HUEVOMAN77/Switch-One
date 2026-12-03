@@ -43,6 +43,33 @@ class GameConfigJsonTest {
         assertTrue(back.mtReplay)
     }
 
+    /** El controlador Vulkan del port (ítem 3 de rendimiento): Auto, "system" o la ruta de un Turnip */
+    @Test
+    fun `a fresh config carries no driver override`() {
+        assertEquals("", GameConfig().vulkanDriver)
+    }
+
+    @Test
+    fun `the driver choice survives the round trip`() {
+        val system = GameConfig(vulkanDriver = "system")
+        assertEquals(system, GameConfigJson.decode(GameConfigJson.encode(system)))
+        val turnip = GameConfig(
+            vulkanDriver = "/data/user/0/com.nx.android/files/drivers/Turnip_Gen8_V39/libvulkan_freedreno.so"
+        )
+        assertEquals(turnip, GameConfigJson.decode(GameConfigJson.encode(turnip)))
+        assertEquals(
+            "/data/user/0/com.nx.android/files/drivers/Turnip_Gen8_V39/libvulkan_freedreno.so",
+            GameConfigJson.decode(GameConfigJson.encode(turnip)).vulkanDriver,
+        )
+    }
+
+    @Test
+    fun `an old config without the driver key reads as Auto`() {
+        val old = JSONObject().put("touch", true).put("alias", 8)
+        val c = GameConfigJson.decode(old)
+        assertEquals("", c.vulkanDriver)
+    }
+
     @Test
     fun `an old config without the new keys reads as unset`() {
         val old = JSONObject().put("touch", true).put("alias", 8)
@@ -51,6 +78,8 @@ class GameConfigJsonTest {
         assertFalse(c.mtReplay)
         assertFalse(c.lowMem)
         assertFalse(c.allowDamaged)
+        assertEquals("", c.vulkanDriver)
+        assertFalse(c.textureTranscode)
         assertEquals(8, c.aliasHeadroom)
     }
 
@@ -61,6 +90,7 @@ class GameConfigJsonTest {
         assertFalse(c.mtReplay)
         assertFalse(c.lowMem)
         assertFalse(c.allowDamaged)
+        assertFalse(c.textureTranscode)
     }
 
     /** Permitir archivo dañado: apagado por defecto, y se guarda por juego como las demás opciones */
@@ -84,6 +114,20 @@ class GameConfigJsonTest {
         val back = GameConfigJson.decode(GameConfigJson.encode(c))
         assertEquals(c, back)
         assertTrue(back.lowMem)
+    }
+
+    /** Transcodificar texturas BC: apagado por defecto (opt-in), y se guarda por juego como las demás opciones */
+    @Test
+    fun `a fresh config does not transcode textures`() {
+        assertFalse(GameConfig().textureTranscode)
+    }
+
+    @Test
+    fun `transcoding textures survives the round trip`() {
+        val c = GameConfig(textureTranscode = true)
+        val back = GameConfigJson.decode(GameConfigJson.encode(c))
+        assertEquals(c, back)
+        assertTrue(back.textureTranscode)
     }
 
     @Test

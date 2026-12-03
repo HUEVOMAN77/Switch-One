@@ -24,8 +24,8 @@
 //   - nxnative/dm/android/gfx_vk_core.c (vk_init): la detección de funciones
 //     se espeja tal cual — dynamic rendering / timeline / imageless valen por
 //     núcleo 1.2/1.3 O por sus extensiones KHR en 1.1/1.2 (promo12[]/promo13[]),
-//     BC/ASTC salen de features.textureCompressionBC /
-//     textureCompressionASTC_LDR (:333), y el die() de :306 es lo que la
+//     BC/ASTC/ETC2 salen de features.textureCompressionBC /
+//     textureCompressionASTC_LDR / textureCompressionETC2 (:333), y el die() de :306 es lo que la
 //     sonda permite predecir sin lanzar el juego.
 //   - nxnative/dm/android/gfx_vk_quirks.c (vk_driver_kind,
 //     vk_quirks_init): la clase del controlador y la guarda de
@@ -368,6 +368,7 @@ static char *probe_json(void) {
                            has_ext(ext, ne, "VK_KHR_create_renderpass2"));
     int bc = ff.features.textureCompressionBC != 0;
     int astc = ff.features.textureCompressionASTC_LDR != 0;
+    int etc2 = ff.features.textureCompressionETC2 != 0;
 
     const char *kind = has_dp
         ? driver_kind(drv.driverID, drv.driverName, props.properties.deviceName)
@@ -402,11 +403,11 @@ static char *probe_json(void) {
     ok &= jbuf_puts(&b, "],");
     ok &= jbuf_printf(&b,
         "\"dynamicRendering\":%s,\"timelineSemaphore\":%s,"
-        "\"imagelessFramebuffer\":%s,\"bcCompression\":%s,\"astcCompression\":%s,"
+        "\"imagelessFramebuffer\":%s,\"bcCompression\":%s,\"astcCompression\":%s,\"etc2Compression\":%s,"
         "\"maxImageDimension2D\":%u,\"maxMemoryAllocationCount\":%u}",
         dynrender ? "true" : "false", timeline ? "true" : "false",
         imageless ? "true" : "false", bc ? "true" : "false",
-        astc ? "true" : "false",
+        astc ? "true" : "false", etc2 ? "true" : "false",
         (unsigned)lim->maxImageDimension2D,
         (unsigned)lim->maxMemoryAllocationCount);
     if (!ok) {

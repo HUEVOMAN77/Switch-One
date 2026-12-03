@@ -691,6 +691,17 @@ class Misc(unittest.TestCase):
         src = Path(phone_port.__file__).read_text(encoding='utf-8')
         self.assertIn('nsp.ALLOW_DAMAGED = bool(o.allow_damaged)', src)   # the port sets the module global its extraction reads, and puts it back afterwards
 
+    def test_texture_transcode_option(self):   # --texture-transcode: off unless given; the phone CLI passes it to Options, and the port writes DM_VK_TEX_TRANSCODE=1 to env.txt only for a game that renders with NVN (an OpenGL game uses the device's own driver: no row). The porter does NOT transcode: the textures live inside the game's own RomFS archives, which no generic step opens; the pack only records the request for the host (nxnative/dm/gfx/tex/nvn_transcode.h is the seam, the transcoder itself is not in the host yet)
+        from porter import phone_cli
+        self.assertTrue(phone_cli._parser().parse_args(['port', 'x', '--texture-transcode']).texture_transcode)
+        self.assertFalse(phone_cli._parser().parse_args(['port', 'x']).texture_transcode)
+        self.assertFalse(phone_port.Options(Path(".")).texture_transcode)
+        self.assertTrue(phone_port.Options.from_args(phone_cli._parser().parse_args(['port', 'x', '--texture-transcode'])).texture_transcode)   # the phone CLI passes it on
+        self.assertNotIn('texture_transcode', pipeline.Options.__dataclass_fields__)   # the pipeline's own Options is untouched: the phone mode owns this switch
+        src = Path(phone_port.__file__).read_text(encoding='utf-8')
+        self.assertIn("'DM_VK_TEX_TRANSCODE=1'", src)   # the pack's env.txt asks the host to transcode BC textures at run time
+        self.assertIn('def texture_env(self)', src)   # the NVN gate lives there: an OpenGL game gets no row
+
     def test_no_menu_button_option(self):   # --no-menu-button (issue #397): off unless given; the port then writes DM_MENU_BUTTON=0 to env.txt (the drawn button honours it through dm_overlay_off; upstream's APK front reads it too, this line does not build it)
         from porter import cli
         self.assertTrue(cli._parser().parse_args(['port', 'x', '--no-menu-button']).no_menu_button)

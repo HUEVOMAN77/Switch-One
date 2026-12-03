@@ -18,7 +18,7 @@ import org.junit.Test
  * lanza. Las claves del JSON son los nombres de los campos, tal cual
  * (`api`, `driver`, `driverVersion`, `deviceName`, `extensions`,
  * `dynamicRendering`, `timelineSemaphore`, `imagelessFramebuffer`,
- * `bcCompression`, `astcCompression`, `maxImageDimension2D`,
+ * `bcCompression`, `astcCompression`, `etc2Compression`, `maxImageDimension2D`,
  * `maxMemoryAllocationCount`, `turnip`). La `api` viene como entero
  * empaquetado de Vulkan (0x00401000 = 1.1, 0x00403000 = 1.3), igual que
  * `CompatibilityCheck.VULKAN_1_1` / `VULKAN_1_3`.
@@ -48,6 +48,7 @@ class VulkanProbeResultTest {
           "imagelessFramebuffer": false,
           "bcCompression": true,
           "astcCompression": false,
+          "etc2Compression": true,
           "maxImageDimension2D": 16384,
           "maxMemoryAllocationCount": 4096,
           "turnip": {
@@ -62,6 +63,7 @@ class VulkanProbeResultTest {
             "imagelessFramebuffer": true,
             "bcCompression": true,
             "astcCompression": true,
+            "etc2Compression": true,
             "maxImageDimension2D": 16384,
             "maxMemoryAllocationCount": 4096
           }
@@ -92,6 +94,7 @@ class VulkanProbeResultTest {
         assertEquals(false, r.imagelessFramebuffer)
         assertEquals(true, r.bcCompression)
         assertEquals(false, r.astcCompression)
+        assertEquals(true, r.etc2Compression)
         assertEquals(16384, r.maxImageDimension2D)
         assertEquals(4096, r.maxMemoryAllocationCount)
 
@@ -105,6 +108,9 @@ class VulkanProbeResultTest {
         assertEquals(setOf("VK_KHR_dynamic_rendering"), turnip.extensions)
         assertEquals(true, turnip.dynamicRendering)
         assertEquals(true, turnip.imagelessFramebuffer)
+        assertEquals(true, turnip.bcCompression)
+        assertEquals(true, turnip.astcCompression)
+        assertEquals(true, turnip.etc2Compression)
         assertNull(turnip.turnip)
     }
 
@@ -125,9 +131,18 @@ class VulkanProbeResultTest {
         assertNull(r.imagelessFramebuffer)
         assertNull(r.bcCompression)
         assertNull(r.astcCompression)
+        assertNull(r.etc2Compression)
         assertEquals(0, r.maxImageDimension2D)
         assertEquals(0, r.maxMemoryAllocationCount)
         assertNull(r.turnip)
+    }
+
+    @Test
+    fun `la compresion etc2 se parsea como tri-estado`() {
+        assertEquals(true, parseVulkanProbeJson("""{"etc2Compression": true}""")!!.etc2Compression)
+        assertEquals(false, parseVulkanProbeJson("""{"etc2Compression": false}""")!!.etc2Compression)
+        assertNull(parseVulkanProbeJson("""{"etc2Compression": null}""")!!.etc2Compression)
+        assertNull(parseVulkanProbeJson("""{"bcCompression": true}""")!!.etc2Compression)
     }
 
     @Test
