@@ -104,6 +104,21 @@ jobs:
           name: nx2arm-game-profiles
           path: packaging/android-apk/.cache/profiles/*.zip
           retention-days: 14
+      # The APK carries environment.json; the three large environment parts travel beside it.
+      - name: the environment parts
+        run: |
+          test -f packaging/android-apk/.cache/env-dist/environment-rootfs.pkg
+          test -f packaging/android-apk/.cache/env-dist/environment-tool.pkg
+          test -f packaging/android-apk/.cache/env-dist/environment-agent.pkg
+          ls -lh packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nx2arm-environment-parts
+          path: |
+            packaging/android-apk/.cache/env-dist/environment-rootfs.pkg
+            packaging/android-apk/.cache/env-dist/environment-tool.pkg
+            packaging/android-apk/.cache/env-dist/environment-agent.pkg
+          retention-days: 14
       - name: the APK's name
         id: apk
         run: |
