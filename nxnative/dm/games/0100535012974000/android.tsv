@@ -1,0 +1,7 @@
+# Hades (0100535012974000), 1.0.38233, Supergiant's engine on The Forge renderer, SDK 9.3.0: renders with Vulkan, not NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100535012974000
+orientation	landscape
+graphics	vulkan
+readme_note	1.0.38233 · not tested, experimental port

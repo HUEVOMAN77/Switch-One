@@ -1,0 +1,7 @@
+# Team Sonic Racing (010092B0091D0000), 1.0.3, Sumo Digital's engine, SDK 5.6.0, NVN; update 1.0.3.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010092b0091d0000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.3 · not tested, experimental port

@@ -1,0 +1,7 @@
+# Mega Man Legacy Collection (01002D4007AE0000), 1.0.3, Digital Eclipse NES emulation, SDK 3.7.0: renders with desktop OpenGL through EGL.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01002d4007ae0000
+orientation	landscape
+graphics	gl
+readme_note	1.0.3 · not tested, experimental port

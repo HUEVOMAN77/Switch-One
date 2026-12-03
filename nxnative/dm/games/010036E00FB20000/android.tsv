@@ -1,0 +1,7 @@
+# The Great Ace Attorney Chronicles (010036E00FB20000), 1.0.0, Capcom's MT Framework, SDK 10.4.1, NVN: ARC archives under nativeNXx64/.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010036e00fb20000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.0 · not tested, experimental port

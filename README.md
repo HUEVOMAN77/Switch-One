@@ -17,7 +17,7 @@ No es un emulador. Portear, compilar y jugar pasa todo en el teléfono, sin comp
 
 | 🎮 **Juegos** | 📱 **Android + ARM Linux** | 🤖 **Asistente integrado** | 📚 **Guías y documentos** |
 |:---:|:---:|:---:|:---:|
-| **[<!-- count:ported -->98 / 205<!-- /count --> perfiles](docs/PORT_CHECKLIST.md)**<br>cada juego se puede probar | La APK del teléfono y el lanzador ARM64 Linux (AppImage)<br>una sola cadena de porteo, hecha en el mismo dispositivo | Corre en el entorno Linux del propio dispositivo<br>una base de casos sin conexión que lee los registros sola | [Guía de porteo](docs/PORTING_GUIDE.md) · [Lista completa](docs/PORT_CHECKLIST.md)<br>[Primeros pasos](docs/GETTING_STARTED.md) |
+| **[<!-- count:ported -->205 / 205<!-- /count --> perfiles](docs/PORT_CHECKLIST.md)**<br>cada juego se puede probar | La APK del teléfono y el lanzador ARM64 Linux (AppImage)<br>una sola cadena de porteo, hecha en el mismo dispositivo | Corre en el entorno Linux del propio dispositivo<br>una base de casos sin conexión que lee los registros sola | [Guía de porteo](docs/PORTING_GUIDE.md) · [Lista completa](docs/PORT_CHECKLIST.md)<br>[Primeros pasos](docs/GETTING_STARTED.md) |
 
 </div>
 
@@ -214,7 +214,7 @@ Esto es lo que cambió este fork respecto al proyecto original. Todo lo demás, 
 
 Lista verificada el 2026-12-01 en el repositorio original zFitness/nx2androidX, archivo `docs/PORT_CHECKLIST.md` (rama `arm`, commit `99c66f25`).
 
-**69 de 205 juegos** están marcados como `playable`: se portaron y se jugaron de principio a fin en el dispositivo de prueba que indica cada fila. Los otros 29 portados están en `wip`, `experimental` o `boots` (arrancan pero no están completos), y 107 perfiles todavía no tienen port para Android. La tabla trae esos 69 más **Paper Mario: The Thousand-Year Door**, que en el original está en `wip` pero sí se puede jugar (la iluminación parpadea); por eso la tabla tiene 70 filas.
+**69 de 205 juegos** están marcados como `playable`: se portaron y se jugaron de principio a fin en el dispositivo de prueba que indica cada fila. Los otros 136 portados están en `wip`, `experimental` o `boots` (arrancan pero no están completos), y 0 perfiles todavía no tienen port para Android. La tabla trae esos 69 más **Paper Mario: The Thousand-Year Door**, que en el original está en `wip` pero sí se puede jugar (la iluminación parpadea); por eso la tabla tiene 70 filas.
 
 > ⚠️ **Importante:** `playable` es en el dispositivo de prueba de cada fila, casi siempre un teléfono potente con Adreno 740/750/830 y driver Turnip Vulkan 1.3. No es garantía en todos los teléfonos. En un Huawei Nova 10 (Adreno 642L, Vulkan 1.1, 8 GB de RAM) muchos de estos juegos no arrancan o van lentos, aunque estén en esta lista.
 

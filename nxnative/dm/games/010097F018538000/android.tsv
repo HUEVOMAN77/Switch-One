@@ -1,0 +1,7 @@
+# DAVE THE DIVER (010097F018538000), v1.0.6.1267, Unity 6000.0.52f1 / SDK 20.5.29: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010097f018538000
+orientation	landscape
+graphics	nvn
+readme_note	v1.0.6.1267 · not tested, experimental port

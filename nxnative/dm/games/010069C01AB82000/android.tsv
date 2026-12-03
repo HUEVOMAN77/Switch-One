@@ -1,0 +1,7 @@
+# SHIN MEGAMI TENSEI V: Vengeance (010069C01AB82000), 1.0.3, Unreal Engine 4.27, SDK 15.3.2, NVN: Atlus.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010069c01ab82000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.3 · not tested, experimental port

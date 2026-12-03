@@ -1,0 +1,7 @@
+# SUPER ROBOT WARS Y (010063301BD50000), 1.4.1, Unity 2022.3.44f1 IL2CPP with CRIWARE, SDK 18.3.5, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010063301bd50000
+orientation	landscape
+graphics	nvn
+readme_note	1.4.1 · not tested, experimental port

@@ -1,0 +1,7 @@
+# SteamWorld Heist II (010089C01E9CA000), 1.5.1, Thunderful's own engine, SDK 17.5.6, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010089c01e9ca000
+orientation	landscape
+graphics	nvn
+readme_note	1.5.1 · not tested, experimental port

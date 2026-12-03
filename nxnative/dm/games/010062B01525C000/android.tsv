@@ -1,0 +1,7 @@
+# Persona 4 Golden (010062B01525C000), 1.0.2, Atlus's own engine with CRIWARE, SDK 14.3.0, NVN; update 1.0.2.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010062b01525c000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.2 · not tested, experimental port

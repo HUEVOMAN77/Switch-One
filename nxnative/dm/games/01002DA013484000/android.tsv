@@ -1,0 +1,7 @@
+# The Legend of Zelda: Skyward Sword HD (01002DA013484000), 1.0.1, SDK 11.4.0, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01002da013484000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.1 · not tested, experimental port

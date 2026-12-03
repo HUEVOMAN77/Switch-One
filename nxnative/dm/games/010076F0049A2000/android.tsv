@@ -1,0 +1,7 @@
+# Bayonetta (010076F0049A2000), 1.1, PlatinumGames engine / SDK 3.6.0: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010076f0049a2000
+orientation	landscape
+graphics	nvn
+readme_note	1.1 · not tested, experimental port

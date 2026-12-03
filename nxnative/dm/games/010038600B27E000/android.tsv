@@ -1,0 +1,7 @@
+# Bastion (010038600B27E000), 1.0.0, Supergiant Games' C# engine on MonoGame 3.0 over NVN, SDK 5.4.0.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010038600b27e000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.0 · not tested, experimental port

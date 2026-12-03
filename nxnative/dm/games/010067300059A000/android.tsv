@@ -1,0 +1,7 @@
+# Mario + Rabbids Kingdom Battle (010067300059A000), 1.9.589692, Snowdrop on NVN, SDK 4.4.0.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010067300059a000
+orientation	landscape
+graphics	nvn
+readme_note	1.9.589692 · not tested, experimental port

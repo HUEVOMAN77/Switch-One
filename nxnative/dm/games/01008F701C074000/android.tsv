@@ -1,0 +1,7 @@
+# Sonic Superstars (01008F701C074000), 1.1.8, SEGA / Arzest, Unity 2021.3.25f1 (IL2CPP), SDK 16.2.0, NVN; update 1.1.8.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01008f701c074000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.8 · not tested, experimental port

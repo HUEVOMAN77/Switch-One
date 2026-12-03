@@ -233,6 +233,10 @@ class LibraryState @Inject constructor(private val port: PortState,
     fun configOf(f: File): GameConfig = configRepository.forSource(entryOf(f)?.sourcePath ?: f.absolutePath,
         entryOf(f)?.titleId)
 
+    /** El jugador ya guardó opciones para este archivo (las suyas, no los globales de la app vieja) */
+    fun hasConfig(f: File): Boolean =
+        configRepository.hasSource(entryOf(f)?.sourcePath ?: f.absolutePath, entryOf(f)?.titleId)
+
     fun setConfig(e: GameEntry, c: GameConfig) = configRepository.set(e.titleId, null, c)
 
     /** 构建页拿的是源文件：还没构建过的按路径记，构建过的是那张卡的（按 title ID） */

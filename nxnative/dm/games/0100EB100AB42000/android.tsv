@@ -1,0 +1,7 @@
+# FINAL FANTASY XII THE ZODIAC AGE (0100EB100AB42000), 1.1.0, PhyreEngine / SDK 6.4.0: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100eb100ab42000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.0 · not tested, experimental port

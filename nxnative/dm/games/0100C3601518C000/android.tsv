@@ -1,0 +1,7 @@
+# Sid Meier's Civilization VII (0100C3601518C000), 1.5.0.1, Firaxis's engine with Coherent Gameface / V8, Wwise, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100c3601518c000
+orientation	landscape
+graphics	nvn
+readme_note	1.5.0.1 · not tested, experimental port

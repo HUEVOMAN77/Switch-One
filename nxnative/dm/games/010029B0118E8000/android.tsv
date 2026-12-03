@@ -1,0 +1,7 @@
+# Need For Speed™ Hot Pursuit Remastered (010029B0118E8000), 1.0.3, Criterion's engine (Stellar Entertainment), SDK 10.4.1, NVN; update 1.0.3.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010029b0118e8000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.3 · not tested, experimental port

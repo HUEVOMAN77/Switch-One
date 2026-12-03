@@ -1,0 +1,7 @@
+# Yoshi's Crafted World (01006000040C2000), 1.0.1, Unreal Engine 4.18 with Nintendo NVN RHI / SDK 4.4.1: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01006000040c2000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.1 · not tested, experimental port

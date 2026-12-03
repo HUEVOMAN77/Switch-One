@@ -1,0 +1,6 @@
+# Ace Attorney Investigations Collection (010005501E68C000), 1.0.0.2, Unity 2022.3.17f1 (IL2CPP), SDK 17.5.3: game.tsv states no graphics API.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010005501e68c000
+orientation	landscape
+readme_note	1.0.0.2 · not tested, experimental port

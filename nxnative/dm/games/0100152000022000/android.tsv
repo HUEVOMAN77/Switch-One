@@ -1,0 +1,7 @@
+# Mario Kart 8 Deluxe (0100152000022000), 4.0.0, Nintendo sead/agl/gsys engine / SDK 4.4.0: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100152000022000
+orientation	landscape
+graphics	nvn
+readme_note	4.0.0 · not tested, experimental port

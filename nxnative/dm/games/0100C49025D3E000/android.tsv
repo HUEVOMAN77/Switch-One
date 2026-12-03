@@ -1,0 +1,7 @@
+# EA SPORTS FC 27 (0100C49025D3E000), 1.8d.310c, Frostbite 2025.1.2, SDK 22.2.0, NVN in the renderer NRO.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100c49025d3e000
+orientation	landscape
+graphics	nvn
+readme_note	1.8d.310c · not tested, experimental port

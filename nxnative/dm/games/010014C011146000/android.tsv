@@ -1,0 +1,7 @@
+# Subnautica: Below Zero (010014C011146000), 1.23.55063, Unity 2019.4.36f1, SDK 13.3.5, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010014c011146000
+orientation	landscape
+graphics	nvn
+readme_note	1.23.55063 · not tested, experimental port

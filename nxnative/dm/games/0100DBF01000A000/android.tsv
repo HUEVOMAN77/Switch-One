@@ -1,0 +1,7 @@
+# Burnout Paradise Remastered (0100DBF01000A000), 1.0.0, Criterion engine / SDK 9.3.0: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100dbf01000a000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.0 · not tested, experimental port

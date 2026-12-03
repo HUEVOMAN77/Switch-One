@@ -1,0 +1,7 @@
+# DRAGON QUEST VII Reimagined (0100A9D01C446000), 1.2.0, Unreal Engine 4.27 / SDK 19.3.1: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100a9d01c446000
+orientation	landscape
+graphics	nvn
+readme_note	1.2.0 · not tested, experimental port

@@ -1,0 +1,7 @@
+# DRAGON QUEST III HD-2D Remake (01003E601E324000), 1.1.2, Square Enix, Unreal Engine 4.27.2, SDK 16.2.6, NVN; update 1.1.2.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01003e601e324000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.2 · not tested, experimental port

@@ -1,0 +1,7 @@
+# DOOM 3 (010029D00E740000), 1.0.5, id Tech 4 BFG Edition, SDK 14.3.0: renders with desktop OpenGL 4.5 through EGL.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010029d00e740000
+orientation	landscape
+graphics	gl
+readme_note	1.0.5 · not tested, experimental port

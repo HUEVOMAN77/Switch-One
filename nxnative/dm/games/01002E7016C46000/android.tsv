@@ -1,0 +1,7 @@
+# Cult of the Lamb (01002E7016C46000), 1.5.28, Unity 2022.3.62f3 (IL2CPP) with FMOD on NVN, SDK 19.3.14.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01002e7016c46000
+orientation	landscape
+graphics	nvn
+readme_note	1.5.28 · not tested, experimental port

@@ -1,0 +1,7 @@
+# Monster Hunter Rise (0100B04011742000), 16.0.2, Capcom's RE Engine, SDK 11.4.3, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100b04011742000
+orientation	landscape
+graphics	nvn
+readme_note	16.0.2 · not tested, experimental port

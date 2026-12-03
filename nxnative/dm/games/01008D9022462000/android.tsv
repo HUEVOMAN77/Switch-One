@@ -1,0 +1,7 @@
+# The Rogue Prince of Persia (01008D9022462000), 1.1.0, Unity 6000.0.64f1 IL2CPP with FMOD, SDK 20.5.29, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01008d9022462000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.0 · not tested, experimental port

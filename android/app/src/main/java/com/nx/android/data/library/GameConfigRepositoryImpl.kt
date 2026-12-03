@@ -54,6 +54,10 @@ class GameConfigRepositoryImpl @Inject constructor(
         titleId?.let(::forTitle) ?: configs[sourcePath] ?: legacyConfig()
 
     @Synchronized
+    override fun hasSource(sourcePath: String, titleId: String?): Boolean =
+        titleId?.let { configs.containsKey(it) } ?: configs.containsKey(sourcePath)
+
+    @Synchronized
     override fun set(titleId: String?, sourcePath: String?, config: GameConfig) {
         val key = titleId ?: sourcePath ?: return
         configs[key] = config

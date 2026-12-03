@@ -1,0 +1,7 @@
+# Super Mario 3D All-Stars (010049900F546000), 1.1.4, Nintendo's sead / agl / gsys with NintendoWare layouts on NVN, SDK 10.8.1; launcher, program 0.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010049900f546000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.4 · not tested, experimental port

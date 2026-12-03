@@ -1,0 +1,7 @@
+# Digimon Story Cyber Sleuth: Complete Edition (010014E00DB56000), 1.0.3, Media.Vision's MVGL engine, SDK 6.4.0, on OpenGL 4.5 through EGL; update 1.0.3.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010014e00db56000
+orientation	landscape
+graphics	gl
+readme_note	1.0.3 · not tested, experimental port

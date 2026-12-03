@@ -1,0 +1,7 @@
+# FINAL FANTASY VI (0100AA001415E000), 1.2.1_5, Unity 2020.3.37f1 IL2CPP, SDK 14.3.0, NVN 55.15.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100aa001415e000
+orientation	landscape
+graphics	nvn
+readme_note	1.2.1_5 · not tested, experimental port

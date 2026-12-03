@@ -1,0 +1,7 @@
+# DRAGON BALL: Sparking! ZERO (010035F022078000), 2.0.76, Unreal Engine 5.1.1, SDK 14.3.0, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010035f022078000
+orientation	landscape
+graphics	nvn
+readme_note	2.0.76 · not tested, experimental port

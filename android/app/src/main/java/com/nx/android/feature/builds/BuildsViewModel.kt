@@ -162,7 +162,14 @@ class BuildsViewModel @Inject constructor(
     private fun applyProfile(info: GameInfo?) {
         if (info == null) return
         val file = library.buildsTarget ?: return
-        val config = preparedConfig ?: library.configOf(file)
+        // La base es la configuración guardada cuando existe (lo más fresco:
+        // los interruptores escriben ahí en el acto); si nunca se guardó nada
+        // para este juego, la foto del reintento (preparedConfig), y solo en
+        // último caso los globales viejos. Partir siempre de configOf
+        // borraría la foto del registro en ese último caso: configOf devuelve
+        // los globales viejos cuando no hay nada guardado, y el auto-tick
+        // los escribiría de vuelta perdiendo las opciones del porteo anterior.
+        val config = if (library.hasConfig(file)) library.configOf(file) else preparedConfig ?: library.configOf(file)
         val updated = BuildOptions.withExperimental(config, info) ?: return
         library.setConfig(file, updated)
         preparedConfig = updated

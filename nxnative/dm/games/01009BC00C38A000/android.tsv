@@ -1,0 +1,7 @@
+# The Binding of Isaac: Rebirth (01009BC00C38A000), 1.0, SDK 5.5.0: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01009bc00c38a000
+orientation	landscape
+graphics	nvn
+readme_note	1.0 · not tested, experimental port

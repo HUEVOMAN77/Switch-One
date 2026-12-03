@@ -1,0 +1,7 @@
+# Hyrule Warriors: Age of Calamity (01002B00111A2000), 1.3.0, Koei Tecmo's KTGL engine on NVN, SDK 9.6.0.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01002b00111a2000
+orientation	landscape
+graphics	nvn
+readme_note	1.3.0 · not tested, experimental port

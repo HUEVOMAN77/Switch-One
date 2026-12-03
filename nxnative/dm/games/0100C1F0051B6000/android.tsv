@@ -1,0 +1,7 @@
+# Donkey Kong Country: Tropical Freeze (0100C1F0051B6000), 1.0.2, Retro Studios engine / SDK 4.4.0: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100c1f0051b6000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.2 · not tested, experimental port

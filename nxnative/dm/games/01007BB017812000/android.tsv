@@ -1,0 +1,7 @@
+# Portal (01007BB017812000), 1.0.3, Valve's Source engine, SDK 13.3.0, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01007bb017812000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.3 · not tested, experimental port

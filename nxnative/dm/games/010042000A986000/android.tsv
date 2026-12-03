@@ -1,0 +1,7 @@
+# DRAGON QUEST BUILDERS 2 (010042000A986000), 1.7.3d, Koei Tecmo's KTGL engine on NVN, SDK 5.4.0.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010042000a986000
+orientation	landscape
+graphics	nvn
+readme_note	1.7.3d · not tested, experimental port

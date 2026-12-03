@@ -1,0 +1,7 @@
+# Super Smash Bros. Ultimate (01006A800016E000), 13.0.5, Bandai Namco / Sora engine, SDK 8.2.1, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01006a800016e000
+orientation	landscape
+graphics	nvn
+readme_note	13.0.5 · not tested, experimental port

@@ -1,0 +1,7 @@
+# Subnautica (0100429011144000), 1.23.83358, Unity 2019.4.36f1 IL2CPP, SDK 13.3.5, NVN: engine shared with Below Zero.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100429011144000
+orientation	landscape
+graphics	nvn
+readme_note	1.23.83358 · not tested, experimental port

@@ -1,0 +1,7 @@
+# Metroid Prime 4: Beyond (010019A01E2F2000), 1.1.0, Retro Studios' engine, SDK 19.3.15, NVN; update 1.1.0.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010019a01e2f2000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.0 · not tested, experimental port

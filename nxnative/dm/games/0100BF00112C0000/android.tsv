@@ -1,0 +1,7 @@
+# Catherine: Full Body (0100BF00112C0000), 1.0.1a, Atlus's GFD engine (xrd758), SDK 8.2.1, NVN: five CRI CPK archives, GLSLC shaders.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100bf00112c0000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.1a · not tested, experimental port

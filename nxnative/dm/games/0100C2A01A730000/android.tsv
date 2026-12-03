@@ -1,0 +1,7 @@
+# ROMANCE OF THE THREE KINGDOMS 8 REMAKE (0100C2A01A730000), 1.1.3, Koei Tecmo's KTGL engine on NVN, SDK 17.5.3; update 1.1.3 with four DLC.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100c2a01a730000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.3 · not tested, experimental port

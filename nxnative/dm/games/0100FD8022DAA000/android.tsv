@@ -1,0 +1,7 @@
+# Super Mario Galaxy 2 (0100FD8022DAA000), 1.4.0, NERD's Hagi Wii layer, SDK 18.3.5: main imports 99 vk* functions.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100fd8022daa000
+orientation	landscape
+graphics	vulkan
+readme_note	1.4.0 · not tested, experimental port

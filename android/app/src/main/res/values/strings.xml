@@ -1041,6 +1041,46 @@
     <string name="devcap_note_imageless_only">No dynamic rendering: passes use render pass objects.</string>
     <string name="devcap_recommended_preset">Recommended for this phone: %1$s</string>
     <string name="devcap_never_blocks">This only informs: it never stops a game from starting.</string>
+
+    <!-- Sonda Vulkan (Prioridad 2, UI): lo que la sonda comprobó, lo que quedó sin comprobar y por qué se recomienda esta configuración. -->
+    <string name="devcap_probe_title">Vulkan probe</string>
+    <string name="devcap_probe_hint">What the phone reported, and when it was last checked.</string>
+    <string name="devcap_probe_settings_hint">Re-check after updating the system driver: the cache does not notice that change on its own.</string>
+    <string name="devcap_probe_recheck">Check again</string>
+    <string name="devcap_probe_checking">Checking…</string>
+    <string name="devcap_probe_failed">Could not check again. The last result is still shown.</string>
+    <string name="devcap_probe_last_checked">Last checked: %1$s</string>
+    <string name="devcap_probe_never">Never checked on this phone</string>
+    <string name="devcap_probe_vulkan">Vulkan (system): %1$s</string>
+    <string name="devcap_probe_vulkan_coarse">Only the system version (1.1 or 1.3), without a patch number</string>
+    <string name="devcap_probe_gpu">GPU: %1$s</string>
+    <string name="devcap_probe_gpu_unknown">GPU: could not be identified</string>
+    <string name="devcap_probe_driver_system">Driver: the system driver</string>
+    <string name="devcap_probe_driver_game">Driver for this game: %1$s</string>
+    <string name="devcap_probe_driver_probed">Probed driver: %1$s</string>
+    <string name="devcap_probe_turnip_yes">Turnip installed: %1$s</string>
+    <string name="devcap_probe_turnip_no">No Turnip installed</string>
+    <string name="devcap_probe_driver_note">Which driver a game uses is chosen per game, in its run options.</string>
+    <string name="devcap_probe_native_ran">Native Vulkan probe ran: %1$d extensions found</string>
+    <string name="devcap_probe_native_pending">Native Vulkan probe has not run yet</string>
+    <string name="devcap_probe_verified_title">What was checked</string>
+    <string name="devcap_probe_unchecked_title">What could not be checked</string>
+    <string name="devcap_probe_unchecked_note">Not checked does not mean missing: on its own it never means not compatible.</string>
+    <string name="devcap_probe_ram">RAM: %1$d GB</string>
+    <string name="devcap_probe_ram_unknown">RAM: not checked</string>
+    <string name="devcap_probe_feat_dynrender">Dynamic rendering</string>
+    <string name="devcap_probe_feat_timeline">Timeline semaphore</string>
+    <string name="devcap_probe_feat_imageless">Imageless framebuffer</string>
+    <string name="devcap_probe_feat_bc">BC texture compression</string>
+    <string name="devcap_probe_feat_astc">ASTC texture compression</string>
+    <string name="devcap_probe_feat_arm64">64-bit</string>
+    <string name="devcap_probe_state_yes">%1$s: yes</string>
+    <string name="devcap_probe_state_no">%1$s: no</string>
+    <string name="devcap_probe_state_unchecked">%1$s: not checked yet</string>
+    <string name="devcap_probe_why_title">Why this setup</string>
+    <string name="devcap_probe_why_hint">The recommendation comes from the check and the selector, not from the phone model.</string>
+    <string name="devcap_probe_why_main">Main reason: %1$s</string>
+    <string name="devcap_probe_why_clean">Nothing in the probe speaks against this game on this phone.</string>
     <!-- Safe boot (Phase 3): the boot ledger, safe mode, recovery, diagnostic report. -->
     <string name="safeboot_title">Safe boot</string>
     <string name="safeboot_hint">If a game won\'t start, Switch One goes back to the settings that worked and retries with safe values. It never touches other games or your saves.</string>

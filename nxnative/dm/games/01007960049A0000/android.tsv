@@ -1,0 +1,7 @@
+# Bayonetta 2 (01007960049A0000), 1.2, PlatinumGames' own engine, NVN, SDK 3.6.0: oldest SDK in the profiles so far.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01007960049a0000
+orientation	landscape
+graphics	nvn
+readme_note	1.2 · not tested, experimental port

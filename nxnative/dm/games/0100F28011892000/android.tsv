@@ -1,0 +1,7 @@
+# Overcooked! All You Can Eat (0100F28011892000), 1.0.12, Unity 2019.4.11f1, SDK 10.4.1, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100f28011892000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.12 · not tested, experimental port

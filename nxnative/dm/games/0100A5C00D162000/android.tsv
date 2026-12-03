@@ -1,0 +1,7 @@
+# Cuphead (0100A5C00D162000), 1.3.7, Unity 2017.4.9f1 (IL2CPP), SDK 5.5.0, NVN API 53.313; update 1.3.7 with The Delicious Last Course as DLC.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100a5c00d162000
+orientation	landscape
+graphics	nvn
+readme_note	1.3.7 · not tested, experimental port

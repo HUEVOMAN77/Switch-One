@@ -1,0 +1,7 @@
+# Trails in the Sky 2nd Chapter (01007A2027548000), 1.0.4, Nihon Falcom's engine, SDK 21.4.4, NVN; update 1.0.4.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01007a2027548000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.4 · not tested, experimental port

@@ -1,0 +1,6 @@
+# Brain Memory Training Academy (0100F5D01DA3A000), 1.0.0, Unity 2022.3.5f1 (IL2CPP), SDK 16.2.4; base game 1.0.0.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100f5d01da3a000
+orientation	landscape
+readme_note	1.0.0 · not tested, experimental port

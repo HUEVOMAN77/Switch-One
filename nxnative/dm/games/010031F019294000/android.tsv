@@ -1,0 +1,7 @@
+# Super Monkey Ball Banana Rumble (010031F019294000), 2.20, Unity 2022.3.30f1 / SDK 17.5.8: calls nvnDeviceSetDepthMode, NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010031f019294000
+orientation	landscape
+graphics	nvn
+readme_note	2.20 · not tested, experimental port

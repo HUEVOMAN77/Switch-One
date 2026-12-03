@@ -1,0 +1,7 @@
+# Persona 5 Royal (01005CA01580E000), 1.0.2, Atlus GFD/Needle / SDK 13.3.2: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01005ca01580e000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.2 · not tested, experimental port

@@ -1,0 +1,7 @@
+# Mario & Luigi: Brothership (01006D0017F7A000), 1.0.0, Unreal Engine 4.27, SDK 12.3.2, NVN: IoStore, Wwise.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01006d0017f7a000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.0 · not tested, experimental port

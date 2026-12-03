@@ -1,0 +1,7 @@
+# Mario Party Superstars (01006FE013472000), 1.1.1, NintendoWare Bezel Engine 1.55, SDK 11.4.3, NVN: 126 NRO boards and minigames.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01006fe013472000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.1 · not tested, experimental port

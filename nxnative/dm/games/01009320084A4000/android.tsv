@@ -1,0 +1,7 @@
+# SteamWorld Dig (01009320084A4000), 1.12.0, Image & Form engine / SDK 3.4.0: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t01009320084a4000
+orientation	landscape
+graphics	nvn
+readme_note	1.12.0 · not tested, experimental port

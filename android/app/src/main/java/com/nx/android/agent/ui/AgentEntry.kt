@@ -32,7 +32,7 @@ import com.nx.android.core.ui.theme.NxPalette
  *
  * It reads as floating, not as a button lying on the page: a disc, lifted off the ground by a
  * shadow. The ground here is near black, so a plain black shadow would be invisible — the shadow
- * carries the brand orange instead and reads as the disc's own light (colored shadows are API 28+;
+ * carries the brand color instead and reads as the disc's own light (colored shadows are API 28+;
  * below that it falls back to a plain one, and the disc alone still reads).
  */
 @Composable

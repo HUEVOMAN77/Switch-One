@@ -1,0 +1,7 @@
+# Super Mario Party Jamboree (0100965017338000), 2.3.0, NintendoWare Bezel Engine 2.9 on NVN, SDK 17.5.9; shaders are BNSH.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100965017338000
+orientation	landscape
+graphics	nvn
+readme_note	2.3.0 · not tested, experimental port

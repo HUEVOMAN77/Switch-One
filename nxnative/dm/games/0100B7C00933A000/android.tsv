@@ -1,0 +1,7 @@
+# Pikmin 4 (0100B7C00933A000), 1.1.1, Unreal Engine 4.26.2, SDK 10.4.8, NVN: Nintendo EPD / Eighting.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100b7c00933a000
+orientation	landscape
+graphics	nvn
+readme_note	1.1.1 · not tested, experimental port

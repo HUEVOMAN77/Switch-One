@@ -1,0 +1,7 @@
+# Metroid Prime Remastered (010012101468C000), 1.0.0, Retro Studios engine / SDK 12.3.1: NVN.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t010012101468c000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.0 · not tested, experimental port

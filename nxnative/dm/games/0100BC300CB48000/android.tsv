@@ -1,0 +1,7 @@
+# FINAL FANTASY X/X-2 HD Remaster (0100BC300CB48000), 1.0.0, Virtuos PhyreEngine, SDK 5.4.0, NVN; base game 1.0.0.
+# Experimental port, not tested on any device: no fps, no device, no tested row.
+status	experimental
+package	org.nx2a.t0100bc300cb48000
+orientation	landscape
+graphics	nvn
+readme_note	1.0.0 · not tested, experimental port
