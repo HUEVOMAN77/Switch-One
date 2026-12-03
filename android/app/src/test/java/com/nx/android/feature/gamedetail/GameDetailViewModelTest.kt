@@ -47,6 +47,10 @@ import com.nx.android.domain.TouchButton
 import com.nx.android.domain.TouchButtonAdjust
 import com.nx.android.domain.TouchLayout
 import com.nx.android.domain.FatalKind
+import com.nx.android.domain.AudioError
+import com.nx.android.domain.AudioErrorKind
+import com.nx.android.domain.AudioErrorRepository
+import com.nx.android.domain.AudioSettings
 import com.nx.android.domain.GameTechnicalProfile
 import com.nx.android.domain.DEVICE_REC_RULES_FILE
 import com.nx.android.domain.ModContentKind
@@ -1183,6 +1187,96 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
         }
     }
 
+    // ---- Fase 10 de "Fases 1 a 10": el audio ----
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `open loads this game's audio errors and clear forgets them`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val fakeAudio = FakeAudioErrorRepository()
+        fakeAudio.record(TITLE_ONE, listOf(
+            AudioError(1000L, AudioErrorKind.NO_SOUND, "no DeviceSink", true),
+            AudioError(2000L, AudioErrorKind.DEVICE_STALL, "no callback", false),
+        ))
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(),
+            FakeCompatDbRepository(), FakeCompatTestRepository(), audioErrorRepository = fakeAudio)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"))
+            advanceUntilIdle()
+            assertEquals(2, vm.uiState.value.audioErrors.size)
+            assertEquals(AudioErrorKind.DEVICE_STALL, vm.uiState.value.audioErrors[0].kind)
+            assertEquals(false, vm.uiState.value.audioErrors[0].sounding)
+            assertEquals(AudioErrorKind.NO_SOUND, vm.uiState.value.audioErrors[1].kind)
+
+            vm.clearAudioErrors()
+            assertTrue(vm.uiState.value.audioErrors.isEmpty())
+            assertTrue(fakeAudio.errorsFor(TITLE_ONE).isEmpty())
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `open seeds the audio knobs from the pack rows for a new profile`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val root = Files.createTempDirectory("nx2a-detail-audio").toFile()
+        try {
+            val pack = File(root, "pack").apply { mkdirs() }
+            File(pack, "env.txt").writeText(
+                "DM_AUDREN_CATCHUP_FRAMES=200\nDM_MOVIE_AUDIO_SLOTS=8\n")
+            val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+                FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+                FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+                FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(),
+                FakeCompatDbRepository(), FakeCompatTestRepository())
+            try {
+                vm.open(TITLE_ONE, pack)
+                advanceUntilIdle()
+                assertEquals(200, vm.uiState.value.gameProfile?.audio?.audrenCatchupFrames)
+                assertEquals(8, vm.uiState.value.gameProfile?.audio?.movieAudioSlots)
+                assertEquals(100, vm.uiState.value.gameProfile?.audio?.volumePercent)
+            } finally {
+                vm.close(TITLE_ONE)
+                advanceUntilIdle()
+                Dispatchers.resetMain()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `updateProfile keeps the audio settings for this game`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+            FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+            FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+            FakeProfileRepository(), FakeBootLedgerRepository(), FakeShaderCacheRepository(),
+            FakeCompatDbRepository(), FakeCompatTestRepository())
+        try {
+            vm.open(TITLE_ONE, File("/games/one"))
+            advanceUntilIdle()
+            val profile = vm.uiState.value.gameProfile!!
+            vm.updateProfile(profile.copy(
+                audio = AudioSettings(volumePercent = 50, audrenCatchupFrames = 100, movieAudioSlots = 16)))
+            advanceUntilIdle()
+            assertEquals(50, vm.uiState.value.gameProfile?.audio?.volumePercent)
+            assertEquals(100, vm.uiState.value.gameProfile?.audio?.audrenCatchupFrames)
+            assertEquals(16, vm.uiState.value.gameProfile?.audio?.movieAudioSlots)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
     private fun cacheRecord(titleId: String, sizeBytes: Long) = ShaderCacheRecord(
         titleId = titleId,
         key = ShaderCacheKey(
@@ -1334,6 +1428,24 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
     }
 
     /** Los perfiles por juego, en memoria: el falso del repositorio (sin preferencias). */
+
+    /** El registro de errores de audio por juego, en memoria: el falso del repositorio. */
+    private class FakeAudioErrorRepository : AudioErrorRepository {
+
+        private val logs = HashMap<String, List<AudioError>>()
+
+        override fun errorsFor(titleId: String): List<AudioError> =
+            logs[titleId] ?: emptyList()
+
+        override fun record(titleId: String, errors: List<AudioError>) {
+            logs[titleId] = ((logs[titleId] ?: emptyList()) + errors)
+                .sortedByDescending { it.at }
+        }
+
+        override fun clear(titleId: String) {
+            logs[titleId] = emptyList()
+        }
+    }
 
     private class FakeProfileRepository : GameTechnicalProfileRepository {
 

@@ -129,6 +129,11 @@ data class CompatReportLabels(
     val noData: String,
     val notPromise: String,
     val noSecrets: String,
+    /** El audio (Fase 10): título de la sección y sus etiquetas. */
+    val audioTitle: String = "",
+    val audioErrors: String = "",
+    val audioSounding: String = "",
+    val audioSilent: String = "",
 )
 
 /** El teléfono (Fase 2): modelo, Android, GPU, Vulkan, RAM y veredicto. */
@@ -244,6 +249,24 @@ data class CompatReportMods(
     val sourceName: String,
 )
 
+/** Un error de audio (Fase 10): cuándo, qué clase y qué estaba sonando. */
+data class CompatReportAudioError(
+    val at: Long,
+    /** La clase del error, ya localizada. */
+    val kindLabel: String,
+    /** La línea del host, ya saneada (sin rutas), o vacía. */
+    val detail: String,
+    /** Qué estaba sonando, ya localizado ("sonaba" / "en silencio"), null si no se supo. */
+    val soundingLabel: String?,
+)
+
+/** Los errores de audio de este juego (Fase 10). */
+data class CompatReportAudio(
+    /** Los errores, los últimos primero (vacío = ninguno registrado). */
+    val errors: List<CompatReportAudioError>,
+    val sourceName: String,
+)
+
 /**
  * Todo lo que lleva el informe. Las etiquetas vienen ya localizadas; los
  * datos, de los repositorios que ya existen. Cada sección es null cuando
@@ -267,6 +290,9 @@ data class CompatReportInput(
     val cache: CompatReportCache? = null,
     val memory: CompatReportMemory? = null,
     val mods: CompatReportMods? = null,
+    /** Los errores de audio de este juego (Fase 10): null cuando la sección
+     *  no se incluye (los informes viejos no la traen). */
+    val audio: CompatReportAudio? = null,
     val includeMods: Boolean = true,
     val includeLogs: Boolean = false,
     val logText: String = "",
@@ -497,6 +523,28 @@ object CompatReportBuilder {
                     append(labels.source).append(": ").append(mods.sourceName)
                         .append(", ").append(dateOf(mods.lastSearchAt)).append('\n')
                 }
+            }
+
+            // El audio (Fase 10): los errores registrados de este juego.
+            // Solo cuando se pasa: un informe sin audio no trae la sección.
+            val audio = input.audio
+            if (audio != null) {
+                append('\n')
+                append(labels.audioTitle).append('\n')
+                append(labels.audioErrors).append(": ")
+                    .append(audio.errors.size.toString()).append('\n')
+                for (error in audio.errors.take(5)) {
+                    append("· ").append(dateOf(error.at)).append(" — ")
+                        .append(error.kindLabel)
+                    if (error.detail.isNotBlank()) {
+                        append(" — ").append(error.detail)
+                    }
+                    error.soundingLabel?.let { append(" (").append(it).append(")") }
+                    append('\n')
+                }
+                val lastAudioAt = audio.errors.maxOfOrNull { it.at } ?: input.generatedAt
+                append(labels.source).append(": ").append(audio.sourceName)
+                    .append(", ").append(dateOf(lastAudioAt)).append('\n')
             }
 
             // El registro completo del juego: solo si el jugador lo pide.

@@ -54,6 +54,7 @@ import com.nx.android.appstate.PortState
 import com.nx.android.data.AppLocale
 import com.nx.android.data.AppLog
 import com.nx.android.data.AppVersion
+import com.nx.android.data.AudioSessionFile
 import com.nx.android.data.BootFailureAnalyzer
 import com.nx.android.data.Gamespec
 import com.nx.android.data.LogBundle
@@ -64,6 +65,9 @@ import com.nx.android.data.porting.BuildSessionRepository
 import com.nx.android.core.storage.AppPaths
 import androidx.core.content.FileProvider
 import com.nx.android.data.library.LibraryFileScanner
+import com.nx.android.domain.AudioError
+import com.nx.android.domain.AudioErrorKind
+import com.nx.android.domain.AudioErrorRepository
 import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.LaunchDecision
 import com.nx.android.domain.LibraryLogic
@@ -77,6 +81,7 @@ import com.nx.android.domain.library.GameTechnicalProfileRepository
 import androidx.compose.runtime.snapshotFlow
 import com.nx.android.app.AppActions
 import com.nx.android.app.AppRoot
+import com.nx.android.app.AudioResumeOffer
 import com.nx.android.app.CrashReport
 import com.nx.android.input.GamepadScan
 import com.nx.android.core.ui.nav.NavEdge
@@ -108,8 +113,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_TAB = "tab"   // the notification's tap lands on the builds page
         const val EXTRA_BUILD_ID = "buildId"
-        /** La notificación de la búsqueda de traducciones: abre el detalle de este juego. */
-        const val EXTRA_TITLE_ID = "titleId"
 
         /** 十字键帽推到底才算方向（帽子只有 -1/0/1，门槛比摇杆低）。 */
         const val HAT_THRESHOLD = 0.5f
@@ -149,6 +152,8 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var profileRepository: GameTechnicalProfileRepository
     /** El libro de arranques por juego (Fase 3): etapas y recuperaciones. */
     @Inject lateinit var bootLedgerRepository: BootLedgerRepository
+    /** El registro de errores de audio por juego (Fase 10 de "Fases 1 a 10"). */
+    @Inject lateinit var audioErrorRepository: AudioErrorRepository
 
     /** 界面语言：toast 与分享面板的标题从这里取词 */
     /** Which tab the screen opens on (the notification's tap says the builds page) */
@@ -168,6 +173,9 @@ class MainActivity : ComponentActivity() {
 
     /** Fase 3: lo que se recuperó solo tras el fallo (para el diálogo). */
     private var bootRecovery by mutableStateOf<AppliedRecovery?>(null)
+
+    /** Fase 10: el juego se pausó o se bloqueó y ya no está corriendo. */
+    private var audioResumeOffer by mutableStateOf<AudioResumeOffer?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -196,14 +204,14 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == GameShortcuts.ACTION) {
             intent.getStringExtra(GameShortcuts.EXTRA_TITLE_ID)?.let { onShortcut(it) }
         }
-        // La notificación de la búsqueda de traducciones (Fase 7b): abre el detalle de ese juego.
-        intent?.getStringExtra(EXTRA_TITLE_ID)?.let { openDetailByTitleId(it) }
         setContent {
             AppRoot(prefs, locale, port, library, onboarding, drivers, environmentSetup, actions,
                 launchTab, launchBuildId, agentSetup, agentConversation, pageState,
                 agentFullOpen = agentFullOpen, onAgentFull = { agentFullOpen = it },
                 crash = crash, onCrashHandled = { crash = null; bootRecovery = null },
                 bootRecovery = bootRecovery, onUndoBootRecovery = { undoBootRecovery() },
+                audioResumeOffer = audioResumeOffer,
+                onAudioResumeOfferHandled = { audioResumeOffer = null },
                 onExportGamespec = { titleId -> exportGamespec(titleId) })
         }
         // The chat page is portrait: while it is open the screen turns; closed, the sensor landscape lock
@@ -248,7 +256,7 @@ class MainActivity : ComponentActivity() {
                 val packDir = library.packDirOf(file)?.absolutePath
                 PortService.start(this, file.absolutePath, prefs.keys,
                                   cfg.touch, cfg.fps60, cfg.experimental, cfg.aliasHeadroom,
-                                  cfg.sharedFont, firmwareRepo.folder ?: "", cfg.mtReplay, packDir, cfg.lowMem, cfg.allowDamaged)
+                                  cfg.sharedFont, firmwareRepo.folder ?: "", cfg.mtReplay, packDir, cfg.lowMem)
             } else {
                 toast(locale.str(R.string.builds_needs_storage)); askStorage()
             }
@@ -290,9 +298,6 @@ class MainActivity : ComponentActivity() {
         // Switch One: el contador de FPS del juego (prendido por defecto; Ajustes lo apaga)
         fpsCounter = { prefs.bool(PrefsStore.FPS_COUNTER, true) },
         onSetFpsCounter = { on -> prefs.put(PrefsStore.FPS_COUNTER, on) },
-        // Switch One: la búsqueda de traducciones y mods (prendida por defecto; Ajustes la apaga)
-        modSearchEnabled = { prefs.bool(PrefsStore.MODSEARCH_ENABLED, true) },
-        onSetModSearchEnabled = { on -> prefs.put(PrefsStore.MODSEARCH_ENABLED, on) },
         onShareBuildLog = { id ->
             lifecycleScope.launch {
                 val session = port.history.firstOrNull { it.id == id }
@@ -403,26 +408,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * La notificación de la búsqueda de traducciones (Fase 7b): abre
-     * el detalle de ese juego, esperando a que la biblioteca termine
-     * su escaneo como [onShortcut]. Sin el juego en la biblioteca (una
-     * notificación vieja), no hace nada: se abre la biblioteca sin
-     * aviso. No cierra la actividad: el jugador va a ver el detalle.
-     */
-    private fun openDetailByTitleId(titleId: String) {
-        lifecycleScope.launch {
-            val games = snapshotFlow { library.scanning to library.games }
-                .filter { (scanning, games) -> scanning || games.isNotEmpty() }
-                .map { (scanning, games) -> if (scanning) null else games }
-                .filterNotNull()
-                .first()
-            games.firstOrNull { it.titleId.equals(titleId, ignoreCase = true) }?.let {
-                library.selected = it
-            }
-        }
-    }
-
     /** 按记住的包路径验证一次（不等库扫描）：命中就过门 */
     private fun resolveShortcutByMemory(titleId: String): Boolean {
         val path = try { prefs.json(PrefsStore.LIB_PACKS).optString(titleId.uppercase()) } catch (_: Exception) { "" }
@@ -446,6 +431,7 @@ class MainActivity : ComponentActivity() {
         prefs.put(PrefsStore.PLAYER_LAST_START, startedAt.toString())
         player.markLaunched(ported.titleId, name)   // 冷启动读回的身份（进程活着时它就是答案）
         bootRecovery = null   // un arranque nuevo deja atrás la recuperación anterior
+        audioResumeOffer = null   // Fase 10: y la oferta de reanudar anterior
         // Fase 3: el arranque queda registrado (etapa: solicitado). Si el jugador
         // tocó "modo seguro" en el detalle, este arranque es ese (el aviso
         // caduca a los 60 s si no se lanza).
@@ -557,6 +543,32 @@ class MainActivity : ComponentActivity() {
                 bootLedgerRepository.recordEnd(titleId, started, analysis.stage, analysis.outcome,
                     endedAt, analysis.elapsedMs, analysis.fatalKind, analysis.fatalLine)
             }.getOrNull()
+            // Fase 10: los errores de audio que dejó el registro del host
+            // en este arranque van al registro del juego.
+            runCatching { audioErrorRepository.record(titleId, analysis.audioErrors) }
+            // Fase 10: la sesión que se pausó (o se bloqueó) sin volver.
+            // Sin cierre anormal (ese ya tiene su diálogo de fallo) ni
+            // salida limpia (esa dejó ENDED en la sesión). La oferta solo
+            // sale si este arranque sigue siendo el último: si el jugador
+            // ya lanzó otro juego, este análisis es viejo y no se ofrece nada.
+            if (!crashed && pack != null) {
+                val interrupted = runCatching {
+                    AudioSessionFile.unresumedPauseSince(pack, started)
+                }.getOrNull()
+                if (interrupted != null) {
+                    runCatching {
+                        audioErrorRepository.record(titleId, listOf(
+                            AudioError(interrupted.at, AudioErrorKind.SESSION_INTERRUPTED)))
+                    }
+                    if (recorded?.lastStartedAt == started) {
+                        withContext(Dispatchers.Main) {
+                            if (crash?.titleId?.equals(titleId, ignoreCase = true) != true) {
+                                audioResumeOffer = AudioResumeOffer(titleId, player.currentName())
+                            }
+                        }
+                    }
+                }
+            }
             if (analysis.outcome == BootOutcome.OK) {
                 // Arrancó bien con estos ajustes: quedan como los últimos que funcionaron.
                 // Solo si el renglón sigue siendo de este arranque: si el jugador ya
@@ -737,8 +749,6 @@ class MainActivity : ComponentActivity() {
         if (intent.action == GameShortcuts.ACTION) {
             intent.getStringExtra(GameShortcuts.EXTRA_TITLE_ID)?.let { onShortcut(it) }
         }
-        // La notificación de la búsqueda de traducciones (Fase 7b): abre el detalle de ese juego.
-        intent.getStringExtra(EXTRA_TITLE_ID)?.let { openDetailByTitleId(it) }
     }
 
     /**

@@ -31,6 +31,10 @@ import com.nx.android.data.saves.SaveIo
 
 import com.nx.android.domain.GameApkExportService
 
+import com.nx.android.domain.AudioError
+
+import com.nx.android.domain.AudioErrorRepository
+
 import com.nx.android.domain.GameIdentity
 
 import com.nx.android.domain.GameProfilePreset
@@ -274,6 +278,10 @@ data class GameDetailUiState(
      *  cuando todavía no se importó nada en esta vista. */
     val controlImportStatus: ControlImportStatus? = null,
 
+    /** Los errores de audio registrados de este juego (Fase 10 de "Fases 1
+     *  a 10"): los últimos primero, como mucho 20. */
+    val audioErrors: List<AudioError> = emptyList(),
+
 )
 
 
@@ -375,6 +383,11 @@ class GameDetailViewModel @Inject constructor(
 
     private val modSearchNotifier: ModSearchNotifier = ModSearchNotifier.noop(),
 
+    /** El registro de errores de audio por juego (Fase 10 de "Fases 1 a 10"). */
+
+    private val audioErrorRepository: AudioErrorRepository =
+        AudioErrorRepository.inMemory(),
+
 ) : ViewModel() {
 
     private val mutableUiState = MutableStateFlow(
@@ -440,6 +453,16 @@ class GameDetailViewModel @Inject constructor(
                                        else PresentationMode.FIT,
                 )
                 GameTechnicalProfileApplier.readDynScale(pack)?.let { profile = profile.copy(resolutionScale = it) }
+                // Fase 10: los ajustes de audio que el paquete ya trae (el
+                // perfil del juego los puso al portar): se siembran igual
+                // que la resolución dinámica, para que el primer guardado
+                // no quite la fila que el juego necesita.
+                GameTechnicalProfileApplier.readAudrenCatchupFrames(pack)?.let { frames ->
+                    profile = profile.copy(audio = profile.audio.copy(audrenCatchupFrames = frames))
+                }
+                GameTechnicalProfileApplier.readMovieAudioSlots(pack)?.let { slots ->
+                    profile = profile.copy(audio = profile.audio.copy(movieAudioSlots = slots))
+                }
             }
             mutableUiState.value = mutableUiState.value.copy(
                 gameProfile = profile,
@@ -462,6 +485,9 @@ class GameDetailViewModel @Inject constructor(
                 // registro; el registro se deriva del libro al abrir, en
                 // refreshCompatDb, cuando hay un arranque nuevo).
                 compatDb = compatDbRepository.recordFor(titleId),
+                // Fase 10 de "Fases 1 a 10": los errores de audio
+                // registrados de este juego (los últimos primero).
+                audioErrors = audioErrorRepository.errorsFor(titleId),
             )
         }
 
@@ -1522,6 +1548,15 @@ menuButton, movieFast, value)
         }
         mutableUiState.value = mutableUiState.value.copy(controlImportStatus = result)
         return result
+    }
+
+    // ---- Audio y estabilidad (Fase 10 de "Fases 1 a 10") ----
+
+    /** Olvida el registro de errores de audio de este juego (el jugador lo borró). */
+    fun clearAudioErrors() {
+        val titleId = mutableUiState.value.titleId ?: return
+        audioErrorRepository.clear(titleId)
+        mutableUiState.value = mutableUiState.value.copy(audioErrors = emptyList())
     }
 
     /** Guarda el informe, olvida la sesión y actualiza la pantalla. */

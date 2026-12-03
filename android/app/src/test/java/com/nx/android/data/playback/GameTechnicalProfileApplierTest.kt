@@ -1,5 +1,6 @@
 package com.nx.android.data.playback
 
+import com.nx.android.domain.AudioSettings
 import com.nx.android.domain.GameProfilePreset
 import com.nx.android.domain.GameTechnicalProfile
 import com.nx.android.domain.PresentationMode
@@ -161,7 +162,82 @@ class GameTechnicalProfileApplierTest {
         }
     }
 
+    // ---- Fase 10 de "Fases 1 a 10": el audio ----
+
+    @Test
+    fun `applying audio settings writes the two renderer rows and reads them back`() {
+        val root = Files.createTempDirectory("nx2a-game-profile").toFile()
+        try {
+            val pack = File(root, "pack").apply { mkdirs() }
+            val profile = GameTechnicalProfile.recommended(TITLE_ONE).copy(
+                audio = AudioSettings(volumePercent = 75, audrenCatchupFrames = 200, movieAudioSlots = 8))
+
+            assertTrue(GameTechnicalProfileApplier.apply(pack, profile))
+
+            val env = File(pack, "env.txt").readText()
+            assertTrue(env.contains("DM_AUDREN_CATCHUP_FRAMES=200"))
+            assertTrue(env.contains("DM_MOVIE_AUDIO_SLOTS=8"))
+            // El volumen se guarda en el perfil, no en env.txt: el host
+            // no tiene ninguna fila de volumen por juego.
+            assertFalse(env.contains("VOLUME"))
+            assertEquals(200, GameTechnicalProfileApplier.readAudrenCatchupFrames(pack))
+            assertEquals(8, GameTechnicalProfileApplier.readMovieAudioSlots(pack))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `audio rows are absent when unset and re-applying does not duplicate them`() {
+        val root = Files.createTempDirectory("nx2a-game-profile").toFile()
+        try {
+            val pack = File(root, "pack").apply { mkdirs() }
+            File(pack, "env.txt").writeText(
+                "# profile row\nDM_LANG=en-US\nDM_AUDREN_CATCHUP_FRAMES=50\nDM_MOVIE_AUDIO_SLOTS=4\n")
+            val unset = GameTechnicalProfile.recommended(TITLE_ONE)
+            val set = unset.copy(
+                audio = AudioSettings(audrenCatchupFrames = 200, movieAudioSlots = 8))
+
+            GameTechnicalProfileApplier.apply(pack, unset)
+            val envUnset = File(pack, "env.txt").readText()
+            assertFalse(envUnset.contains("DM_AUDREN_CATCHUP_FRAMES"))
+            assertFalse(envUnset.contains("DM_MOVIE_AUDIO_SLOTS"))
+            assertTrue(envUnset.contains("DM_LANG=en-US"))
+            assertNull(GameTechnicalProfileApplier.readAudrenCatchupFrames(pack))
+            assertNull(GameTechnicalProfileApplier.readMovieAudioSlots(pack))
+
+            GameTechnicalProfileApplier.apply(pack, set)
+            GameTechnicalProfileApplier.apply(pack, set)
+            val envSet = File(pack, "env.txt").readText()
+            assertEquals(1, envSet.split("DM_AUDREN_CATCHUP_FRAMES=").size - 1)
+            assertEquals(1, envSet.split("DM_MOVIE_AUDIO_SLOTS=").size - 1)
+            assertTrue(envSet.contains("DM_AUDREN_CATCHUP_FRAMES=200"))
+            assertTrue(envSet.contains("DM_MOVIE_AUDIO_SLOTS=8"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `reading audio rows out of range gives null`() {
+        val root = Files.createTempDirectory("nx2a-game-profile").toFile()
+        try {
+            val pack = File(root, "pack").apply { mkdirs() }
+            File(pack, "env.txt").writeText(
+                "DM_AUDREN_CATCHUP_FRAMES=99999\nDM_MOVIE_AUDIO_SLOTS=2\n")
+
+            assertNull(GameTechnicalProfileApplier.readAudrenCatchupFrames(pack))
+            assertNull(GameTechnicalProfileApplier.readMovieAudioSlots(pack))
+
+            File(pack, "env.txt").writeText("DM_AUDREN_CATCHUP_FRAMES=abc\n")
+            assertNull(GameTechnicalProfileApplier.readAudrenCatchupFrames(pack))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private companion object {
         const val TITLE_ONE = "0100000000010000"
     }
 }
+

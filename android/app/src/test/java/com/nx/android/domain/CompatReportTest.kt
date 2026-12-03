@@ -380,4 +380,74 @@ class CompatReportTest {
         assertFalse(withoutLogs.contains("Game log"))
         assertFalse(withoutLogs.contains("replay up to present"))
     }
+
+    // ---- Fase 10 de "Fases 1 a 10": el audio ----
+
+    private fun audioLabels() = labels().copy(
+        audioTitle = "Audio",
+        audioErrors = "Audio errors",
+        audioSounding = "sounding",
+        audioSilent = "silent",
+    )
+
+    private fun audioInput(errors: List<CompatReportAudioError>) =
+        fullInput().copy(
+            labels = audioLabels(),
+            audio = CompatReportAudio(errors = errors, sourceName = "Audio"),
+        )
+
+    @Test
+    fun `build with audio errors lists them with what was sounding`() {
+        val input = audioInput(listOf(
+            CompatReportAudioError(
+                at = AT, kindLabel = "No sound",
+                detail = "no DeviceSink in the command list", soundingLabel = "sounding"),
+            CompatReportAudioError(
+                at = AT + 1000L, kindLabel = "Audio device stopped answering",
+                detail = "the device has not called back", soundingLabel = "silent"),
+            CompatReportAudioError(
+                at = AT + 2000L, kindLabel = "Second renderer",
+                detail = "", soundingLabel = null),
+        ))
+        val text = CompatReportBuilder.build(input)
+        assertTrue(text.contains("Audio"))
+        assertTrue(text.contains("Audio errors: 3"))
+        assertTrue(text.contains("No sound"))
+        assertTrue(text.contains("no DeviceSink in the command list"))
+        assertTrue(text.contains("(sounding)"))
+        assertTrue(text.contains("Audio device stopped answering"))
+        assertTrue(text.contains("(silent)"))
+        assertTrue(text.contains("Second renderer"))
+        assertTrue(text.contains("Source: Audio, 2026-12-"))
+        assertFalse(text.contains("null"))
+    }
+
+    @Test
+    fun `build without audio skips the audio section`() {
+        val text = CompatReportBuilder.build(fullInput())
+        assertFalse(text.contains("Audio errors"))
+        // La palabra "Audio" solo sale en la sección de audio.
+        assertFalse(text.contains("Audio"))
+    }
+
+    @Test
+    fun `build with more than five audio errors shows only five`() {
+        val errors = (1..6).map { i ->
+            CompatReportAudioError(
+                at = AT + i * 1000L, kindLabel = "Audio error $i",
+                detail = "detail $i", soundingLabel = null)
+        }
+        val text = CompatReportBuilder.build(audioInput(errors))
+        assertTrue(text.contains("Audio errors: 6"))
+        assertTrue(text.contains("Audio error 1"))
+        assertTrue(text.contains("Audio error 5"))
+        assertFalse(text.contains("Audio error 6"))
+    }
+
+    @Test
+    fun `build with no audio errors says zero`() {
+        val text = CompatReportBuilder.build(audioInput(emptyList()))
+        assertTrue(text.contains("Audio errors: 0"))
+        assertFalse(text.contains("null"))
+    }
 }

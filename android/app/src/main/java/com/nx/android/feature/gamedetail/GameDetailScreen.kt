@@ -83,6 +83,11 @@ import com.nx.android.domain.CompatReportMods
 import com.nx.android.domain.CompatReportProfile
 import com.nx.android.domain.CompatReportRecord
 import com.nx.android.domain.CompatReportTest
+import com.nx.android.domain.CompatReportAudio
+import com.nx.android.domain.CompatReportAudioError
+import com.nx.android.domain.AudioError
+import com.nx.android.domain.AudioErrorKind
+import com.nx.android.domain.AudioSettings
 import com.nx.android.domain.ControlImportStatus
 import com.nx.android.domain.ControlProfileJson
 import com.nx.android.domain.GameAction
@@ -348,6 +353,7 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         viewModel::saveCompatReport, viewModel::dismissCompatReportSaved,
         viewModel::exportControlProfile, viewModel::importControlProfile,
         viewModel::dismissControlExportSaved, viewModel::dismissControlImportStatus,
+        viewModel::clearAudioErrors,
         actions, onGoBuilds, onRequest, onClose,
         navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible,
         onExportGamespec = onExportGamespec)
@@ -399,6 +405,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         onImportControlProfile: (File) -> Unit,
                         onDismissControlExportSaved: () -> Unit,
                         onDismissControlImportStatus: () -> Unit,
+                        onClearAudioErrors: () -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
                         onRequest: (PickerRequest) -> Unit, onClose: () -> Unit,
                         navActive: Boolean = false, onOpenAgent: () -> Unit = {},
@@ -698,6 +705,10 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         noData = locale.str(R.string.compatreport_text_no_data),
         notPromise = locale.str(R.string.compatreport_text_not_promise),
         noSecrets = locale.str(R.string.compatreport_text_no_secrets),
+        audioTitle = locale.str(R.string.compatreport_text_audio),
+        audioErrors = locale.str(R.string.compatreport_text_audio_errors),
+        audioSounding = locale.str(R.string.compatreport_text_audio_sounding),
+        audioSilent = locale.str(R.string.compatreport_text_audio_silent),
     )
     val compatReportText = CompatReportBuilder.build(
         CompatReportInput(
@@ -889,6 +900,24 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         )
                     },
                 sourceName = locale.str(R.string.compatreport_text_mods),
+            ),
+            // Fase 10 de "Fases 1 a 10": los errores de audio registrados
+            // de este juego (la sección sale siempre, aunque no haya
+            // ninguno: cero errores es un dato, no una fuente que falte).
+            audio = CompatReportAudio(
+                errors = detailState.audioErrors.map { error ->
+                    CompatReportAudioError(
+                        at = error.at,
+                        kindLabel = locale.str(audioErrorKindString(error.kind)),
+                        detail = error.detail,
+                        soundingLabel = when (error.sounding) {
+                            true -> locale.str(R.string.compatreport_text_audio_sounding)
+                            false -> locale.str(R.string.compatreport_text_audio_silent)
+                            null -> null
+                        },
+                    )
+                },
+                sourceName = locale.str(R.string.compatreport_text_audio),
             ),
             includeMods = detailState.compatReportIncludeMods,
             includeLogs = detailState.compatReportIncludeLogs,
@@ -1714,6 +1743,17 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                     onDismissExportSaved = onDismissControlExportSaved,
                                     onDismissImportStatus = onDismissControlImportStatus,
                                     onRequest = onRequest)
+                            }
+                            // Fase 10 de "Fases 1 a 10": audio y estabilidad:
+                            // el volumen de este juego, los ajustes del
+                            // renderizador que el host sí expone, y el
+                            // registro de errores de audio, junto a los
+                            // controles de la Fase 9.
+                            detailState.gameProfile?.let { profile ->
+                                AudioSection(profile,
+                                    errors = detailState.audioErrors,
+                                    onUpdateProfile = onUpdateProfile,
+                                    onClearErrors = onClearAudioErrors)
                             }
                             if (status == GameStatus.DONE && ported != null) {
                                 RunOptions(installedDrivers, detailState.runOptions, detailState.runOptionsFailure,
@@ -3519,6 +3559,19 @@ private fun controlImportString(status: ControlImportStatus): Int = when (status
     ControlImportStatus.INVALID -> R.string.controls_import_invalid
 }
 
+/** El texto de cada clase de error de audio (recursos `audio_error_kind_*`). */
+private fun audioErrorKindString(kind: AudioErrorKind): Int = when (kind) {
+    AudioErrorKind.NO_SOUND -> R.string.audio_error_kind_no_sound
+    AudioErrorKind.RENDERER_OPEN_FAILED -> R.string.audio_error_kind_renderer_open_failed
+    AudioErrorKind.SECOND_RENDERER -> R.string.audio_error_kind_second_renderer
+    AudioErrorKind.WORK_BUFFER -> R.string.audio_error_kind_work_buffer
+    AudioErrorKind.MALFORMED_COMMAND -> R.string.audio_error_kind_malformed_command
+    AudioErrorKind.OUTPUT_START_FAILED -> R.string.audio_error_kind_output_start_failed
+    AudioErrorKind.DEVICE_STALL -> R.string.audio_error_kind_device_stall
+    AudioErrorKind.RESUME_FAILED -> R.string.audio_error_kind_resume_failed
+    AudioErrorKind.SESSION_INTERRUPTED -> R.string.audio_error_kind_session_interrupted
+}
+
 /**
  * Los controles de este juego (Fase 9 de "Fases 1 a 10"): el tema táctil
  * que se usa, el editor de posición y tamaño por botón, el mando
@@ -3801,6 +3854,96 @@ private fun ControlsSection(
         if (importStatus != null) {
             Hint(locale.str(controlImportString(importStatus)), size = 11.sp)
             QuietButton(locale.str(R.string.common_ok), onClick = onDismissImportStatus,
+                modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/**
+ * El audio de este juego (Fase 10 de "Fases 1 a 10"): el volumen, los dos
+ * ajustes del renderizador que el host sí expone y el registro de errores
+ * de audio.
+ *
+ * El volumen se guarda por juego, pero el host no tiene ningún interruptor
+ * de volumen por juego: hoy no cambia el sonido (la ayuda lo dice). Los
+ * dos ajustes del renderizador se escriben en env.txt al guardar y valen
+ * en el próximo arranque (el host los lee solo al arrancar). Los errores
+ * son los que dejó el registro del host al volver de un juego, más la
+ * sesión que se pausó o se bloqueó sin volver; se muestran los 5 últimos.
+ */
+@Composable
+private fun AudioSection(
+    profile: GameTechnicalProfile,
+    errors: List<AudioError>,
+    onUpdateProfile: (GameTechnicalProfile) -> Unit,
+    onClearErrors: () -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    val audio = profile.audio
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.audio_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.audio_hint), size = 11.sp)
+        // ---- El volumen de este juego (pasos de 5, de 0 a 100) ----
+        Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(locale.str(R.string.audio_volume), modifier = Modifier.weight(1f))
+            TextButton(onClick = {
+                onUpdateProfile(profile.copy(audio = audio.copy(
+                    volumePercent = (audio.volumePercent - AudioSettings.VOLUME_STEP)
+                        .coerceIn(AudioSettings.VOLUME_MIN, AudioSettings.VOLUME_MAX))))
+            }) { Text("−") }
+            Text("${audio.volumePercent} %")
+            TextButton(onClick = {
+                onUpdateProfile(profile.copy(audio = audio.copy(
+                    volumePercent = (audio.volumePercent + AudioSettings.VOLUME_STEP)
+                        .coerceIn(AudioSettings.VOLUME_MIN, AudioSettings.VOLUME_MAX))))
+            }) { Text("+") }
+        }
+        Hint(locale.str(R.string.audio_volume_hint), size = 11.sp)
+        // ---- Los fotogramas de recuperación del renderizador ----
+        PickRow(locale.str(R.string.audio_catchup),
+            listOf("default" to locale.str(R.string.audio_catchup_default)) +
+                AudioSettings.CATCHUP_OPTIONS.map { it.toString() to "$it" },
+            audio.audrenCatchupFrames?.toString(),
+            onSelect = { v ->
+                onUpdateProfile(profile.copy(audio = audio.copy(
+                    audrenCatchupFrames = if (v == "default") null else v.toIntOrNull())))
+            },
+            fallback = locale.str(R.string.audio_catchup_default),
+            hint = locale.str(R.string.audio_catchup_hint))
+        // ---- Los búferes de audio de los vídeos ----
+        PickRow(locale.str(R.string.audio_movie_slots),
+            listOf("default" to locale.str(R.string.audio_movie_slots_default)) +
+                AudioSettings.MOVIE_SLOTS_OPTIONS.map { it.toString() to "$it" },
+            audio.movieAudioSlots?.toString(),
+            onSelect = { v ->
+                onUpdateProfile(profile.copy(audio = audio.copy(
+                    movieAudioSlots = if (v == "default") null else v.toIntOrNull())))
+            },
+            fallback = locale.str(R.string.audio_movie_slots_default),
+            hint = locale.str(R.string.audio_movie_slots_hint))
+        // ---- El registro de errores de audio ----
+        Text(locale.str(R.string.audio_errors_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        if (errors.isEmpty()) {
+            Hint(locale.str(R.string.audio_errors_none), size = 11.sp)
+        } else {
+            errors.take(5).forEach { error ->
+                val sounding = when (error.sounding) {
+                    true -> " (" + locale.str(R.string.compatreport_text_audio_sounding) + ")"
+                    false -> " (" + locale.str(R.string.compatreport_text_audio_silent) + ")"
+                    null -> ""
+                }
+                val detail = if (error.detail.isNotBlank()) " — " + error.detail else ""
+                Hint(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(error.at)) +
+                    " — " + locale.str(audioErrorKindString(error.kind)) + detail + sounding,
+                    size = 11.sp)
+            }
+            if (errors.size > 5) {
+                Hint(locale.str(R.string.audio_errors_more, errors.size - 5), size = 11.sp)
+            }
+            QuietButton(locale.str(R.string.audio_errors_clear), onClick = onClearErrors,
                 modifier = Modifier.fillMaxWidth())
         }
     }
