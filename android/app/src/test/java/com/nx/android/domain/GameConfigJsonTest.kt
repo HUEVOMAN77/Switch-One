@@ -50,6 +50,7 @@ class GameConfigJsonTest {
         assertEquals("", c.sharedFont)
         assertFalse(c.mtReplay)
         assertFalse(c.lowMem)
+        assertFalse(c.allowDamaged)
         assertEquals(8, c.aliasHeadroom)
     }
 
@@ -59,6 +60,21 @@ class GameConfigJsonTest {
         assertEquals("", c.sharedFont)
         assertFalse(c.mtReplay)
         assertFalse(c.lowMem)
+        assertFalse(c.allowDamaged)
+    }
+
+    /** Permitir archivo dañado: apagado por defecto, y se guarda por juego como las demás opciones */
+    @Test
+    fun `a fresh config does not allow damaged files`() {
+        assertFalse(GameConfig().allowDamaged)
+    }
+
+    @Test
+    fun `allowing a damaged file survives the round trip`() {
+        val c = GameConfig(allowDamaged = true)
+        val back = GameConfigJson.decode(GameConfigJson.encode(c))
+        assertEquals(c, back)
+        assertTrue(back.allowDamaged)
     }
 
     /** 低内存模式：按游戏记着 */

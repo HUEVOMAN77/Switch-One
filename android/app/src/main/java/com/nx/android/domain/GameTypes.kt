@@ -80,12 +80,14 @@ data class GameConfig(
     val mtReplay: Boolean = false,
     /** 低内存模式：着色器翻译最多两个进程（慢一些，但内存紧张的机器不会被系统杀掉） */
     val lowMem: Boolean = false,
+    /** 允许损坏的文件：NSP 里某个文件没通过 NCA 的哈希检查时，移植器把它照原样写下来而不是停下（不修补它；游戏可能在玩的时候失败） */
+    val allowDamaged: Boolean = false,
 )
 
 /**
  * 按游戏配置的存取：JSON 一个游戏一条。纯值，不碰 Android，测试跑在 JVM 上。
  * 旧版本存下的配置没有 "alias" 这一项，读出来是 Auto，构建行为与那时一致；
- * "font" / "mt" 同样是新加的，老配置读出来是"没填 / 关"。
+ * "font" / "mt" / "lowmem" / "damaged" 同样是新加的，老配置读出来是"没填 / 关"。
  * 固件不是按游戏的：它是整机级的一份（环境里导入，移植时统一带上），所以不在这里。
  */
 object GameConfigJson {
@@ -94,11 +96,11 @@ object GameConfigJson {
         .put("touch", c.touch).put("fps60", c.fps60).put("exp", c.experimental)
         .put("alias", c.aliasHeadroom)
         .put("font", c.sharedFont).put("mt", c.mtReplay)
-        .put("lowmem", c.lowMem)
+        .put("lowmem", c.lowMem).put("damaged", c.allowDamaged)
 
     fun decode(o: JSONObject): GameConfig = GameConfig(
         o.optBoolean("touch"), o.optBoolean("fps60"), o.optBoolean("exp"), o.optInt("alias", ALIAS_AUTO),
-        o.optString("font", ""), o.optBoolean("mt", false), o.optBoolean("lowmem", false))
+        o.optString("font", ""), o.optBoolean("mt", false), o.optBoolean("lowmem", false), o.optBoolean("damaged", false))
 }
 
 /** Moves filename-keyed legacy options to title IDs once the library can identify their games. */

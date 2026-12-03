@@ -246,6 +246,7 @@ def inspect(folder, keys=None):
 class Options(pipeline.Options):
     app: bool = False                  # the nx2android app's mode: no APK and no install — the pack carries the host, the drivers and the icon; the app runs the game itself
     low_mem: bool = False               # a phone with little memory free: the shader translation runs with at most two workers (the number follows the memory the device has free anyway; this caps it): slower, but a phone with little memory free survives the build
+    allow_damaged: bool = False         # a damaged NSP (files failing the NCA's hash check): nx_extract writes those files as read instead of stopping (it does not repair them; the game may fail when played)
     vulkan_driver_dir: Path = None     # a folder of arm64 Vulkan drivers: the pack carries them all and the game's configuration panel lets the player pick one
 
 
@@ -506,6 +507,11 @@ class PhonePort(pipeline.Port):
             self.env['LD_LIBRARY_PATH'] = os.pathsep.join([str(lib), self.env.get('LD_LIBRARY_PATH', '')]).rstrip(os.pathsep)
             break
 
+        # A damaged NSP stops the extraction unless nx_extract gets --allow-damaged: that switch lives
+        # on build_ipa_from_nsp's module global (ALLOW_DAMAGED), not on Options, so this port sets it
+        # here for its own run and puts it back afterwards (the base and update extraction read it).
+        was_allow_damaged = nsp.ALLOW_DAMAGED
+        nsp.ALLOW_DAMAGED = bool(o.allow_damaged)
         try:
             try:
                 self.inputs()
@@ -530,7 +536,9 @@ class PhonePort(pipeline.Port):
                                  + (f'; {self.derived_mem}' if self.derived_mem else ''))
             for x in self.lost: say(f'[RED] {x}')
             return self.result
-        finally: self.drop_profile()   # the copy of the imported profile goes when the port is done
+        finally:
+            nsp.ALLOW_DAMAGED = was_allow_damaged
+            self.drop_profile()   # the copy of the imported profile goes when the port is done
 
     def inputs(self):
         o = self.o

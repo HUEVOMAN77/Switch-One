@@ -1289,4 +1289,7 @@
     <string name="devrec_evidence_record">Último resultado: %1$s</string>
     <string name="devrec_evidence_issue">Incidencia anotada: %1$s</string>
     <string name="devrec_evidence_good_boot">Último arranque bueno</string>
+    <!-- Permitir archivo dañado: portar un NSP con archivos que no pasan la comprobación de hash del NCA. -->
+    <string name="damaged_allow">Permitir archivo dañado (el NSP no pasa la comprobación de integridad)</string>
+    <string name="damaged_allow_hint">No repara el archivo: solo ignora el error y lo escribe tal como está. El juego puede fallar al jugar; vuelvan a descargar el NSP completo cuando puedan.</string>
 </resources>
