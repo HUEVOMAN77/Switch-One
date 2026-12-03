@@ -69,6 +69,18 @@ import com.nx.android.domain.CompatDb
 import com.nx.android.domain.CompatDbEntry
 import com.nx.android.domain.CompatDbOutcome
 import com.nx.android.domain.CompatGraphicsIssue
+import com.nx.android.domain.CompatReportBoot
+import com.nx.android.domain.CompatReportBuilder
+import com.nx.android.domain.CompatReportCache
+import com.nx.android.domain.CompatReportDevice
+import com.nx.android.domain.CompatReportInput
+import com.nx.android.domain.CompatReportLabels
+import com.nx.android.domain.CompatReportMemory
+import com.nx.android.domain.CompatReportMod
+import com.nx.android.domain.CompatReportMods
+import com.nx.android.domain.CompatReportProfile
+import com.nx.android.domain.CompatReportRecord
+import com.nx.android.domain.CompatReportTest
 import com.nx.android.domain.CompatTest
 import com.nx.android.domain.CompatTestOutcome
 import com.nx.android.domain.CompatTestReport
@@ -320,6 +332,8 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         viewModel::acceptModSearchResult, viewModel::dismissModSearchNotice,
         { result, file -> viewModel.installModSearchResult(result, file) }, viewModel::uninstallModSearchResult,
         viewModel::restoreModSearchOriginal, viewModel::clearModSearchHistory,
+        viewModel::setCompatReportIncludeMods, viewModel::setCompatReportIncludeLogs,
+        viewModel::saveCompatReport, viewModel::dismissCompatReportSaved,
         actions, onGoBuilds, onRequest, onClose,
         navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible,
         onExportGamespec = onExportGamespec)
@@ -363,6 +377,10 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         onUninstallModSearchResult: (ModSearchResult) -> Unit,
                         onRestoreModSearchOriginal: (ModSearchResult) -> Unit,
                         onClearModSearchHistory: () -> Unit,
+                        onSetCompatReportIncludeMods: (Boolean) -> Unit,
+                        onSetCompatReportIncludeLogs: (Boolean) -> Unit,
+                        onSaveCompatReport: (String) -> Unit,
+                        onDismissCompatReportSaved: () -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
                         onRequest: (PickerRequest) -> Unit, onClose: () -> Unit,
                         navActive: Boolean = false, onOpenAgent: () -> Unit = {},
@@ -429,6 +447,12 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     // sale de aquí ([MemoryCheck.advise]) y se muestra en la vista general,
     // junto al chequeo de compatibilidad.
     val liveMemory = remember(titleId) { MemoryReader.read(context) }
+    // Fase 8 de "Fases 1 a 10": cuándo se leyó la memoria que muestra el
+    // informe (al abrir el detalle, junto a la lectura misma) y la hora
+    // del informe, fija al abrir (si cambiara en cada recomposición, el
+    // texto del informe cambiaría solo).
+    val memoryReadAt = remember(titleId) { System.currentTimeMillis() }
+    val compatReportGeneratedAt = remember(titleId) { System.currentTimeMillis() }
     val memoryTempBytes = remember(titleId, e.pack?.pack, detailState.shaderCache) {
         MemoryReader.tempBytes(e.pack?.pack)
     }
@@ -596,6 +620,263 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                 ?.let { formatCacheSize(it.sizeBytes) },
         )
     } ?: ""
+    // Fase 8 de "Fases 1 a 10": el informe de compatibilidad de este
+    // juego (arranque, base local, pruebas, configuración, teléfono,
+    // caché, memoria y mods). Sin rutas ni claves: solo lo que se ve
+    // aquí (ver CompatReport). El registro completo del juego solo se
+    // lee cuando el informe lo incluye (por defecto no): se lee una
+    // sola vez al prender el interruptor, no en cada recomposición.
+    val compatReportLogText = remember(titleId, detailState.compatReportIncludeLogs) {
+        if (detailState.compatReportIncludeLogs) testLogText() else ""
+    }
+    val compatReportLabels = CompatReportLabels(
+        header = locale.str(R.string.compatreport_text_header),
+        game = locale.str(R.string.compatreport_text_game),
+        titleId = locale.str(R.string.compatreport_text_title_id),
+        gameVersion = locale.str(R.string.compatreport_text_game_version),
+        generated = locale.str(R.string.compatreport_text_generated),
+        deviceTitle = locale.str(R.string.compatreport_text_device),
+        model = locale.str(R.string.compatreport_text_model),
+        android = locale.str(R.string.compatreport_text_android),
+        gpu = locale.str(R.string.compatreport_text_gpu),
+        vulkan = locale.str(R.string.compatreport_text_vulkan),
+        ram = locale.str(R.string.compatreport_text_ram),
+        verdict = locale.str(R.string.compatreport_text_verdict),
+        profileTitle = locale.str(R.string.compatreport_text_profile),
+        preset = locale.str(R.string.compatreport_text_preset),
+        lastWorking = locale.str(R.string.compatreport_text_last_working),
+        bootTitle = locale.str(R.string.compatreport_text_boot),
+        stage = locale.str(R.string.compatreport_text_stage),
+        outcome = locale.str(R.string.compatreport_text_outcome),
+        duration = locale.str(R.string.compatreport_text_duration),
+        safeMode = locale.str(R.string.compatreport_text_safe_mode),
+        fatalLine = locale.str(R.string.compatreport_text_fatal_line),
+        recovery = locale.str(R.string.compatreport_text_recovery),
+        yes = locale.str(R.string.compatreport_text_yes),
+        no = locale.str(R.string.compatreport_text_no),
+        recordTitle = locale.str(R.string.compatreport_text_record),
+        result = locale.str(R.string.compatreport_text_result),
+        recorded = locale.str(R.string.compatreport_text_recorded),
+        bootTime = locale.str(R.string.compatreport_text_boot_time),
+        issues = locale.str(R.string.compatreport_text_issues),
+        testsTitle = locale.str(R.string.compatreport_text_tests),
+        firstImage = locale.str(R.string.compatreport_text_first_image),
+        shaders = locale.str(R.string.compatreport_text_shaders),
+        presents = locale.str(R.string.compatreport_text_presents),
+        memoryApprox = locale.str(R.string.compatreport_text_memory_approx),
+        cacheGrowth = locale.str(R.string.compatreport_text_cache_growth),
+        cacheTitle = locale.str(R.string.compatreport_text_cache),
+        cacheStatus = locale.str(R.string.compatreport_text_cache_status),
+        cacheSize = locale.str(R.string.compatreport_text_cache_size),
+        memoryTitle = locale.str(R.string.compatreport_text_memory),
+        freeRam = locale.str(R.string.compatreport_text_free_ram),
+        freeSpace = locale.str(R.string.compatreport_text_free_space),
+        modsTitle = locale.str(R.string.compatreport_text_mods),
+        search = locale.str(R.string.compatreport_text_search),
+        installed = locale.str(R.string.compatreport_text_installed),
+        logTitle = locale.str(R.string.compatreport_text_log),
+        source = locale.str(R.string.compatreport_text_source),
+        none = locale.str(R.string.compatreport_text_none),
+        noData = locale.str(R.string.compatreport_text_no_data),
+        notPromise = locale.str(R.string.compatreport_text_not_promise),
+        noSecrets = locale.str(R.string.compatreport_text_no_secrets),
+    )
+    val compatReportText = CompatReportBuilder.build(
+        CompatReportInput(
+            gameName = e.label,
+            titleId = titleId,
+            gameVersion = e.pack?.display ?: "",
+            appVersion = actions.version(),
+            generatedAt = compatReportGeneratedAt,
+            labels = compatReportLabels,
+            device = CompatReportDevice(
+                model = deviceCaps.model,
+                androidRelease = deviceCaps.androidRelease,
+                gpuRenderer = deviceCaps.glRenderer,
+                vulkanVersion = deviceCaps.vulkanVersionString(),
+                totalRamBytes = deviceCaps.totalRamBytes,
+                verdictLabel = locale.str(when (deviceCheck.verdict) {
+                    DeviceCapabilityCheck.Verdict.COMPATIBLE -> R.string.devcap_verdict_compatible
+                    DeviceCapabilityCheck.Verdict.LIMITED -> R.string.devcap_verdict_limited
+                    DeviceCapabilityCheck.Verdict.COMPAT_MODE -> R.string.devcap_verdict_compat_mode
+                    DeviceCapabilityCheck.Verdict.INCOMPATIBLE -> R.string.devcap_verdict_incompatible
+                }),
+                probedAt = deviceCaps.probedAt,
+                sourceName = locale.str(R.string.compatreport_text_device),
+            ),
+            profile = detailState.gameProfile?.let { profile ->
+                CompatReportProfile(
+                    presetLabel = locale.str(selectorPresetString(profile.preset)),
+                    lastWorkingPresetLabel = profile.lastWorking?.let {
+                        locale.str(selectorPresetString(it.preset))
+                    },
+                    modifiedAt = profile.modifiedAt,
+                    sourceName = locale.str(R.string.compatreport_text_profile),
+                )
+            },
+            boot = detailState.bootLedger?.takeIf { !it.isEmpty }?.let { entry ->
+                CompatReportBoot(
+                    stageLabel = locale.str(bootStageString(entry.lastStage)),
+                    outcomeLabel = locale.str(bootOutcomeString(entry.lastOutcome)),
+                    startedAt = entry.lastStartedAt,
+                    elapsedMs = entry.lastElapsedMs,
+                    safeMode = entry.lastSafeMode,
+                    fatalLine = entry.lastFatalLine,
+                    recoveryLabels = entry.lastRecoveryActions.map {
+                        locale.str(recoveryActionString(it))
+                    },
+                    sourceName = locale.str(R.string.compatreport_text_boot),
+                )
+            },
+            record = detailState.compatDb?.takeIf { !it.isEmpty }?.let { record ->
+                CompatReportRecord(
+                    outcomeLabel = locale.str(compatDbOutcomeString(record.outcome)),
+                    recordedAt = record.recordedAt,
+                    bootTimeLabel = CompatDb.formatBootTime(record.bootElapsedMs),
+                    gpu = record.gpu,
+                    presetLabel = locale.str(selectorPresetString(record.preset)),
+                    gameVersion = record.gameVersion,
+                    issueLabels = record.graphicsIssues.map {
+                        locale.str(compatDbIssueString(it))
+                    },
+                    sourceName = locale.str(R.string.compatreport_text_record),
+                )
+            },
+            // Las pruebas: el último informe de cada preajuste, como en
+            // la comparación de la Fase 5.
+            tests = detailState.compatTestReports
+                .sortedByDescending { it.startedAt }
+                .groupBy { it.preset }
+                .mapValues { it.value.first() }
+                .values.sortedByDescending { it.startedAt }
+                .map { report ->
+                    CompatReportTest(
+                        presetLabel = locale.str(selectorPresetString(report.preset)),
+                        outcomeLabel = locale.str(comptestOutcomeString(report.outcome)),
+                        stageLabel = locale.str(bootStageString(report.stage)),
+                        firstImageLabel = CompatTest.formatDuration(report.firstImageMs),
+                        bootTimeLabel = CompatTest.formatDuration(report.bootMs),
+                        shadersLabel = if (report.shadersTotal > 0L) {
+                            "${report.shadersCompiled} of ${report.shadersTotal}"
+                        } else {
+                            report.shadersCompiled.toString()
+                        },
+                        presents = report.presents,
+                        memoryLabel = if (report.memoryKnown) {
+                            formatCacheSize(report.memoryApproxBytes)
+                        } else {
+                            null
+                        },
+                        cacheGrowthLabel = if (report.cacheGrowthBytes > 0L) {
+                            formatCacheSize(report.cacheGrowthBytes)
+                        } else {
+                            null
+                        },
+                        fatalLine = report.fatalLine,
+                        endedAt = report.endedAt,
+                    )
+                },
+            cache = detailState.shaderCache?.let { info ->
+                CompatReportCache(
+                    statusLabel = locale.str(shaderCacheStatusString(info.status)),
+                    sizeLabel = info
+                        .takeIf {
+                            it.status != ShaderCacheStatus.MISSING &&
+                                it.status != ShaderCacheStatus.UNKNOWN
+                        }
+                        ?.let { formatCacheSize(it.sizeBytes) },
+                    lastModifiedAt = info.lastModifiedAt,
+                    sourceName = locale.str(R.string.compatreport_text_cache),
+                )
+            },
+            // La memoria: 0 es "no se pudo leer", nunca "no hay" (como en
+            // la Fase 2): un 0 se muestra como "?", no como "0 B".
+            memory = CompatReportMemory(
+                freeRamLabel = if (memorySnapshot.availRamBytes > 0L) {
+                    formatCacheSize(memorySnapshot.availRamBytes)
+                } else {
+                    "?"
+                },
+                totalRamLabel = if (memorySnapshot.totalRamBytes > 0L) {
+                    formatCacheSize(memorySnapshot.totalRamBytes)
+                } else {
+                    "?"
+                },
+                freeSpaceLabel = if (memorySnapshot.freeSpaceBytes > 0L) {
+                    formatCacheSize(memorySnapshot.freeSpaceBytes)
+                } else {
+                    "?"
+                },
+                reasonLabels = memoryAdvice.reasons.mapNotNull { reason ->
+                    when (reason) {
+                        MemoryCheck.Reason.LOW_FREE_RAM -> locale.str(
+                            R.string.memory_recommend_reason_low_free_ram,
+                            formatCacheSize(memorySnapshot.availRamBytes))
+                        MemoryCheck.Reason.LOW_MEMORY_FLAG ->
+                            locale.str(R.string.memory_low_memory)
+                        MemoryCheck.Reason.LOW_TOTAL_RAM -> locale.str(
+                            R.string.memory_recommend_reason_low_total_ram,
+                            formatCacheSize(memorySnapshot.totalRamBytes))
+                        MemoryCheck.Reason.LOW_SPACE -> locale.str(
+                            R.string.memory_recommend_reason_low_space,
+                            formatCacheSize(memorySnapshot.freeSpaceBytes))
+                        // Las razones de limpieza no son razones de
+                        // preajuste: la oferta de limpieza las dice en su
+                        // propio renglón (como en la sección de memoria).
+                        MemoryCheck.Reason.LARGE_CACHE,
+                        MemoryCheck.Reason.LARGE_TOTAL_CACHES -> null
+                    }
+                },
+                readAt = memoryReadAt,
+                sourceName = locale.str(R.string.compatreport_text_memory),
+            ),
+            // Los mods: los resultados de la última búsqueda con su
+            // verificación, y lo instalado del historial (un instalado
+            // puede no estar en los últimos resultados).
+            mods = CompatReportMods(
+                lastSearchAt = detailState.modSearchHistory.searches
+                    .filter {
+                        ModSearch.normalizeTitleId(it.titleId) ==
+                            ModSearch.normalizeTitleId(titleId)
+                    }
+                    .maxOfOrNull { it.at } ?: 0L,
+                results = detailState.modSearchLastResults.map { result ->
+                    CompatReportMod(
+                        name = result.name,
+                        author = result.author,
+                        sourceDomain = result.source.domain,
+                        matchLabel = locale.str(modSearchMatchString(
+                            ModSearch.verifyMatch(result, titleId,
+                                detailState.gameProfile?.gameVersion ?: "", null))),
+                        statusLabel = detailState.modSearchHistory.installs
+                            .firstOrNull { it.result.id == result.id }
+                            ?.let { locale.str(modSearchInstallStatusString(it.status)) },
+                    )
+                },
+                installed = detailState.modSearchHistory.installs
+                    .filter {
+                        ModSearch.normalizeTitleId(it.result.titleId) ==
+                            ModSearch.normalizeTitleId(titleId)
+                    }
+                    .map { record ->
+                        CompatReportMod(
+                            name = record.result.name,
+                            author = record.result.author,
+                            sourceDomain = record.result.source.domain,
+                            matchLabel = locale.str(modSearchMatchString(
+                                ModSearch.verifyMatch(record.result, titleId,
+                                    detailState.gameProfile?.gameVersion ?: "", null))),
+                            statusLabel = locale.str(
+                                modSearchInstallStatusString(record.status)),
+                        )
+                    },
+                sourceName = locale.str(R.string.compatreport_text_mods),
+            ),
+            includeMods = detailState.compatReportIncludeMods,
+            includeLogs = detailState.compatReportIncludeLogs,
+            logText = compatReportLogText,
+        )
+    )
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableIntStateOf(DetailTab.OVERVIEW.ordinal) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -1383,6 +1664,22 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                 },
                                 onCancel = onCancelCompatTest,
                                 onClear = onClearCompatTestReports)
+                            // Fase 8 de "Fases 1 a 10": el informe de
+                            // compatibilidad: el último resultado
+                            // registrado de este juego (arranque, base
+                            // local, pruebas, configuración, teléfono,
+                            // caché, memoria y mods), para revisar,
+                            // guardar y compartir. No se envía solo.
+                            CompatReportSection(
+                                reportText = compatReportText,
+                                includeMods = detailState.compatReportIncludeMods,
+                                includeLogs = detailState.compatReportIncludeLogs,
+                                savedPath = detailState.compatReportSavedPath,
+                                saveFailed = detailState.compatReportSaveFailed,
+                                onSetIncludeMods = onSetCompatReportIncludeMods,
+                                onSetIncludeLogs = onSetCompatReportIncludeLogs,
+                                onSave = onSaveCompatReport,
+                                onDismissSaved = onDismissCompatReportSaved)
                             if (status == GameStatus.DONE && ported != null) {
                                 RunOptions(installedDrivers, detailState.runOptions, detailState.runOptionsFailure,
                                     detailState.fpsTarget,
@@ -2689,6 +2986,14 @@ private fun modSearchMatchString(match: ModMatch): Int = when (match) {
     ModMatch.MISMATCH_REGION -> R.string.modsearch_match_region
 }
 
+/** El texto de cada estado de instalación (recursos `modsearch_status_*`). */
+private fun modSearchInstallStatusString(status: ModInstallStatus): Int = when (status) {
+    ModInstallStatus.ACCEPTED -> R.string.modsearch_status_accepted
+    ModInstallStatus.INSTALLED -> R.string.modsearch_status_installed
+    ModInstallStatus.UNINSTALLED -> R.string.modsearch_status_uninstalled
+    ModInstallStatus.RESTORED -> R.string.modsearch_status_restored
+}
+
 /** El texto de cada resultado de la base local (recursos `compatdb_outcome_*`). */
 private fun compatDbOutcomeString(outcome: CompatDbOutcome): Int = when (outcome) {
     CompatDbOutcome.RUNS_WELL -> R.string.compatdb_outcome_runs_well
@@ -2990,6 +3295,98 @@ private fun SafeBootSection(
                     }
                 }) {
                     Text(locale.str(R.string.safeboot_report_share))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReport = false }) {
+                    Text(locale.str(R.string.common_cancel))
+                }
+            },
+        )
+    }
+}
+
+/**
+ * El informe de compatibilidad (Fase 8 de "Fases 1 a 10"): el último
+ * resultado registrado de este juego en un texto, para revisar, guardar
+ * y compartir. El botón abre el diálogo con el informe: ahí se elige
+ * si incluye la parte de mods (sí por defecto) y si incluye el registro
+ * completo del juego (no por defecto: solo el resumen). Guardar escribe
+ * el archivo en la carpeta de informes del juego; Compartir usa
+ * `ACTION_SEND`, como el informe de diagnóstico de la Fase 3. Nada se
+ * envía solo: el jugador revisa el texto antes de guardar o compartir.
+ */
+@Composable
+private fun CompatReportSection(
+    reportText: String,
+    includeMods: Boolean,
+    includeLogs: Boolean,
+    savedPath: String?,
+    saveFailed: Boolean,
+    onSetIncludeMods: (Boolean) -> Unit,
+    onSetIncludeLogs: (Boolean) -> Unit,
+    onSave: (String) -> Unit,
+    onDismissSaved: () -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    val context = LocalContext.current
+    var showReport by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.compatreport_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.compatreport_hint), size = 11.sp)
+        Hint(locale.str(R.string.compatreport_disclaimer), size = 11.sp)
+        QuietButton(locale.str(R.string.compatreport_export), onClick = { showReport = true },
+            modifier = Modifier.fillMaxWidth())
+        if (savedPath != null) {
+            Hint(locale.str(R.string.compatreport_saved, savedPath), size = 11.sp)
+            QuietButton(locale.str(R.string.common_ok), onClick = onDismissSaved,
+                modifier = Modifier.fillMaxWidth())
+        }
+        if (saveFailed) {
+            Hint(locale.str(R.string.compatreport_save_failed), size = 11.sp)
+        }
+    }
+    if (showReport) {
+        AlertDialog(
+            onDismissRequest = { showReport = false },
+            modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth(),
+            title = {
+                Text(locale.str(R.string.compatreport_dialog_title), fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(reportText, style = MaterialTheme.typography.bodyMedium)
+                    SwitchRow(locale.str(R.string.compatreport_include_mods),
+                        includeMods, onChange = onSetIncludeMods)
+                    SwitchRow(locale.str(R.string.compatreport_include_logs),
+                        includeLogs, onChange = onSetIncludeLogs)
+                    Hint(locale.str(R.string.compatreport_include_logs_hint), size = 11.sp)
+                    // Compartir va aquí, debajo del texto que comparte
+                    // (el diálogo solo tiene dos huecos de botón: Guardar
+                    // y Cancelar).
+                    QuietButton(locale.str(R.string.compatreport_share),
+                        onClick = {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT,
+                                    locale.str(R.string.compatreport_share_subject))
+                                putExtra(Intent.EXTRA_TEXT, reportText)
+                            }
+                            try {
+                                context.startActivity(
+                                    Intent.createChooser(send,
+                                        locale.str(R.string.compatreport_share_title)))
+                            } catch (_: ActivityNotFoundException) {
+                                // Sin app para compartir: el informe ya se ve en el diálogo.
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onSave(reportText) }) {
+                    Text(locale.str(R.string.compatreport_save))
                 }
             },
             dismissButton = {
