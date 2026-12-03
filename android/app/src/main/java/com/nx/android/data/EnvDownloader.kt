@@ -39,7 +39,14 @@ import java.net.URL
  * (the connection died; it is retried once), the second names the numbers — what the
  * manifest expects against what arrived — because that means the environment in the
  * release is from another build than this app, and downloading it again would fetch
- * the same bytes.
+ * the same bytes. The server's own size (Content-Length, when it says one) is checked
+ * before the body is read, so a part from another build fails at once instead of after
+ * downloading the whole wrong file; a server that does not say falls through to the
+ * check after the download.
+ *
+ * A .part file carries a sidecar with the hash it belongs to: when the manifest changed
+ * under it, the resume starts from zero instead of gluing the new bytes onto the old
+ * ones. A .part with no sidecar is from before this was recorded: it resumes as it did.
  *
  * The digest is checked here, unlike the profiles package ([ProfilesDownloader], which
  * does not check one): the environment is programs the phone runs, and a part that is not
@@ -53,6 +60,13 @@ object EnvDownloader {
 
     /** Why a download did not finish: the connection was cut before the server had sent everything */
     private const val CUT_SHORT = "the download was cut short"
+
+    /** A download that finished with the wrong length: the numbers say which part it is not */
+    private fun sizeMismatch(expected: Long, got: Long) = IOException(
+        "the downloaded part is not the size this app expects " +
+            "(expected $expected bytes, got $got): " +
+            "the environment in the release does not match this app"
+    )
 
     /**
      * Why a whole download is still not the part: its bytes are not the ones the manifest
@@ -105,15 +119,27 @@ object EnvDownloader {
         cancelled: () -> Boolean = { false },
     ): Result<File> {
         val tmp = File(dest.path + ".part")
+        // which part the bytes on disk belong to: a .part file from another
+        // manifest (the app was updated, the part changed) would resume by
+        // gluing the new bytes onto the old ones — a download wasted on bytes
+        // the hash then refuses. A .part with no sidecar is from before this
+        // was recorded: it resumes as it did (one mixed download at most).
+        val sidecar = File(tmp.path + ".sha256")
         return runCatching {
             tmp.parentFile?.mkdirs()
             // the whole part is already there: the hash says so, no download
             if (dest.isFile && dest.length() == expectedSizeBytes &&
                 ProfileUpdate.sha256Hex(dest) == expectedSha256
             ) {
+                sidecar.delete()
                 onProgress(expectedSizeBytes, expectedSizeBytes)
                 return@runCatching dest
             }
+            if (sidecar.isFile && sidecar.readText().trim() != expectedSha256) {
+                tmp.delete()
+                sidecar.delete()
+            }
+            runCatching { sidecar.writeText(expectedSha256) }
             onPhase(EnvPhase.DOWNLOAD)
             var attempt = 0
             while (true) {
@@ -131,14 +157,11 @@ object EnvDownloader {
                 // promises: the environment in the release is from another build
                 // than this app. Downloading again would fetch the same bytes, so
                 // this is not retried (the retry only covers a cut-short transfer).
-                throw IOException(
-                    "the downloaded part is not the size this app expects " +
-                        "(expected $expectedSizeBytes bytes, got ${tmp.length()}): " +
-                        "the environment in the release does not match this app"
-                )
+                throw sizeMismatch(expectedSizeBytes, tmp.length())
             }
             if (ProfileUpdate.sha256Hex(tmp) != expectedSha256) {
                 tmp.delete()
+                sidecar.delete()
                 dest.delete()
                 throw IOException(HASH_MISMATCH)
             }
@@ -147,6 +170,7 @@ object EnvDownloader {
                 tmp.copyTo(dest, overwrite = true)
                 tmp.delete()
             }
+            sidecar.delete()
             dest
         }
     }
@@ -194,7 +218,13 @@ object EnvDownloader {
                     val location = conn.getHeaderField("Location")
                         ?: throw IOException("HTTP $code")
                     if (++hops > MAX_REDIRECT_HOPS) throw IOException("too many redirects")
-                    targetUrl = URL(URL(targetUrl), location).toString()
+                    val next = URL(URL(targetUrl), location)
+                    // the file host is http(s): a redirect anywhere else is not
+                    // a download (and opening it would not be an HTTP connection)
+                    if (next.protocol != "http" && next.protocol != "https") {
+                        throw IOException("the release redirected to ${next.protocol}")
+                    }
+                    targetUrl = next.toString()
                     continue
                 }
                 // Android's HttpURLConnection does not expose a named constant for HTTP 416.
@@ -213,6 +243,16 @@ object EnvDownloader {
                     // arrived before are cut and the download starts from zero
                     tmp.delete()
                     have = 0L
+                }
+                // the server says how much it sends: a size that is not the
+                // part's is not the part, and failing here saves downloading
+                // a whole wrong file first (a part from another build is up
+                // to 167 MB). A server that does not say (chunked, -1) falls
+                // through to the check after the download.
+                val declared = conn.contentLengthLong
+                if (declared >= 0) {
+                    val total = if (code == HttpURLConnection.HTTP_PARTIAL) have + declared else declared
+                    if (total != expectedSizeBytes) throw sizeMismatch(expectedSizeBytes, total)
                 }
                 var done = have
                 onProgress(done, expectedSizeBytes)

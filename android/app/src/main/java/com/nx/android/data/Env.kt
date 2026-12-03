@@ -63,6 +63,9 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
         /** Where a part remembers the stamp it was unpacked with (one file per tree) */
         private const val PART_STAMP_PREFIX = ".nx2a-part-"
 
+        /** A rebuild that started and did not finish: a build cut short is tried again at the next start */
+        private const val REBUILD_MARKER = ".nx2a-rebuilding"
+
         /** The download's share of the progress (0-70); the unpack's is 70-99 */
         private const val DOWNLOAD_SHARE = 70
 
@@ -246,9 +249,25 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
      * A phone that has no environment yet is not a rebuild: the first install is the guided setup's business.
      */
     override fun needsRebuild(): Boolean {
+        // a rebuild that was cut short (the process died) is tried again: the
+        // stamp alone cannot say so — a bundled build deletes the trees first,
+        // so a death there leaves no environment and the old rule ("no
+        // environment yet is the guided setup's business") would never rebuild
+        if (File(files, REBUILD_MARKER).isFile) return true
+        val environmentThere = rootfs.isDirectory || tool.isDirectory
+        // a tree that is damaged while its stamp matches is not a new
+        // environment either — but it is not a working one: the part is built
+        // again (its download is already on the phone, so this costs an
+        // unpack, not a download). A phone with no environment yet is still
+        // the guided setup's business, not a rebuild.
+        if (environmentThere) {
+            envManifest()?.let { manifest ->
+                if (manifest.parts.any { !partInstalled(it) }) return true
+            }
+        }
         return EnvPayload.stale(
             payloadStamp(), storedPayloadStamp(),
-            rootfs.isDirectory || tool.isDirectory
+            environmentThere
         )
     }
 
@@ -261,12 +280,36 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
      * @param onPhase what the build is doing (downloading, checking, unpacking)
      */
     override fun rebuild(onProgress: (Int) -> Unit, onPhase: (EnvPhase) -> Unit) {
-        val manifest = envManifest()
+        // the marker goes first and goes last: a rebuild cut short leaves it,
+        // and the next start tries again (see needsRebuild). A failure leaves
+        // it on purpose; a success takes it away.
+        runCatching { File(files, REBUILD_MARKER).writeText("rebuilding") }
+        val manifest = envManifestStrict()
         if (manifest == null) {
             rebuildBundled(onProgress, onPhase)
-            return
+        } else {
+            rebuildFromParts(manifest, onProgress, onPhase)
         }
-        rebuildFromParts(manifest, onProgress, onPhase)
+        runCatching { File(files, REBUILD_MARKER).delete() }
+    }
+
+    /**
+     * The environment's manifest, read strictly: the app carries no manifest
+     * (a bundled build) when the asset is not there at all, and a manifest
+     * that is there but does not decode is an error — not a bundled build.
+     * The lenient read ([envManifest]) stays for the stamp, where a bad
+     * manifest must not crash the start: the build itself says so, loudly.
+     */
+    private fun envManifestStrict(): EnvManifest? {
+        val raw = try {
+            ctx.assets.open(ENV_MANIFEST_ASSET).use { it.readBytes().toString(Charsets.UTF_8) }
+        } catch (e: java.io.FileNotFoundException) {
+            return null
+        }
+        return EnvManifestJson.decode(raw) ?: throw IOException(
+            "assets/environment.json is not a valid environment manifest " +
+                "(schema ${EnvParts.SCHEMA}): the app cannot tell which environment to download"
+        )
     }
 
     /**
@@ -276,7 +319,7 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
      * fails leaves a working environment alone, where the bundled build (whose archive is
      * already on the phone) deletes the tree first. Only the parts that changed are
      * downloaded and unpacked — a part whose stamp is already the manifest's stays, with
-     * its tree. The downloaded parts stay on the phone afterwards (files/env-parts): the
+     * its tree, unless its tree is damaged. The downloaded parts stay on the phone afterwards (files/env-parts): the
      * next rebuild reuses them instead of downloading again.
      *
      * The progress is split in two: the download is 0-70 (by packed bytes, so a big part
@@ -288,7 +331,11 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
         val partsDir = File(files, ENV_PARTS_DIR)
         partsDir.mkdirs()
         val installed = EnvParts.PARTS.associateWith { storedPartStamp(it) }
-        val stale = EnvPartStamps.staleParts(manifest, installed)
+        // a part whose stamp matches but whose tree is damaged is stale too:
+        // the stamp alone says the part was unpacked once, not that its tree
+        // is still there (see partInstalled)
+        val stale = (EnvPartStamps.staleParts(manifest, installed) +
+            manifest.parts.filter { !partInstalled(it) }).distinctBy { it.root }
         val staleRoots = stale.map { it.root }.toSet()
         val totalPacked = manifest.parts.sumOf { it.sizeBytes }.coerceAtLeast(1L)
         val alreadyHave = manifest.parts.filter { it.root !in staleRoots }.sumOf { it.sizeBytes }
@@ -412,7 +459,14 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
      * missing instead of getting a half-built environment.
      */
     private fun checkSpace() {
-        checkSpace(payloadBytes())
+        // an unknown size is not a free pass: a bundled build whose manifest
+        // does not say how big the environment is must fail here, not die
+        // with "no space left" halfway through the unpack
+        val bytes = payloadBytes()
+        if (bytes <= 0) throw IOException(
+            "cannot tell how much space the environment needs (the manifest does not say)"
+        )
+        checkSpace(bytes)
     }
 
     /** The space [bytes] needs: checked before anything is downloaded or deleted */

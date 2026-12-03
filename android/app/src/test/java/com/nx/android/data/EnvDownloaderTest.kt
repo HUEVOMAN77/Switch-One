@@ -266,9 +266,63 @@ class EnvDownloaderTest {
         assertTrue(message.contains("expected ${payload.size / 2} bytes"))
         assertTrue(message.contains("got ${payload.size}"))
         assertFalse(dest.exists())
-        assertTrue(File(dest.path + ".part").exists())
+        // nothing was downloaded: the server's own size said it is not the
+        // part before the body was read, so there is no .part file to keep
+        assertFalse(File(dest.path + ".part").exists())
         // not retried: downloading the same file again would fetch the same bytes
         assertEquals(1, server.count)
+    }
+
+    @Test
+    fun `a resumed download whose declared rest is not the manifest's fails before downloading`() {
+        val half = payload.size / 2
+        val server = server { _, _ ->
+            TinyRangeServer.Reply.partial(half, payload.size, payload.copyOfRange(half, half + half / 2))
+        }
+        val dest = dest()
+        File(dest.path + ".part").also { it.parentFile.mkdirs(); it.writeBytes(payload.copyOfRange(0, half)) }
+        val result = download(server.url(), dest)
+        assertTrue(result.isFailure)
+        val message = result.exceptionOrNull()?.message ?: ""
+        assertTrue(message.contains("not the size this app expects"))
+        assertTrue(message.contains("expected ${payload.size} bytes"))
+        assertTrue(message.contains("got ${half + half / 2}"))
+        assertFalse(dest.exists())
+        // the half that arrived stays: the failure is the release's, not the line's
+        assertArrayEquals(payload.copyOfRange(0, half), File(dest.path + ".part").readBytes())
+        assertEquals(1, server.count)
+    }
+
+    @Test
+    fun `a part file from another manifest starts from zero`() {
+        val half = payload.size / 2
+        val server = server { _, _ -> TinyRangeServer.Reply.ok(payload) }
+        val dest = dest()
+        File(dest.path + ".part").also { it.parentFile.mkdirs(); it.writeBytes(payload.copyOfRange(0, half)) }
+        File(dest.path + ".part.sha256").also { it.parentFile.mkdirs(); it.writeText(otherSha) }
+        val result = download(server.url(), dest)
+        assertTrue(result.isSuccess)
+        assertArrayEquals(payload, dest.readBytes())
+        // the old bytes were not this part's: no range was asked for
+        assertEquals(emptyList<String>(), server.rangesSeen)
+        assertFalse(File(dest.path + ".part.sha256").exists())
+    }
+
+    @Test
+    fun `a part file with its own sidecar resumes`() {
+        val half = payload.size / 2
+        val server = server { _, range ->
+            val start = range?.substringAfter("bytes=")?.substringBefore("-")?.toIntOrNull() ?: 0
+            TinyRangeServer.Reply.partial(start, payload.size, payload.copyOfRange(start, payload.size))
+        }
+        val dest = dest()
+        File(dest.path + ".part").also { it.parentFile.mkdirs(); it.writeBytes(payload.copyOfRange(0, half)) }
+        File(dest.path + ".part.sha256").also { it.parentFile.mkdirs(); it.writeText(payloadSha) }
+        val result = download(server.url(), dest)
+        assertTrue(result.isSuccess)
+        assertArrayEquals(payload, dest.readBytes())
+        assertEquals(listOf("bytes=$half-"), server.rangesSeen)
+        assertFalse(File(dest.path + ".part.sha256").exists())
     }
 
     @Test

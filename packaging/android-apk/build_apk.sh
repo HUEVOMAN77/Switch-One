@@ -156,4 +156,6 @@ if [[ -z $payload_flag && -z $bundle_flag ]]; then
     echo "Environment: $cache/env-dist ($(du -m "$cache/env-dist" | cut -f1) MB: the three parts and environment.json)"
     echo "   upload beside the APK as release assets: environment-rootfs.pkg, environment-tool.pkg,"
     echo "   environment-agent.pkg (environment.json already rides inside the APK)"
+    echo "   all four from THIS build, together: parts from another build do not match"
+    echo "   the APK's manifest, and the app refuses them"
 fi

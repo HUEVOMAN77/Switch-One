@@ -78,7 +78,9 @@ the profiles package either: that one is reused the same way). The fingerprint i
 security one — the parts are checked by SHA-256 on the phone.
 
 What a release has to carry for a small APK to work: the APK plus the three parts, all three, under exactly
-those names. A release whose parts are newer than the app's manifest fails the check instead of unpacking
+those names — and all four from the same build: the APK's manifest names the parts' sizes and hashes, so
+parts from another build fail the check on the phone. Upload the APK and the three parts together, never
+one of them alone. A release whose parts are newer than the app's manifest fails the check instead of unpacking
 the wrong environment — the player is told to update the app. `--bundle-payload` still builds the old way
 (the whole environment in the APK, no download, no network needed at any point).
 

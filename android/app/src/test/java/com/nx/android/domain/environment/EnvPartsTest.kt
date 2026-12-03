@@ -120,6 +120,30 @@ class EnvPartsTest {
     }
 
     @Test
+    fun `a manifest whose totals are not its parts' sums is not a manifest`() {
+        val wrongPacked = manifestJson().replace("\"totalPackedBytes\": 160", "\"totalPackedBytes\": 999")
+        assertNull(EnvManifestJson.decode(wrongPacked))
+        val wrongUnpacked = manifestJson().replace("\"totalUnpackedBytes\": 520", "\"totalUnpackedBytes\": 999")
+        assertNull(EnvManifestJson.decode(wrongUnpacked))
+    }
+
+    @Test
+    fun `a manifest without totals decodes with its parts' sums`() {
+        val json = """
+            {"schema": "${EnvParts.SCHEMA}", "stamp": "$stamp", "appVersion": "0.4.1-alpha05",
+             "parts": [
+                {"root": "rootfs", "name": "environment-rootfs.pkg", "sha256": "$rootfsSha", "sizeBytes": 100, "unpackedBytes": 300},
+                {"root": "tool", "name": "environment-tool.pkg", "sha256": "$toolSha", "sizeBytes": 50, "unpackedBytes": 200},
+                {"root": "agent", "name": "environment-agent.pkg", "sha256": "$agentSha", "sizeBytes": 10, "unpackedBytes": 20}
+             ]}
+        """.trimIndent()
+        val manifest = EnvManifestJson.decode(json)
+        assertTrue(manifest != null)
+        assertEquals(160L, manifest!!.totalPackedBytes)
+        assertEquals(520L, manifest.totalUnpackedBytes)
+    }
+
+    @Test
     fun `only the parts that changed are stale`() {
         val manifest = EnvManifestJson.decode(manifestJson())!!
         val installed = mapOf("rootfs" to rootfsSha, "tool" to "0".repeat(64), "agent" to agentSha)

@@ -522,6 +522,18 @@ def add_tree(out: tarfile.TarFile, source: Path, prefix: str) -> int:
     for path in sorted(source.rglob('*')):
         rel = path.relative_to(source).as_posix()
         member = out.gettarinfo(str(path), arcname=f'{prefix}/{rel}')
+        # the same trees have to give the same bytes: the file's own mtime
+        # and owner change with the checkout and the machine, and the stamp
+        # is the archive's hash — a stamp that moves with the checkout makes
+        # the phone download the same environment again. The permissions stay:
+        # the guest's programs have to be executable.
+        member.mtime = 0
+        member.uid = 0
+        member.gid = 0
+        member.uname = ''
+        member.gname = ''
+        for key in ('mtime', 'atime', 'ctime'):
+            member.pax_headers.pop(key, None)
         if member.isreg():
             with path.open('rb') as f:
                 out.addfile(member, f)
@@ -549,6 +561,15 @@ def add_tarball(out: tarfile.TarFile, source: Path, prefix: str) -> int:
                 link = member.linkname
                 if link.startswith('./'): link = link[2:]
                 member.linkname = f'{prefix}/{link}'
+            # as above: the members carry the payload's own mtimes and owners,
+            # and the part's bytes have to depend on the trees, not on them
+            member.mtime = 0
+            member.uid = 0
+            member.gid = 0
+            member.uname = ''
+            member.gname = ''
+            for key in ('mtime', 'atime', 'ctime'):
+                member.pax_headers.pop(key, None)
             if member.isreg():
                 data = src.extractfile(member)
                 if data is None: continue
@@ -569,7 +590,11 @@ def payload_archive(assets: Path, apk: Path) -> int:
     # apart and stores it again. The .pkg name leaves the archive alone (the app reads the gzip stream itself).
     archive = apk / 'payload.pkg'
     size = 0
-    with tarfile.open(archive, 'w:gz', compresslevel=6) as out:
+    # as the parts: the gzip header carries no timestamp, or the same trees
+    # would stamp a different archive on every build
+    with archive.open('wb') as raw, \
+            gzip.GzipFile(filename='', mode='wb', fileobj=raw, compresslevel=6, mtime=0) as gz, \
+            tarfile.open(fileobj=gz, mode='w') as out:
         size += add_tarball(out, assets / 'rootfs.pkg', 'rootfs')
         size += add_tree(out, assets / 'tool', 'tool')
         # the toolchain: the compiler and the .NET runtime, the one folder the porter's own tools live in
@@ -729,7 +754,8 @@ def environment_parts(out: Path, env_out: Path, apk: Path, fingerprint: str) -> 
     The manifest goes to the parts' own folder (what a release carries beside the parts) and to
     the app's assets (what the APK carries, so the app knows what to download). The stamp is
     made from the parts, so a part that changed changes the stamp and the phone rebuilds.
-    The gzip header carries no timestamp (mtime=0): the same trees give the same bytes, so the
+    The gzip header carries no timestamp (mtime=0), and the members carry neither a time nor an owner
+    (add_tree and add_tarball normalise them): the same trees give the same bytes, so the
     same environment gives the same stamp on the next build too."""
     env_out.mkdir(parents=True, exist_ok=True)
     apk.mkdir(parents=True, exist_ok=True)

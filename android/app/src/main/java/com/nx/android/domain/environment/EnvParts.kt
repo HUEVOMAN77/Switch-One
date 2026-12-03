@@ -145,12 +145,20 @@ object EnvManifestJson {
         if (parts.isEmpty()) return null
         // one part per tree, and no tree missing: a manifest with only two parts is not whole
         if (parts.map { it.root }.toSet() != EnvParts.PARTS.toSet()) return null
+        // the totals are the parts' sums: a manifest whose totals say
+        // otherwise is not this manifest (the totals are not trusted, the
+        // parts are). A manifest without totals decodes with the sums.
+        val totalPackedBytes = root.optLong("totalPackedBytes", parts.sumOf { it.sizeBytes })
+        val totalUnpackedBytes = root.optLong("totalUnpackedBytes", parts.sumOf { it.unpackedBytes })
+        if (totalPackedBytes != parts.sumOf { it.sizeBytes } ||
+            totalUnpackedBytes != parts.sumOf { it.unpackedBytes }
+        ) return null
         return EnvManifest(
             stamp = stamp,
             appVersion = root.optString("appVersion"),
             parts = EnvParts.PARTS.mapNotNull { wanted -> parts.firstOrNull { it.root == wanted } },
-            totalPackedBytes = root.optLong("totalPackedBytes", parts.sumOf { it.sizeBytes }),
-            totalUnpackedBytes = root.optLong("totalUnpackedBytes", parts.sumOf { it.unpackedBytes }),
+            totalPackedBytes = totalPackedBytes,
+            totalUnpackedBytes = totalUnpackedBytes,
         )
     }
 
