@@ -661,12 +661,12 @@ def env_fingerprint(payload: Path, cache: Path) -> str:
     not a security one: the parts themselves are checked by SHA-256 on the phone."""
     h = hashlib.sha256()
     # the rootfs' own tarball (a gigabyte: hashed, not read into memory)
-    h.update(b'payload|' + (file_sha256(payload) if payload.is_file() else b'missing') + b'\n')
+    h.update(b'payload|' + (file_sha256(payload).encode('ascii') if payload.is_file() else b'missing') + b'\n')
     # the scripts that shape the environment
     here = Path(__file__).resolve().parent
     for name in ('build_assets.py', 'rootfs_trim.py', 'patch_interp.py', 'fix_globalization.py'):
         p = here / name
-        h.update(f'script|{name}|'.encode() + (file_sha256(p) if p.is_file() else b'missing') + b'\n')
+        h.update(f'script|{name}|'.encode() + (file_sha256(p).encode('ascii') if p.is_file() else b'missing') + b'\n')
     # the tool's tree, as the app stages it (the profiles are not in it: they travel on their own)
     for name in ('porter', 'nxnative', 'phone_tools'):
         for line in _tree_listing(REPO / name, TOOL_SKIP):
@@ -682,7 +682,7 @@ def env_fingerprint(payload: Path, cache: Path) -> str:
     dotnet = sorted(cache.glob('dotnet-runtime-linux-arm64.tar.gz'))
     h.update(b'dotnet|' + (dotnet[0].name.encode() if dotnet else b'missing') + b'\n')
     driver = cache / DRIVER_NAME
-    h.update(b'driver|' + (file_sha256(driver) if driver.is_file() else b'missing') + b'\n')
+    h.update(b'driver|' + (file_sha256(driver).encode('ascii') if driver.is_file() else b'missing') + b'\n')
     return h.hexdigest()
 
 
