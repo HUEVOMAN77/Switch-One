@@ -95,6 +95,8 @@ import com.nx.android.domain.CompatDbEntry
 
 import com.nx.android.domain.CompatDbRepository
 
+import com.nx.android.domain.CompatReport
+
 import com.nx.android.domain.CompatGraphicsIssue
 
 import com.nx.android.domain.SafeBootRecovery
@@ -237,6 +239,23 @@ data class GameDetailUiState(
 
     /** El elemento aceptado se está descargando (la descarga tras aceptar). */
     val modSearchDownloading: Boolean = false,
+
+    /** El informe de compatibilidad incluye la parte de mods (Fase 8 de
+     *  "Fases 1 a 10"): sí por defecto, si hay algo que contar. */
+    val compatReportIncludeMods: Boolean = true,
+
+    /** El informe incluye el registro completo del juego (Fase 8): no por
+     *  defecto, solo el resumen; el registro completo solo si el jugador
+     *  lo pide explícitamente. */
+    val compatReportIncludeLogs: Boolean = false,
+
+    /** Dónde se guardó el último informe exportado (la ruta completa):
+     *  null cuando todavía no se guardó ninguno. */
+    val compatReportSavedPath: String? = null,
+
+    /** El último guardado del informe falló (no había paquete o no se
+     *  pudo escribir el archivo). */
+    val compatReportSaveFailed: Boolean = false,
 
 )
 
@@ -1316,6 +1335,67 @@ menuButton, movieFast, value)
     fun clearModSearchHistory() {
         modSearchRepository.clearHistory()
         refreshModSearchState()
+    }
+
+    // ---- Informe de compatibilidad (Fase 8 de "Fases 1 a 10") ----
+
+    /** Incluye o no la parte de mods en el informe (sí por defecto, si hay algo que contar). */
+    fun setCompatReportIncludeMods(on: Boolean) {
+        mutableUiState.value = mutableUiState.value.copy(compatReportIncludeMods = on)
+    }
+
+    /** Incluye o no el registro completo del juego (no por defecto: solo el resumen). */
+    fun setCompatReportIncludeLogs(on: Boolean) {
+        mutableUiState.value = mutableUiState.value.copy(compatReportIncludeLogs = on)
+    }
+
+    /** Olvida dónde se guardó el informe (la nota de "guardado en..." se esconde). */
+    fun dismissCompatReportSaved() {
+        mutableUiState.value = mutableUiState.value.copy(
+            compatReportSavedPath = null, compatReportSaveFailed = false)
+    }
+
+    /**
+     * Guarda el informe en la carpeta de informes del juego
+     * (`<paquete>/reports/<Title ID>-<fecha>.txt`): el jugador ya lo
+     * revisó en pantalla antes de guardar. Sin paquete no hay dónde
+     * guardarlo. Lanza la versión que suspende; las pruebas la llaman
+     * directamente.
+     */
+    fun saveCompatReport(text: String) {
+        viewModelScope.launch { saveCompatReportNow(text) }
+    }
+
+    /**
+     * El guardado en sí (suspende hasta terminar; las pruebas la llaman
+     * directamente). Devuelve la ruta completa del archivo guardado, o
+     * null cuando no se pudo guardar (sin juego abierto, sin paquete, o
+     * no se pudo escribir). La pantalla enseña la ruta o el fallo.
+     */
+    suspend fun saveCompatReportNow(text: String): String? {
+        val titleId = mutableUiState.value.titleId
+        val pack = activePack
+        if (titleId.isNullOrBlank() || pack == null) {
+            mutableUiState.value = mutableUiState.value.copy(
+                compatReportSaveFailed = true, compatReportSavedPath = null)
+            return null
+        }
+        val now = System.currentTimeMillis()
+        val saved = withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = File(pack, CompatReport.REPORTS_DIR)
+                dir.mkdirs()
+                val file = File(dir, CompatReport.fileName(titleId, now))
+                file.writeText(text)
+                file.absolutePath
+            }.getOrNull()
+        }
+        mutableUiState.value = if (saved != null) {
+            mutableUiState.value.copy(compatReportSavedPath = saved, compatReportSaveFailed = false)
+        } else {
+            mutableUiState.value.copy(compatReportSaveFailed = true, compatReportSavedPath = null)
+        }
+        return saved
     }
 
     /** Guarda el informe, olvida la sesión y actualiza la pantalla. */

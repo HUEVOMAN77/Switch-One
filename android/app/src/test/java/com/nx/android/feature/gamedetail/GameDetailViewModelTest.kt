@@ -110,6 +110,8 @@ import org.junit.Test
 
 import java.io.File
 
+import java.nio.file.Files
+
 
 class GameDetailViewModelTest {
 
@@ -2377,6 +2379,149 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
             vm.close(TITLE_ONE)
             advanceUntilIdle()
             Dispatchers.resetMain()
+        }
+    }
+
+
+    // ---- Informe de compatibilidad (Fase 8 de "Fases 1 a 10") ----
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `the report options default to mods on and full log off`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.compatReportIncludeMods)
+            assertFalse(vm.uiState.value.compatReportIncludeLogs)
+            assertNull(vm.uiState.value.compatReportSavedPath)
+            assertFalse(vm.uiState.value.compatReportSaveFailed)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `toggling the report options sticks until the detail closes`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.setCompatReportIncludeMods(false)
+            vm.setCompatReportIncludeLogs(true)
+            assertFalse(vm.uiState.value.compatReportIncludeMods)
+            assertTrue(vm.uiState.value.compatReportIncludeLogs)
+
+            // Al cerrar y abrir de nuevo, las opciones vuelven a su valor
+            // por defecto: son de esta vista del informe, no un ajuste.
+            vm.close(TITLE_ONE)
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.compatReportIncludeMods)
+            assertFalse(vm.uiState.value.compatReportIncludeLogs)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `saving the report writes it under the game reports folder`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val pack = Files.createTempDirectory("compat-report-test").toFile()
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, pack, "1.2.1")
+            advanceUntilIdle()
+            val saved = vm.saveCompatReportNow("texto de prueba")
+            assertNotNull(saved)
+            assertTrue(saved!!.startsWith(File(pack, "reports").absolutePath))
+            assertTrue(saved.contains(TITLE_ONE))
+            assertTrue(saved.endsWith(".txt"))
+            assertEquals("texto de prueba", File(saved).readText())
+            assertEquals(saved, vm.uiState.value.compatReportSavedPath)
+            assertFalse(vm.uiState.value.compatReportSaveFailed)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+            pack.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `saving the report without a pack fails without a file`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, null, "1.2.1")
+            advanceUntilIdle()
+            val saved = vm.saveCompatReportNow("texto de prueba")
+            assertNull(saved)
+            assertNull(vm.uiState.value.compatReportSavedPath)
+            assertTrue(vm.uiState.value.compatReportSaveFailed)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `saving the report twice keeps the latest path and content`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val pack = Files.createTempDirectory("compat-report-test").toFile()
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, pack, "1.2.1")
+            advanceUntilIdle()
+            val first = vm.saveCompatReportNow("primer texto")
+            assertNotNull(first)
+            val second = vm.saveCompatReportNow("segundo texto")
+            assertNotNull(second)
+            // El segundo guardado es el que vale: la pantalla enseña su
+            // ruta y el archivo trae su texto (mismo minuto, mismo nombre,
+            // o minuto distinto, otro archivo: en los dos casos el último
+            // es el que se enseña).
+            assertEquals(second, vm.uiState.value.compatReportSavedPath)
+            assertEquals("segundo texto", File(second!!).readText())
+            assertFalse(vm.uiState.value.compatReportSaveFailed)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+            pack.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `dismissing the saved report note clears it`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val pack = Files.createTempDirectory("compat-report-test").toFile()
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, pack, "1.2.1")
+            advanceUntilIdle()
+            assertNotNull(vm.saveCompatReportNow("texto de prueba"))
+            assertNotNull(vm.uiState.value.compatReportSavedPath)
+            vm.dismissCompatReportSaved()
+            assertNull(vm.uiState.value.compatReportSavedPath)
+            assertFalse(vm.uiState.value.compatReportSaveFailed)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+            pack.deleteRecursively()
         }
     }
 
