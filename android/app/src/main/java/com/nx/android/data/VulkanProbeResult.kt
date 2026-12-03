@@ -64,6 +64,16 @@ data class VulkanProbeResult(
 )
 
 /**
+ * La versión de Vulkan como "mayor.menor" ("?" si no se midió): igual que
+ * [DeviceCapabilities.vulkanVersionString] — el parche no se muestra, como
+ * en el resto de la pantalla (una 1.3.204 se ve como "1.3").
+ */
+fun VulkanProbeResult.vulkanVersionString(): String = when {
+    api == 0 -> "?"
+    else -> "${api shr 22}.${(api shr 12) and 0x3ff}"
+}
+
+/**
  * La clase del controlador, normalizada: minúsculas y sin espacios. Solo
  * valen las clases que el propio host conoce (`gfx_vk_quirks.c`,
  * `vk_driver_kind()`); cualquier otro valor ("unknown", ausente, basura)

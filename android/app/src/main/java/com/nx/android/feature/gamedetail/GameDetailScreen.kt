@@ -71,6 +71,7 @@ import com.nx.android.data.MemoryReader
 import com.nx.android.data.PacingChoiceStore
 import com.nx.android.data.PacingScaleSettings
 import com.nx.android.data.PrefsStore
+import com.nx.android.data.VulkanProbeResult
 import com.nx.android.domain.CompatibilityCheck
 import com.nx.android.domain.CompatDb
 import com.nx.android.domain.CompatDbEntry
@@ -952,6 +953,29 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         )
     )
     val scope = rememberCoroutineScope()
+    // Sonda del Turnip instalado (mejoras mejores, ítem 2): el controlador
+    // que este juego usaría — el elegido en sus opciones, o el primero
+    // instalado si no eligió ninguno — medido bajo demanda. El resultado
+    // es efímero (se olvida al salir del juego) y no cambia el veredicto:
+    // solo explica si ese Turnip trae lo que el host necesita.
+    var turnipProbe by remember(titleId) { mutableStateOf<TurnipProbeState?>(null) }
+    val turnipProbePath = remember(selectedDriver, installedDrivers) {
+        DeviceCapsReader.turnipProbePath(selectedDriver, installedDrivers)
+    }
+    val turnipProbeLabel = remember(turnipProbePath, installedDrivers) {
+        installedDrivers.firstOrNull { it.library.absolutePath == turnipProbePath }?.label
+            ?: turnipProbePath?.let { File(it).name }.orEmpty()
+    }
+    val onProbeTurnip: () -> Unit = {
+        turnipProbePath?.let { path ->
+            turnipProbe = TurnipProbeState(label = turnipProbeLabel, probingId = path)
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { DeviceCapsReader.probeDriver(path) }
+                turnipProbe = if (result != null) TurnipProbeState(label = turnipProbeLabel, result = result)
+                else TurnipProbeState(label = turnipProbeLabel, failed = true)
+            }
+        }
+    }
     var tab by rememberSaveable { mutableIntStateOf(DetailTab.OVERVIEW.ordinal) }
     var menuOpen by remember { mutableStateOf(false) }
     // Fase 2 de "Fases 1 a 10": la recomendación de memoria que el jugador
@@ -1566,7 +1590,9 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                           // recomienda esta configuración. Reusa la tarjeta de arriba y
                           // sus textos: esto solo explica, no es otra pantalla de
                           // compatibilidad.
-                          ProbeSection(deviceCaps, deviceCheck, cacheDriverLabel, ported?.graphics.orEmpty())
+                          ProbeSection(deviceCaps, deviceCheck, cacheDriverLabel, ported?.graphics.orEmpty(),
+                              turnipPath = turnipProbePath, turnipLabel = turnipProbeLabel,
+                              turnipProbe = turnipProbe, onProbeTurnip = onProbeTurnip)
                           // Fase 2 de "Fases 1 a 10": la memoria de ahora
                           // mismo (RAM libre, espacio, cachés) y la
                           // recomendación de preajuste con su razón, junto
@@ -2814,6 +2840,10 @@ private fun ProbeSection(
     result: DeviceCapabilityCheck.Result,
     driverLabel: String,
     gameGraphics: String = "",
+    turnipPath: String? = null,
+    turnipLabel: String = "",
+    turnipProbe: TurnipProbeState? = null,
+    onProbeTurnip: (() -> Unit)? = null,
 ) {
     val locale = LocalAppLocale.current
     // Las seis funciones de Vulkan que solo la sonda nativa comprueba.
@@ -2882,6 +2912,49 @@ private fun ProbeSection(
             featureLines.forEach { line -> Hint(line, size = 11.sp) }
             Hint(locale.str(R.string.devcap_probe_unchecked_note), size = 11.sp)
         }
+        // Sonda del Turnip instalado (mejoras mejores, ítem 2): lo que mide
+        // el controlador que este juego usaría. Solo aparece cuando hay un
+        // Turnip que probar; el resultado es efímero y no cambia el
+        // veredicto. Si el controlador medido no es Turnip, la línea de la
+        // clase lo dice.
+        if (turnipPath != null && onProbeTurnip != null) {
+            Text(locale.str(R.string.devcap_probe_turnip_action),
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            // Qué Turnip se va a probar, solo cuando no es el que la tarjeta
+            // ya muestra arriba (con un Turnip elegido, es el mismo).
+            if (turnipLabel.isNotBlank() && turnipLabel != driverLabel) {
+                Hint(locale.str(R.string.devcap_probe_driver_game, turnipLabel), size = 11.sp)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                QuietButton(locale.str(R.string.devcap_probe_turnip_probe), onClick = onProbeTurnip,
+                    enabled = turnipProbe?.probingId == null)
+                if (turnipProbe?.probingId != null) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                }
+            }
+            val tp = turnipProbe
+            if (tp?.probingId != null) {
+                Hint(locale.str(R.string.devcap_probe_checking), size = 11.sp)
+            } else if (tp?.failed == true) {
+                Hint(locale.str(R.string.devcap_probe_turnip_failed), size = 11.sp)
+            } else if (tp?.result != null) {
+                val r = tp.result
+                Hint(locale.str(R.string.devcap_probe_turnip_title, tp.label), size = 11.sp)
+                Hint(locale.str(R.string.devcap_probe_turnip_vulkan, r.vulkanVersionString()), size = 11.sp)
+                if (r.driver.isNotBlank()) Hint(
+                    locale.str(R.string.devcap_probe_driver_probed, r.driver),
+                    size = 11.sp,
+                )
+                Hint(locale.str(R.string.devcap_probe_native_ran, r.extensions.size), size = 11.sp)
+                Hint(probeTriState(r.dynamicRendering, R.string.devcap_probe_feat_dynrender), size = 11.sp)
+                Hint(probeTriState(r.timelineSemaphore, R.string.devcap_probe_feat_timeline), size = 11.sp)
+                Hint(probeTriState(r.imagelessFramebuffer, R.string.devcap_probe_feat_imageless), size = 11.sp)
+                Hint(probeTriState(r.bcCompression, R.string.devcap_probe_feat_bc), size = 11.sp)
+                Hint(probeTriState(r.astcCompression, R.string.devcap_probe_feat_astc), size = 11.sp)
+                Hint(probeTriState(r.etc2Compression, R.string.devcap_probe_feat_etc2), size = 11.sp)
+            }
+        }
         // Por qué se recomienda esta configuración: el motivo principal del
         // veredicto (lo que falta o lo que no se pudo comprobar) y el preajuste
         // que sale de ahí. La lista completa ya está en la tarjeta de arriba.
@@ -2907,6 +2980,19 @@ private fun ProbeSection(
             deviceCheckPresetName(result.recommendedPreset)), size = 11.sp)
     }
 }
+
+/**
+ * El resultado efímero de probar un Turnip instalado (mejoras mejores,
+ * ítem 2): no se persiste. `probingId` es la ruta que se está probando
+ * (null = no hay prueba en curso); `failed` es que la prueba no pudo
+ * medir nada.
+ */
+private data class TurnipProbeState(
+    val label: String,
+    val probingId: String? = null,
+    val result: VulkanProbeResult? = null,
+    val failed: Boolean = false,
+)
 
 /** El texto de una función con tres estados: sí, no, todavía sin comprobar. */
 @Composable

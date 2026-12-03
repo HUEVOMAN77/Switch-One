@@ -67,4 +67,26 @@ object Native {
 
     /** [probeVulkanCaps] sin excepciones: null si la sonda no está o falló. */
     fun probeVulkanCapsSafe(): String? = runCatching { probeVulkanCaps() }.getOrNull()
+
+    /**
+     * Sonda Vulkan de un Turnip instalado, sin lanzar ningún juego: lo mismo
+     * que [probeVulkanCaps] pero midiendo el controlador de la ruta que se
+     * le pase (la .so de un Turnip instalado: la lista de controladores o
+     * `GameConfig.vulkanDriver`), cargado por adrenotools — el mismo camino
+     * por el que el host lo carga al jugar (gfx_vk_core.c, DM_VK_DRIVER).
+     * Devuelve el mismo JSON, o null si no se pudo medir (sin
+     * libadrenotools.so, el controlador no carga, no ofrece GPU o
+     * vkCreateInstance falló). La ruta tiene que ser absoluta; una ruta
+     * vacía o relativa es null. El resultado NO se guarda en la caché: es
+     * una medición bajo demanda que la pantalla muestra y olvida.
+     *
+     * La función en C nunca lanza: devuelve null ante cualquier fallo. Pero si
+     * libvkprobe.so no se cargó, la llamada en sí lanza UnsatisfiedLinkError:
+     * quien llame debe envolverla en runCatching (o usar [probeVulkanCapsForDriverSafe]).
+     */
+    @JvmStatic external fun probeVulkanCapsForDriver(path: String): String?
+
+    /** [probeVulkanCapsForDriver] sin excepciones: null si la sonda no está o falló. */
+    fun probeVulkanCapsForDriverSafe(path: String): String? =
+        runCatching { probeVulkanCapsForDriver(path) }.getOrNull()
 }

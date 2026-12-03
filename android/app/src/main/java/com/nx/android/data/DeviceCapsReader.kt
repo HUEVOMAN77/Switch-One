@@ -8,7 +8,9 @@ import android.os.Build
 import com.nx.android.data.drivers.Drivers
 import com.nx.android.domain.CompatibilityCheck
 import com.nx.android.domain.DeviceCapabilities
+import com.nx.android.domain.drivers.Driver
 import com.nx.android.game.Native
+import java.io.File
 
 /**
  * Lo que este teléfono tiene, para el chequeo de compatibilidad: la versión de
@@ -209,6 +211,42 @@ object DeviceCapsReader {
     private fun probeVulkan(): VulkanProbeResult? {
         val json = runCatching { Native.probeVulkanCaps() }.getOrNull() ?: return null
         return runCatching { parseVulkanProbeJson(json) }.getOrNull()
+    }
+
+    /**
+     * La sonda del Turnip instalado, bajo demanda (mejoras mejores, ítem 2):
+     * mide el controlador de la ruta que se le pase (una .so de
+     * [Drivers.list] o de `GameConfig.vulkanDriver`) con la misma sonda
+     * nativa que [probeVulkan], pero a través de adrenotools — el mismo
+     * camino por el que el host carga ese controlador al jugar — y devuelve
+     * el mismo [VulkanProbeResult]. Nunca lanza: ruta vacía, archivo que no
+     * existe, sonda sin símbolo o JSON roto son null.
+     *
+     * Efímera: no toca la caché ([DeviceCapabilitiesStore]) ni el modelo:
+     * el detalle del juego y Ajustes la muestran tal cual se midió y se
+     * olvida al salir de la pantalla. Tampoco cambia el veredicto del
+     * chequeo: solo explica si ese Turnip trae lo que el host necesita.
+     */
+    fun probeDriver(path: String): VulkanProbeResult? {
+        if (path.isBlank()) return null
+        if (!File(path).isFile) return null
+        val json = runCatching { Native.probeVulkanCapsForDriverSafe(path) }.getOrNull() ?: return null
+        return runCatching { parseVulkanProbeJson(json) }.getOrNull()
+    }
+
+    /**
+     * Qué Turnip probar en el detalle de un juego: el elegido en sus opciones
+     * de ejecución ([selectedDriver]) cuando sigue instalado; si no, el primero
+     * de la lista ([installed] viene ordenada por etiqueta, como
+     * [Drivers.list]); null cuando no hay ningún Turnip instalado. Una ruta
+     * elegida que ya no está instalada no se prueba a ciegas: se prueba el
+     * primero instalado, y la pantalla muestra la etiqueta de ese, no la de
+     * la ruta vieja.
+     */
+    fun turnipProbePath(selectedDriver: String, installed: List<Driver>): String? {
+        if (selectedDriver.isNotBlank() &&
+            installed.any { it.library.absolutePath == selectedDriver }) return selectedDriver
+        return installed.firstOrNull()?.library?.absolutePath
     }
 
     /** La versión de Vulkan por PackageManager (1.3, 1.1, o 0 si no se pudo leer). */

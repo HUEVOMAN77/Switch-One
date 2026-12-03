@@ -48,7 +48,9 @@ import com.nx.android.agent.ui.AgentSettingsViewModel
 import com.nx.android.feature.updates.UpdateViewModel
 import com.nx.android.data.AppLocale
 import com.nx.android.data.DeviceCapabilitiesStore
+import com.nx.android.data.DeviceCapsReader
 import com.nx.android.data.PrefsStore
+import com.nx.android.data.VulkanProbeResult
 import com.nx.android.domain.drivers.Driver
 import com.nx.android.domain.drivers.DriverRepository
 import com.nx.android.app.AppActions
@@ -269,6 +271,12 @@ private fun DriversSection(drivers: List<Driver>, repository: DriverRepository, 
     var probe by remember { mutableStateOf(capsStore.cached()) }
     var checking by remember { mutableStateOf(false) }
 
+    // Sonda del Turnip instalado (mejoras mejores, ítem 2): el resultado de
+    // probar el controlador de una fila — efímero, no se guarda: solo dice
+    // qué mide ese Turnip en este teléfono. `probingId` es el controlador
+    // que se está probando (null = no hay prueba en curso).
+    var turnipProbe by remember { mutableStateOf<TurnipProbeState?>(null) }
+
     // 装好的驱动。App 自带的那一个也在这里：它是 App 的一部分，没有「装上」这一步，也删不掉
     for (d in drivers) {
         InfoRow(
@@ -276,18 +284,61 @@ private fun DriversSection(drivers: List<Driver>, repository: DriverRepository, 
             note = listOfNotNull(d.vendor.takeIf { it.isNotEmpty() }, d.library.name).joinToString(" · "),
             leading = { StatusDot(NxPalette.Ready) },
             trailing = {
-                if (d.shipped) {
-                    Hint(stringResource(R.string.driver_builtin), size = 11.sp)
-                } else {
-                    QuietButton(stringResource(R.string.common_delete), {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Sonda del Turnip instalado (mejoras mejores, ítem 2):
+                    // prueba este controlador y muestra el resultado debajo
+                    // de la lista. Corre en IO (dlopen + instancia Vulkan)
+                    // y nunca deja la pantalla colgada: si no mide nada,
+                    // el resultado es el aviso de fallo.
+                    QuietButton(stringResource(R.string.devcap_probe_turnip_probe), onClick = {
                         scope.launch {
-                            if (repository.remove(d.id)) actions.onToast(locale.str(R.string.driver_deleted, d.name))
-                            else actions.onToast(locale.str(R.string.driver_delete_failed))
+                            turnipProbe = TurnipProbeState(label = d.label, probingId = d.id)
+                            val result = withContext(Dispatchers.IO) {
+                                DeviceCapsReader.probeDriver(d.library.absolutePath)
+                            }
+                            turnipProbe = if (result != null) TurnipProbeState(label = d.label, result = result)
+                            else TurnipProbeState(label = d.label, failed = true)
                         }
-                    })
+                    }, enabled = turnipProbe?.probingId == null)
+                    if (d.shipped) {
+                        Hint(stringResource(R.string.driver_builtin), size = 11.sp)
+                    } else {
+                        QuietButton(stringResource(R.string.common_delete), {
+                            scope.launch {
+                                if (repository.remove(d.id)) actions.onToast(locale.str(R.string.driver_deleted, d.name))
+                                else actions.onToast(locale.str(R.string.driver_delete_failed))
+                            }
+                        })
+                    }
                 }
             },
         )
+    }
+    // El resultado de la última prueba de un Turnip (o que está en curso):
+    // qué controlador se midió, su Vulkan y sus funciones. Si el
+    // controlador medido no es Turnip, la línea de la clase lo dice.
+    turnipProbe?.let { tp ->
+        if (tp.probingId != null) {
+            Hint(stringResource(R.string.devcap_probe_checking), size = 11.sp)
+        } else if (tp.failed) {
+            Hint(stringResource(R.string.devcap_probe_turnip_failed), size = 11.sp)
+        } else if (tp.result != null) {
+            val r = tp.result
+            Hint(stringResource(R.string.devcap_probe_turnip_title, tp.label), size = 11.sp)
+            Hint(stringResource(R.string.devcap_probe_turnip_vulkan, r.vulkanVersionString()), size = 11.sp)
+            if (r.driver.isNotBlank()) Hint(
+                stringResource(R.string.devcap_probe_driver_probed, r.driver),
+                size = 11.sp,
+            )
+            Hint(stringResource(R.string.devcap_probe_native_ran, r.extensions.size), size = 11.sp)
+            Hint(probeTriState(r.dynamicRendering, R.string.devcap_probe_feat_dynrender), size = 11.sp)
+            Hint(probeTriState(r.timelineSemaphore, R.string.devcap_probe_feat_timeline), size = 11.sp)
+            Hint(probeTriState(r.imagelessFramebuffer, R.string.devcap_probe_feat_imageless), size = 11.sp)
+            Hint(probeTriState(r.bcCompression, R.string.devcap_probe_feat_bc), size = 11.sp)
+            Hint(probeTriState(r.astcCompression, R.string.devcap_probe_feat_astc), size = 11.sp)
+            Hint(probeTriState(r.etc2Compression, R.string.devcap_probe_feat_etc2), size = 11.sp)
+        }
     }
     ActionRow(title = stringResource(R.string.driver_download_action), label = stringResource(R.string.common_download)) {
         onDrivers()
@@ -376,6 +427,30 @@ private fun DriversSection(drivers: List<Driver>, repository: DriverRepository, 
 /** La fecha de la última comprobación, en texto ("2026-12-03 04:12"). */
 private fun probeDate(millis: Long): String =
     SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(millis))
+
+/**
+ * El resultado efímero de probar un Turnip instalado (mejoras mejores,
+ * ítem 2): no se persiste. `probingId` es el controlador que se está
+ * probando (null = no hay prueba en curso); `failed` es que la prueba
+ * no pudo medir nada.
+ */
+private data class TurnipProbeState(
+    val label: String,
+    val probingId: String? = null,
+    val result: VulkanProbeResult? = null,
+    val failed: Boolean = false,
+)
+
+/** El texto de una función con tres estados: sí, no, todavía sin comprobar (igual que en el detalle del juego). */
+@Composable
+private fun probeTriState(value: Boolean?, feature: Int): String {
+    val name = stringResource(feature)
+    return when (value) {
+        true -> stringResource(R.string.devcap_probe_state_yes, name)
+        false -> stringResource(R.string.devcap_probe_state_no, name)
+        null -> stringResource(R.string.devcap_probe_state_unchecked, name)
+    }
+}
 
 /**
  * 关于：版本号（点一下去 GitHub 仓库）、检查更新、界面的语言、重跑引导。

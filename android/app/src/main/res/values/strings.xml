@@ -1081,6 +1081,12 @@
     <string name="devcap_probe_why_hint">The recommendation comes from the check and the selector, not from the phone model.</string>
     <string name="devcap_probe_why_main">Main reason: %1$s</string>
     <string name="devcap_probe_why_clean">Nothing in the probe speaks against this game on this phone.</string>
+    <!-- Turnip probe (sonda del Turnip instalado): the button tests the installed Turnip driver through adrenotools, the same path the game host uses. -->
+    <string name="devcap_probe_turnip_probe">Test</string>
+    <string name="devcap_probe_turnip_action">Test the installed Turnip</string>
+    <string name="devcap_probe_turnip_title">Tested Turnip: %1$s</string>
+    <string name="devcap_probe_turnip_vulkan">Vulkan (Turnip): %1$s</string>
+    <string name="devcap_probe_turnip_failed">Could not test this Turnip. The game would still use the system driver.</string>
     <!-- Safe boot (Phase 3): the boot ledger, safe mode, recovery, diagnostic report. -->
     <string name="safeboot_title">Safe boot</string>
     <string name="safeboot_hint">If a game won\'t start, Switch One goes back to the settings that worked and retries with safe values. It never touches other games or your saves.</string>

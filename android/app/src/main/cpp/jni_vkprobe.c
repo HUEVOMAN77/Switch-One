@@ -7,6 +7,9 @@
 // instancia mínima de Vulkan en el proceso de la app (sin lanzar ningún juego,
 // sin superficie, sin crear un VkDevice) y devuelve un JSON con lo que el
 // chequeo de compatibilidad necesita, o NULL si la sonda no está o falló.
+// Java_com_nx_android_game_Native_probeVulkanCapsForDriver(path) hace lo
+// mismo, pero midiendo el Turnip instalado de esa ruta (vía adrenotools);
+// el JSON es el mismo en los dos casos.
 // La función nunca lanza una excepción JNI: cualquier fallo devuelve NULL.
 //
 // Por qué una biblioteca propia y no dentro de libdmhost.so: libdmhost.so es
@@ -41,10 +44,12 @@
 //     y extensiones del dispositivo físico, que no necesitan dispositivo.
 //   - No se lee ningún archivo, ruta, clave ni dato personal: solo Vulkan.
 //   - minSdk 26: dlopen y <vulkan/vulkan.h> del NDK (API 24+) bastan.
-//   - Turnip: esta sonda reporta SOLO el controlador del sistema. Comparar
-//     con Turnip pediría la ruta del driver instalado (filesDir/drivers/...),
-//     que en C no se conoce sin un Context ni un parámetro — el contrato fija
-//     probeVulkanCaps() sin parámetros. Ver NOTAS.md §8.
+//   - Turnip: probeVulkanCapsForDriver(path) mide el Turnip instalado de
+//     esa ruta con el mismo JSON, cargándolo por adrenotools — el mismo
+//     camino del host (gfx_vk_core.c, DM_VK_DRIVER) — porque la .so de
+//     Turnip es un ICD (exporta vk_icdGetInstanceProcAddr, no
+//     vkGetInstanceProcAddr) y un dlopen directo no daría el símbolo.
+//     probeVulkanCaps() sigue reportando solo el controlador del sistema.
 
 #define VK_NO_PROTOTYPES
 #include <jni.h>
@@ -206,20 +211,22 @@ static VkBaseOutStructure *chain_push(VkBaseOutStructure *head, VkBaseOutStructu
 // ---------------------------------------------------------------------------
 // La sonda. Devuelve el JSON con malloc() o NULL ante cualquier fallo.
 // ---------------------------------------------------------------------------
-static char *probe_json(void) {
-    void *lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) { VKPROBE_LOGW("no libvulkan.so: %s", dlerror()); return NULL; }
-
-    PFN_vkGetInstanceProcAddr gipa =
-        (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr");
-    if (!gipa) { VKPROBE_LOGW("no vkGetInstanceProcAddr"); dlclose(lib); return NULL; }
+// ---------------------------------------------------------------------------
+// La sonda. Devuelve el JSON con malloc() o NULL ante cualquier fallo.
+//
+// probe_with_gipa() es el cuerpo común: con el vkGetInstanceProcAddr que se
+// le pase (del cargador del sistema o del Turnip vía adrenotools) crea la
+// instancia mínima, enumera el primer dispositivo físico y devuelve el JSON
+// del contrato. No abre ni cierra ninguna biblioteca: eso es del llamador.
+// ---------------------------------------------------------------------------
+static char *probe_with_gipa(PFN_vkGetInstanceProcAddr gipa) {
+    if (!gipa) return NULL;
 
     PFN_vkCreateInstance vkCreateInstance =
         (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance");
     PFN_vkEnumerateInstanceVersion vkEnumerateInstanceVersion =
         (PFN_vkEnumerateInstanceVersion)gipa(NULL, "vkEnumerateInstanceVersion");
-    if (!vkCreateInstance) { VKPROBE_LOGW("no vkCreateInstance"); dlclose(lib); return NULL; }
+    if (!vkCreateInstance) { VKPROBE_LOGW("no vkCreateInstance"); return NULL; }
 
     // La API que se pide a la instancia: la del cargador, topada a 1.3
     // (probes/vkprobe.c). La "api" del JSON es la DEL DISPOSITIVO, no esta.
@@ -235,7 +242,7 @@ static char *probe_json(void) {
                                 &app, 0, NULL, 0, NULL};
     VkInstance inst = VK_NULL_HANDLE;
     VkResult r = vkCreateInstance(&ici, NULL, &inst);
-    if (r != VK_SUCCESS) { VKPROBE_LOGW("vkCreateInstance failed: %d", (int)r); dlclose(lib); return NULL; }
+    if (r != VK_SUCCESS) { VKPROBE_LOGW("vkCreateInstance failed: %d", (int)r); return NULL; }
 
     // Funciones de instancia (cargadas por vkGetInstanceProcAddr, como el host).
     PFN_vkDestroyInstance vkDestroyInstance =
@@ -254,7 +261,6 @@ static char *probe_json(void) {
         // cargador 1.0 no la tiene y la sonda no puede medir nada.
         VKPROBE_LOGW("loader without Vulkan 1.1 entry points");
         if (vkDestroyInstance) vkDestroyInstance(inst, NULL);
-        dlclose(lib);
         return NULL;
     }
 
@@ -420,8 +426,89 @@ static char *probe_json(void) {
 out:
     free(ext);
     if (vkDestroyInstance) vkDestroyInstance(inst, NULL);
+    return json;
+}
+
+// La sonda del sistema: el cargador (libvulkan.so) con dlopen, como antes.
+static char *probe_json(void) {
+    void *lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) { VKPROBE_LOGW("no libvulkan.so: %s", dlerror()); return NULL; }
+
+    PFN_vkGetInstanceProcAddr gipa =
+        (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr");
+    if (!gipa) { VKPROBE_LOGW("no vkGetInstanceProcAddr"); dlclose(lib); return NULL; }
+
+    char *json = probe_with_gipa(gipa);
     dlclose(lib);
     return json;
+}
+
+// La sonda de un Turnip instalado (mejoras mejores, ítem 2): lo mismo que
+// la del sistema, pero midiendo el controlador de la ruta que se le pase
+// (la .so de un Turnip instalado: filesDir/drivers/<id>/libvulkan_freedreno.so).
+//
+// Por qué por adrenotools y no con dlopen directo sobre la .so: la .so de
+// Turnip es un ICD de Vulkan — exporta vk_icdGetInstanceProcAddr, no
+// vkGetInstanceProcAddr — así que un dlsym de vkGetInstanceProcAddr sobre
+// ella devuelve NULL. El host lo resuelve igual: carga el controlador con
+// adrenotools_open_libvulkan (libadrenotools.so, que la APK lleva al lado)
+// y el vkGetInstanceProcAddr sale del manejador que adrenotools devuelve
+// (nxnative/dm/android/gfx_vk_core.c, vk_init, DM_VK_DRIVER). Esta sonda
+// espeja ese camino, con los mismos argumentos, para medir exactamente lo
+// que el juego usaría. Sin libadrenotools.so no hay medida: el juego
+// tampoco podría usar ese Turnip, así que devolver NULL es lo honesto.
+//
+// Diferencia deliberada con el host: el host exige además una GPU Vulkan
+// 1.3 (drv_has_gpu) y si no la hay vuelve al controlador del sistema sin
+// decir nada; la sonda NO filtra: devuelve lo medido aunque el Turnip no
+// ofrezca GPU 1.3 (por ejemplo, un Turnip de otra generación de Adreno,
+// que carga y luego no tiene GPU) — ese es justo el diagnóstico que se
+// quiere ver en la pantalla.
+//
+// La biblioteca del controlador se deja cargada, como hace el host: un
+// controlador no siempre se descarga limpio.
+static char *probe_json_for_driver(const char *path) {
+    if (!path || !*path) return NULL;
+    const char *slash = strrchr(path, '/');
+    if (!slash || !slash[1]) return NULL;   // la app siempre pasa una ruta absoluta
+    if ((size_t)(slash - path) + 1 >= 512) return NULL;
+    char drvdir[512], drvname[256];
+    snprintf(drvdir, sizeof drvdir, "%.*s/", (int)(slash - path), path);
+    snprintf(drvname, sizeof drvname, "%s", slash + 1);
+
+    // La carpeta de bibliotecas del APK (donde adrenotools busca sus hooks):
+    // la misma que la del host (la de libdmhost.so), aquí la de libvkprobe.so.
+    Dl_info di; char dir[512] = "";
+    if (!dladdr((void *)probe_with_gipa, &di) || !di.dli_fname ||
+        !strrchr(di.dli_fname, '/')) {
+        VKPROBE_LOGW("no apk lib dir for adrenotools");
+        return NULL;
+    }
+    snprintf(dir, sizeof dir, "%.*s",
+             (int)(strrchr(di.dli_fname, '/') - di.dli_fname), di.dli_fname);
+
+    void *at = dlopen("libadrenotools.so", RTLD_NOW | RTLD_LOCAL);
+    void *(*open_vk)(int, int, const char *, const char *, const char *, const char *, const char *, void **) =
+        at ? (void *(*)(int, int, const char *, const char *, const char *, const char *, const char *, void **))dlsym(at, "adrenotools_open_libvulkan") : NULL;
+    if (!open_vk) {
+        VKPROBE_LOGW("no adrenotools_open_libvulkan (%s)",
+                     at ? "no symbol" : dlerror());
+        return NULL;
+    }
+    void *lib = open_vk(RTLD_NOW | RTLD_LOCAL, 1 /* ADRENOTOOLS_DRIVER_CUSTOM */,
+                        NULL, dir, drvdir, drvname, NULL, NULL);
+    if (!lib) {
+        VKPROBE_LOGW("adrenotools could not load driver from %s", drvdir);
+        return NULL;
+    }
+    PFN_vkGetInstanceProcAddr gipa =
+        (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr");
+    if (!gipa) {
+        VKPROBE_LOGW("no vkGetInstanceProcAddr through adrenotools");
+        return NULL;   // lib se deja cargada, como el host
+    }
+    return probe_with_gipa(gipa);   // lib se deja cargada (ver arriba)
 }
 
 // ---------------------------------------------------------------------------
@@ -437,5 +524,22 @@ Java_com_nx_android_game_Native_probeVulkanCaps(JNIEnv *env, jclass clazz) {
     free(json);
     // NewStringUTF devuelve NULL (con excepción pendiente) solo si no hay
     // memoria: se devuelve tal cual y el lado Kotlin lo trata como null.
+    return out;
+}
+
+// La sonda del Turnip instalado: el mismo JSON que probeVulkanCaps, pero
+// midiendo el controlador de la ruta que se le pase (vía adrenotools).
+// Nunca lanza: ante cualquier fallo devuelve NULL.
+JNIEXPORT jstring JNICALL
+Java_com_nx_android_game_Native_probeVulkanCapsForDriver(JNIEnv *env, jclass clazz, jstring path) {
+    (void)clazz;
+    if (!path) return NULL;
+    const char *cpath = (*env)->GetStringUTFChars(env, path, NULL);
+    if (!cpath) return NULL;   // sin memoria: excepción pendiente, como NewStringUTF
+    char *json = probe_json_for_driver(cpath);
+    (*env)->ReleaseStringUTFChars(env, path, cpath);
+    if (!json) return NULL;
+    jstring out = (*env)->NewStringUTF(env, json);
+    free(json);
     return out;
 }
