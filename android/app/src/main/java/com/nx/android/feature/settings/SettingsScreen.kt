@@ -51,6 +51,7 @@ import com.nx.android.data.DeviceCapabilitiesStore
 import com.nx.android.data.DeviceCapsReader
 import com.nx.android.data.PrefsStore
 import com.nx.android.data.VulkanProbeResult
+import com.nx.android.data.vulkanVersionString
 import com.nx.android.domain.drivers.Driver
 import com.nx.android.domain.drivers.DriverRepository
 import com.nx.android.app.AppActions

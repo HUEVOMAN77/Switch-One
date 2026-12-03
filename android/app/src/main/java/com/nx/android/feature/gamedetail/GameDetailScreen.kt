@@ -72,6 +72,7 @@ import com.nx.android.data.PacingChoiceStore
 import com.nx.android.data.PacingScaleSettings
 import com.nx.android.data.PrefsStore
 import com.nx.android.data.VulkanProbeResult
+import com.nx.android.data.vulkanVersionString
 import com.nx.android.domain.CompatibilityCheck
 import com.nx.android.domain.CompatDb
 import com.nx.android.domain.CompatDbEntry
