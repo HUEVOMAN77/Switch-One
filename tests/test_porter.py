@@ -1,3 +1,4 @@
+# Ruta en el repo: tests/test_porter.py
 # Unit tests of the port pipeline's own parts (python -m unittest discover tests). They need no game files, toolchains or device.
 import contextlib, hashlib, importlib.util, io, json, os, random, re, shutil, struct, sys, tempfile, unittest
 from pathlib import Path
@@ -193,6 +194,45 @@ class AndroidProfiles(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
         finally:
             shutil.rmtree(t, ignore_errors=True)
+
+
+class SurveyGraphics(unittest.TestCase):
+    """The automatic android.tsv's graphics row (porter/phone_port.py survey_graphics): the survey proves the game's own graphics API from
+    main's imports and its glShaderSource names (dm/games/profile_guess.py shader_sources); anything unproven stays out of the file."""
+
+    def facts(self, imports, gl_names=0):
+        return {'mods': {'main': {'imports': set(imports)}}, 'gl_names': gl_names}
+
+    def test_vulkan_game(self):   # Hades, Super Mario Galaxy: main imports Vulkan functions and not nvnBootstrapLoader
+        self.assertEqual(phone_port.survey_graphics(self.facts({'vkCreateInstance', 'vkEnumeratePhysicalDevices', 'vkGetPhysicalDeviceProperties'})), 'vulkan')
+
+    def test_vulkan_with_nvn_loader_is_nvn(self):   # NVN wins when main imports both (the host's Vulkan layer would take the vk calls first)
+        self.assertEqual(phone_port.survey_graphics(self.facts({'vkCreateInstance', 'nvnBootstrapLoader'})), 'nvn')
+
+    def test_opengl_game(self):   # Digimon Story Cyber Sleuth, Balatro: EGL plus glShaderSource names
+        self.assertEqual(phone_port.survey_graphics(self.facts({'eglCreateWindowSurface', 'eglGetProcAddress', 'vkGetInstanceProcAddr'}, gl_names=3)), 'gl')
+
+    def test_sdl_egl_without_gl_names_is_not_gl(self):   # Absolum: EGL for SDL3, renders with NVN, names no GL function
+        self.assertEqual(phone_port.survey_graphics(self.facts({'eglCreateWindowSurface', 'eglGetProcAddress', 'nvnBootstrapLoader'})), 'nvn')
+
+    def test_vk_loader_alone_does_not_make_it_vulkan(self):   # Balatro's LÖVE links SDL's Vulkan loader and never uses it
+        self.assertEqual(phone_port.survey_graphics(self.facts({'vkGetInstanceProcAddr', 'eglCreateWindowSurface'}, gl_names=2)), 'gl')
+
+    def test_nvn_game(self):
+        self.assertEqual(phone_port.survey_graphics(self.facts({'nvnBootstrapLoader', 'nn::gfx::Initialize'})), 'nvn')
+
+    def test_nothing_proven_is_nothing(self):   # main imports neither nvnBootstrapLoader nor Vulkan functions nor OpenGL through EGL
+        self.assertIsNone(phone_port.survey_graphics(self.facts({'nn::os::SetMemoryHeapSize'})))
+        self.assertIsNone(phone_port.survey_graphics(self.facts({'eglCreateWindowSurface'})))
+        self.assertIsNone(phone_port.survey_graphics({}))
+        self.assertIsNone(phone_port.survey_graphics({'mods': {}}))
+
+    def test_the_automatic_android_tsv_with_graphics_validates(self):   # the exact text experimental_profile writes, with the row
+        rows = [('status', 'experimental'), ('package', 'org.nx2a.t0100000000aaa000'), ('orientation', 'landscape'), ('graphics', 'vulkan')]
+        p = android_profile.load(profile_dir(rows).name)
+        self.assertEqual(p.graphics, 'vulkan'); p.check()
+        rows = [('status', 'experimental'), ('package', 'org.nx2a.t0100000000aaa000'), ('orientation', 'landscape')]
+        self.assertEqual(android_profile.load(profile_dir(rows).name).graphics, '')   # without proof the row stays out: not known is not no
 
 
 class DataPack(unittest.TestCase):
