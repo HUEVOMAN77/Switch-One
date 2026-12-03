@@ -1,3 +1,4 @@
+// Ruta en el repo: android/app/src/main/java/com/nx/android/domain/DeviceCapabilityCheck.kt
 package com.nx.android.domain
 
 import com.nx.android.data.library.GameProfile
@@ -30,13 +31,20 @@ import com.nx.android.data.library.GameProfile
  *   renderizado dinámico).
  * - [Verdict.COMPATIBLE]: compatible. Nada en contra que se sepa.
  *
- * Lo no comprobado nunca da "no compatible": un `null` (sin sonda nativa
- * todavía) es "no se sabe" y queda en [Result.unverified] con su nota, no en
- * [Result.missing]. Lo que falta de verdad queda en [Result.missing]: una
- * entrada por capacidad, con la ruta que no se puede usar (`blockedPath`) y
- * el detalle, para el diagnóstico. Ni el veredicto ni el diagnóstico impiden
- * nunca iniciar un juego: esto solo informa y recomienda; el botón de
- * ejecutar no lee este resultado.
+ * Lo no comprobado nunca da "no compatible": un `null` (la sonda nativa no
+ * corrió o no pudo medir) es "no se sabe" y queda en [Result.unverified] con
+ * su nota, no en [Result.missing]. Con datos reales de sonda, un `false`
+ * verificado sí baja el veredicto donde corresponde: sin renderizado
+ * dinámico ni imageless framebuffers, el host muere en arranque y es
+ * [Verdict.INCOMPATIBLE]; sin BC, solo [Verdict.LIMITED] (el host decodifica
+ * por CPU). La clase del controlador ([DeviceCapabilities.vulkanDriverKind])
+ * solo se usa para no marcar como sin verificar una ruta Turnip que la
+ * sonda ya confirmó; no cambia ningún veredicto por sí sola. Lo que falta
+ * de verdad queda en [Result.missing]: una entrada por capacidad, con la
+ * ruta que no se puede usar (`blockedPath`) y el detalle, para el
+ * diagnóstico. Ni el veredicto ni el diagnóstico impiden nunca iniciar un
+ * juego: esto solo informa y recomienda; el botón de ejecutar no lee este
+ * resultado.
  *
  * Los juegos con `graphics = "gl"` (p. ej. FM24 Touch) dibujan con el GLES
  * del teléfono (`gl_android.c`), no con Vulkan: las reglas de Vulkan no les
@@ -155,10 +163,14 @@ object DeviceCapabilityCheck {
                         // Turnip instalado, pero la GPU no se pudo identificar: no
                         // se puede afirmar que le valga (el host lo comprueba al
                         // arrancar). Modo de compatibilidad, no "no compatible".
+                        // Salvo que la sonda ya lo haya confirmado: si el
+                        // controlador activo ES Turnip (`vulkanDriverKind ==
+                        // "turnip"`), la ruta está verificada y no va a
+                        // `unverified` (decirlo sería falso con datos reales).
                         severities += Verdict.COMPAT_MODE
                         missing += MissingCapability("vulkan13", "system_driver", caps.vulkanVersionString())
                         notes += Note.TURNIP_ONLY
-                        unverified += "turnip_match"
+                        if (caps.vulkanDriverKind != "turnip") unverified += "turnip_match"
                     }
                     turnipAvailable -> {
                         // Turnip instalado en una GPU que no es Adreno: no da

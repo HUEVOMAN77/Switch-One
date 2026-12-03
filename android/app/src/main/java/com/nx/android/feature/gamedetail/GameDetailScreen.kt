@@ -61,6 +61,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import com.nx.android.core.ui.components.CompatCard
 import com.nx.android.core.ui.components.DeviceCheckCard
+import com.nx.android.core.ui.components.deviceCheckMissingLine
+import com.nx.android.core.ui.components.deviceCheckPresetName
+import com.nx.android.core.ui.components.deviceCheckUnverifiedLine
 import com.nx.android.data.DeviceCapabilitiesStore
 import com.nx.android.data.DeviceCapsReader
 import com.nx.android.data.GamepadProbe
@@ -104,6 +107,7 @@ import com.nx.android.domain.CompatTestReport
 import com.nx.android.domain.CompatTestSession
 import com.nx.android.domain.ConfigSelector
 import com.nx.android.domain.DeviceCapabilityCheck
+import com.nx.android.domain.DeviceCapabilities
 import com.nx.android.domain.DeviceRecEvidenceKind
 import com.nx.android.domain.DeviceRecReason
 import com.nx.android.domain.DeviceRecRulesJson
@@ -508,6 +512,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         ConfigSelector.select(ConfigSelector.Input(
             gpuFamily = deviceCaps.gpuFamily,
             vulkanVersion = deviceCaps.vulkanVersion,
+            vulkanProbed = deviceCaps.vulkanExtensionsProbed,
             turnipAvailable = deviceCaps.turnipInstalled || selectedTurnip,
             memory = memorySnapshot,
             screenWidthPx = deviceCaps.screenWidthPx,
@@ -1533,6 +1538,13 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                           // Fase 2: el diagnóstico de capacidades del teléfono contra
                           // lo que pide este juego (debajo del chequeo de siempre).
                           DeviceCheckCard(deviceCheck, modifier = Modifier.fillMaxWidth())
+                          // Sonda Vulkan (Prioridad 2, UI): lo que la sonda comprobó de
+                          // verdad en este teléfono (versión de Vulkan, GPU, controlador
+                          // y funciones), lo que quedó sin comprobar y por qué se
+                          // recomienda esta configuración. Reusa la tarjeta de arriba y
+                          // sus textos: esto solo explica, no es otra pantalla de
+                          // compatibilidad.
+                          ProbeSection(deviceCaps, deviceCheck, cacheDriverLabel)
                           // Fase 2 de "Fases 1 a 10": la memoria de ahora
                           // mismo (RAM libre, espacio, cachés) y la
                           // recomendación de preajuste con su razón, junto
@@ -2726,6 +2738,124 @@ private fun deviceRecReasonString(reason: DeviceRecReason): Int = when (reason) 
     DeviceRecReason.SHADER_CRASH -> R.string.devrec_reason_shader_crash
     DeviceRecReason.BLACK_SCREEN -> R.string.devrec_reason_black_screen
     DeviceRecReason.GOOD_BOOT -> R.string.devrec_reason_good_boot
+}
+
+
+/**
+ * La sonda Vulkan (Prioridad 2, UI): lo que la sonda comprobó de verdad en
+ * este teléfono, lo que quedó sin comprobar y por qué se recomienda esta
+ * configuración para este juego.
+ *
+ * No es otra pantalla de compatibilidad: explica la tarjeta de arriba
+ * ([DeviceCheckCard]) con los datos reales de [caps] (la versión de Vulkan
+ * del sistema, la GPU, el controlador y las funciones de Vulkan) y el motivo
+ * principal del veredicto. Lo sin comprobar se dice como tal ("todavía sin
+ * comprobar"), distinto de lo que falta de verdad: sin sonda nativa, el
+ * renderizado dinámico, el timeline, los imageless framebuffers, BC y ASTC
+ * quedan sin comprobar, y eso por sí solo nunca significa "no compatible".
+ * El nombre comercial del teléfono no decide nada: la recomendación sale del
+ * chequeo y del selector. Solo informa: el botón de ejecutar no lee esto.
+ */
+@Composable
+private fun ProbeSection(
+    caps: DeviceCapabilities,
+    result: DeviceCapabilityCheck.Result,
+    driverLabel: String,
+) {
+    val locale = LocalAppLocale.current
+    // Las cinco funciones de Vulkan que solo la sonda nativa comprueba.
+    val featureLines = listOf(
+        probeTriState(caps.dynamicRendering, R.string.devcap_probe_feat_dynrender),
+        probeTriState(caps.timelineSemaphore, R.string.devcap_probe_feat_timeline),
+        probeTriState(caps.imagelessFramebuffer, R.string.devcap_probe_feat_imageless),
+        probeTriState(caps.bcCompression, R.string.devcap_probe_feat_bc),
+        probeTriState(caps.astcCompression, R.string.devcap_probe_feat_astc),
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.devcap_probe_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.devcap_probe_hint), size = 11.sp)
+        if (caps.probedAt > 0L) {
+            Hint(locale.str(R.string.devcap_probe_last_checked,
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(caps.probedAt))),
+                size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.devcap_probe_never), size = 11.sp)
+        }
+        // Qué se comprobó: lo que la sonda de Kotlin lee siempre (sin JNI).
+        Text(locale.str(R.string.devcap_probe_verified_title),
+            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.devcap_probe_vulkan, caps.vulkanVersionString()), size = 11.sp)
+        Hint(locale.str(R.string.devcap_probe_vulkan_coarse), size = 11.sp)
+        Hint(
+            if (caps.glRenderer.isNotBlank()) locale.str(R.string.devcap_probe_gpu, caps.glRenderer)
+            else locale.str(R.string.devcap_probe_gpu_unknown),
+            size = 11.sp,
+        )
+        Hint(
+            locale.str(R.string.devcap_probe_driver_game,
+                if (driverLabel == ShaderCacheKey.SYSTEM_DRIVER) locale.str(R.string.driver_system_default)
+                else driverLabel),
+            size = 11.sp,
+        )
+        if (caps.vulkanDriverKind.isNotBlank()) Hint(
+            locale.str(R.string.devcap_probe_driver_probed, caps.vulkanDriverKind),
+            size = 11.sp,
+        )
+        Hint(
+            if (caps.turnipInstalled) locale.str(R.string.devcap_probe_turnip_yes,
+                caps.turnipNames.joinToString(", "))
+            else locale.str(R.string.devcap_probe_turnip_no),
+            size = 11.sp,
+        )
+        Hint(
+            if (caps.totalRamBytes > 0L) locale.str(R.string.devcap_probe_ram,
+                caps.totalRamBytes / (1024L * 1024L * 1024L))
+            else locale.str(R.string.devcap_probe_ram_unknown),
+            size = 11.sp,
+        )
+        Hint(probeTriState(if (caps.abisKnown) caps.hasArm64 else null,
+            R.string.devcap_probe_feat_arm64), size = 11.sp)
+        // La sonda nativa: si corrió, sus funciones en sí o no; si no, quedan
+        // sin comprobar (el estado de hoy: el bloque Kotlin todavía no la
+        // conecta y `vulkanExtensionsProbed` es siempre falso).
+        if (caps.vulkanExtensionsProbed) {
+            Hint(locale.str(R.string.devcap_probe_native_ran, caps.vulkanExtensions.size), size = 11.sp)
+            featureLines.forEach { line -> Hint(line, size = 11.sp) }
+        } else {
+            Hint(locale.str(R.string.devcap_probe_native_pending), size = 11.sp)
+            Text(locale.str(R.string.devcap_probe_unchecked_title),
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            featureLines.forEach { line -> Hint(line, size = 11.sp) }
+            Hint(locale.str(R.string.devcap_probe_unchecked_note), size = 11.sp)
+        }
+        // Por qué se recomienda esta configuración: el motivo principal del
+        // veredicto (lo que falta o lo que no se pudo comprobar) y el preajuste
+        // que sale de ahí. La lista completa ya está en la tarjeta de arriba.
+        Text(locale.str(R.string.devcap_probe_why_title),
+            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.devcap_probe_why_hint), size = 11.sp)
+        val mainCause = result.missing.firstOrNull()?.let { deviceCheckMissingLine(it) }
+            ?: result.unverified.firstOrNull()?.let { deviceCheckUnverifiedLine(it) }
+        if (mainCause != null) {
+            Hint(locale.str(R.string.devcap_probe_why_main, mainCause), size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.devcap_probe_why_clean), size = 11.sp)
+        }
+        Hint(locale.str(R.string.devcap_recommended_preset,
+            deviceCheckPresetName(result.recommendedPreset)), size = 11.sp)
+    }
+}
+
+/** El texto de una función con tres estados: sí, no, todavía sin comprobar. */
+@Composable
+private fun probeTriState(value: Boolean?, feature: Int): String {
+    val name = stringResource(feature)
+    return when (value) {
+        true -> stringResource(R.string.devcap_probe_state_yes, name)
+        false -> stringResource(R.string.devcap_probe_state_no, name)
+        null -> stringResource(R.string.devcap_probe_state_unchecked, name)
+    }
 }
 
 /**

@@ -7,6 +7,12 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * El modelo de capacidades y su JSON. Ampliado por la Prioridad 2 (sonda
+ * Vulkan JNI): el esquema pasa a 2, el modelo gana `vulkanDriverKind`
+ * (clave JSON `"vkdrv"`) y la huella incluye los resultados de la sonda.
+ * Los tests viejos quedan tal cual; los nuevos son los del final.
+ */
 class DeviceCapabilitiesTest {
 
     private val full = DeviceCapabilities(
@@ -24,6 +30,7 @@ class DeviceCapabilitiesTest {
         vulkanLevel = 0,
         turnipInstalled = true,
         turnipNames = listOf("Turnip Gen8 V39"),
+        vulkanDriverKind = "turnip",
         vulkanExtensionsProbed = true,
         vulkanExtensions = setOf("VK_KHR_timeline_semaphore"),
         dynamicRendering = false,
@@ -55,6 +62,7 @@ class DeviceCapabilitiesTest {
         assertEquals(0, decoded.vulkanVersion)
         assertEquals(-1, decoded.vulkanLevel)
         assertFalse(decoded.turnipInstalled)
+        assertEquals("", decoded.vulkanDriverKind)
         assertFalse(decoded.vulkanExtensionsProbed)
         assertTrue(decoded.vulkanExtensions.isEmpty())
         assertNull(decoded.dynamicRendering)
@@ -157,5 +165,147 @@ class DeviceCapabilitiesTest {
         assertEquals(full.freeSpaceBytes, caps.freeSpaceBytes)
         assertTrue(caps.hasVulkan13.not())
         assertTrue(caps.vulkanKnown)
+    }
+
+    // ---- Prioridad 2: esquema 2, clase del controlador y huella de la sonda ----
+
+    @Test
+    fun `el esquema es 2`() {
+        assertEquals(2, DeviceCapabilities.SCHEMA_VERSION)
+        assertEquals(2, DeviceCapabilities().schemaVersion)
+    }
+
+    @Test
+    fun `el json guarda y lee la clase del controlador con la clave vkdrv`() {
+        val encoded = DeviceCapabilitiesJson.encode(full)
+        assertEquals("turnip", encoded.getString("vkdrv"))
+        assertEquals("turnip", DeviceCapabilitiesJson.decode(encoded).vulkanDriverKind)
+
+        val qualcomm = full.copy(vulkanDriverKind = "qualcomm")
+        assertEquals("qualcomm", DeviceCapabilitiesJson.decode(DeviceCapabilitiesJson.encode(qualcomm)).vulkanDriverKind)
+
+        val sinClase = DeviceCapabilities()
+        assertEquals("", DeviceCapabilitiesJson.encode(sinClase).getString("vkdrv"))
+        assertEquals("", DeviceCapabilitiesJson.decode(DeviceCapabilitiesJson.encode(sinClase)).vulkanDriverKind)
+    }
+
+    @Test
+    fun `la huella cambia con los resultados de la sonda`() {
+        val base = full.fingerprint()
+
+        // La clase del controlador: Turnip frente al controlador del sistema.
+        assertTrue(base != full.copy(vulkanDriverKind = "qualcomm").fingerprint())
+        assertTrue(base != full.copy(vulkanDriverKind = "").fingerprint())
+        // Haber sondeado o no, aunque el resto sea igual.
+        assertTrue(base != full.copy(vulkanExtensionsProbed = false).fingerprint())
+        // Cada tri-estado: pasar de si a no, o de si/no a no comprobado.
+        assertTrue(base != full.copy(dynamicRendering = true).fingerprint())
+        assertTrue(base != full.copy(dynamicRendering = null).fingerprint())
+        assertTrue(base != full.copy(timelineSemaphore = false).fingerprint())
+        assertTrue(base != full.copy(timelineSemaphore = null).fingerprint())
+        assertTrue(base != full.copy(imagelessFramebuffer = true).fingerprint())
+        assertTrue(base != full.copy(imagelessFramebuffer = null).fingerprint())
+        assertTrue(base != full.copy(bcCompression = false).fingerprint())
+        assertTrue(base != full.copy(bcCompression = null).fingerprint())
+        assertTrue(base != full.copy(astcCompression = false).fingerprint())
+        assertTrue(base != full.copy(astcCompression = null).fingerprint())
+        // El conjunto de extensiones: una más, una menos, otro orden no.
+        assertTrue(base != full.copy(vulkanExtensions = setOf("VK_KHR_timeline_semaphore", "VK_KHR_dynamic_rendering")).fingerprint())
+        assertTrue(base != full.copy(vulkanExtensions = emptySet()).fingerprint())
+        assertEquals(base, full.copy(vulkanExtensions = setOf("VK_KHR_timeline_semaphore")).fingerprint())
+    }
+
+    @Test
+    fun `la huella no cambia cuando solo cambia la fecha del sondeo`() {
+        val base = full.fingerprint()
+
+        assertEquals(base, full.copy(probedAt = 0L).fingerprint())
+        assertEquals(base, full.copy(probedAt = 1_700_000_000_001L).fingerprint())
+    }
+
+    @Test
+    fun `el tri-estado se guarda como -1 0 1`() {
+        val nulo = full.copy(dynamicRendering = null)
+        assertEquals(-1, DeviceCapabilitiesJson.encode(nulo).getInt("dyn"))
+        assertNull(DeviceCapabilitiesJson.decode(DeviceCapabilitiesJson.encode(nulo)).dynamicRendering)
+
+        val no = full.copy(dynamicRendering = false)
+        assertEquals(0, DeviceCapabilitiesJson.encode(no).getInt("dyn"))
+        assertEquals(false, DeviceCapabilitiesJson.decode(DeviceCapabilitiesJson.encode(no)).dynamicRendering)
+
+        val si = full.copy(dynamicRendering = true)
+        assertEquals(1, DeviceCapabilitiesJson.encode(si).getInt("dyn"))
+        assertEquals(true, DeviceCapabilitiesJson.decode(DeviceCapabilitiesJson.encode(si)).dynamicRendering)
+
+        assertEquals(false, DeviceCapabilitiesJson.decode(JSONObject().put("dyn", 0)).dynamicRendering)
+        assertEquals(true, DeviceCapabilitiesJson.decode(JSONObject().put("dyn", 1)).dynamicRendering)
+        assertNull(DeviceCapabilitiesJson.decode(JSONObject().put("dyn", -1)).dynamicRendering)
+        assertNull(DeviceCapabilitiesJson.decode(JSONObject().put("dyn", 7)).dynamicRendering)
+    }
+
+    @Test
+    fun `un json viejo de esquema 1 sin campos de sonda se lee con valores seguros`() {
+        val viejo = JSONObject()
+            .put("v", 1)
+            .put("mf", "HUAWEI")
+            .put("mo", "NCO-LX3")
+            .put("hw", "qcom")
+            .put("ar", "13")
+            .put("sdk", 33)
+            .put("abis", org.json.JSONArray(listOf("arm64-v8a")))
+            .put("vk", CompatibilityCheck.VULKAN_1_1)
+            .put("vkl", 0)
+            .put("turnip", true)
+            .put("tnames", org.json.JSONArray(listOf("Turnip Gen8 V39")))
+            .put("ram", 8L * 1024 * 1024 * 1024)
+            .put("free", 20L * 1024 * 1024 * 1024)
+            .put("sw", 1080)
+            .put("sh", 2340)
+            .put("dpi", 480)
+            .put("at", 1_700_000_000_000L)
+
+        val decoded = DeviceCapabilitiesJson.decode(viejo)
+
+        // La versión guardada es la vieja: el Store la nota y vuelve a sondear.
+        assertEquals(1, decoded.schemaVersion)
+        assertTrue(decoded.schemaVersion != DeviceCapabilities.SCHEMA_VERSION)
+        // Lo del teléfono se guarda; lo de la sonda queda en seguro.
+        assertEquals("NCO-LX3", decoded.model)
+        assertEquals(CompatibilityCheck.VULKAN_1_1, decoded.vulkanVersion)
+        assertTrue(decoded.turnipInstalled)
+        assertEquals("", decoded.vulkanDriverKind)
+        assertFalse(decoded.vulkanExtensionsProbed)
+        assertTrue(decoded.vulkanExtensions.isEmpty())
+        assertNull(decoded.dynamicRendering)
+        assertNull(decoded.timelineSemaphore)
+        assertNull(decoded.imagelessFramebuffer)
+        assertNull(decoded.bcCompression)
+        assertNull(decoded.astcCompression)
+    }
+
+    @Test
+    fun `un json viejo con los campos de sonda en neutro tambien se lee con valores seguros`() {
+        val viejo = JSONObject()
+            .put("v", 1)
+            .put("mo", "NCO-LX3")
+            .put("vxp", false)
+            .put("vx", org.json.JSONArray())
+            .put("dyn", -1)
+            .put("tl", -1)
+            .put("img", -1)
+            .put("bc", -1)
+            .put("astc", -1)
+
+        val decoded = DeviceCapabilitiesJson.decode(viejo)
+
+        assertEquals(1, decoded.schemaVersion)
+        assertEquals("", decoded.vulkanDriverKind)
+        assertFalse(decoded.vulkanExtensionsProbed)
+        assertTrue(decoded.vulkanExtensions.isEmpty())
+        assertNull(decoded.dynamicRendering)
+        assertNull(decoded.timelineSemaphore)
+        assertNull(decoded.imagelessFramebuffer)
+        assertNull(decoded.bcCompression)
+        assertNull(decoded.astcCompression)
     }
 }

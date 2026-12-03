@@ -161,6 +161,20 @@ class DeviceCapabilityCheckTest {
     }
 
     @Test
+    fun `a probed turnip driver removes the turnip match warning`() {
+        // Prioridad 2: si la sonda confirmó que el controlador activo es
+        // Turnip, la ruta Turnip ya está verificada y `turnip_match` no va
+        // a `unverified` (decirlo sería falso con datos reales). La GPU
+        // sigue sin identificarse: la nota UNKNOWN_GPU se mantiene.
+        val probed = nova10().copy(glRenderer = "", vulkanDriverKind = "turnip")
+        val r = DeviceCapabilityCheck.check(playable("vulkan13"), tech(), probed)
+
+        assertEquals(DeviceCapabilityCheck.Verdict.COMPAT_MODE, r.verdict)
+        assertTrue("turnip_match" !in r.unverified)
+        assertTrue(DeviceCapabilityCheck.Note.UNKNOWN_GPU in r.notes)
+    }
+
+    @Test
     fun `bcn without bc compression is limited with the cpu decode path`() {
         val noBc = strong().copy(bcCompression = false)
         val r = DeviceCapabilityCheck.check(playable("bcn"), tech(), noBc)
@@ -353,5 +367,173 @@ class DeviceCapabilityCheckTest {
         val r = DeviceCapabilityCheck.check(playable("something_new"), tech(), strong())
 
         assertEquals(DeviceCapabilityCheck.Verdict.COMPATIBLE, r.verdict)
+    }
+
+    // ---- Prioridad 2: lo que cambia cuando la sonda ya corrió ----
+    //
+    // Trazado a mano contra `DeviceCapabilityCheck.check` (arm @ 0f98ed16):
+    // los pases se dan por buenos si `hasVulkan13` o `dynamicRendering == true`;
+    // si `imagelessFramebuffer == true`, solo queda la nota IMAGELESS_ONLY; si
+    // los dos son `false`, INCOMPATIBLE con `dynamic_rendering` en `passes`;
+    // en cualquier otro caso (uno o los dos en null), `unverified` con
+    // `dynamic_rendering` y LIMITED. La BC solo se mira si el juego pide
+    // `bcn`: `false` es LIMITED con `bc` en `gpu_textures`, `null` es solo
+    // `unverified`, `true` no pesa. El chequeo no lee `timelineSemaphore` ni
+    // `astcCompression`: esos dos campos se guardan, pero no deciden nada.
+
+    @Test
+    fun `una sonda con renderizado dinamico confirmado quita el limited en un 1_1`() {
+        val sondeado = nova10().copy(dynamicRendering = true)
+        val r = DeviceCapabilityCheck.check(playable(), tech(), sondeado)
+
+        assertEquals(DeviceCapabilityCheck.Verdict.COMPATIBLE, r.verdict)
+        assertTrue(r.missing.isEmpty())
+        assertTrue("dynamic_rendering" !in r.unverified)
+    }
+
+    @Test
+    fun `una sonda completa en un 1_1 con turnip deja el vulkan13 en modo compatibilidad sin limited por pases`() {
+        val sondeado = nova10().copy(dynamicRendering = true)
+        val r = DeviceCapabilityCheck.check(playable("vulkan13"), tech(), sondeado)
+
+        assertEquals(DeviceCapabilityCheck.Verdict.COMPAT_MODE, r.verdict)
+        assertEquals(listOf("vulkan13"), r.missing.map { it.id })
+        assertTrue(r.unverified.isEmpty())
+        assertTrue(DeviceCapabilityCheck.Note.TURNIP_ONLY in r.notes)
+    }
+
+    @Test
+    fun `una sonda completa en un 1_1 sin turnip y sin fallback no es compatible solo por el vulkan13`() {
+        val sondeado = nova10().copy(
+            turnipInstalled = false, turnipNames = emptyList(), dynamicRendering = true,
+        )
+        val r = DeviceCapabilityCheck.check(playable("vulkan13"), tech(), sondeado)
+
+        assertEquals(DeviceCapabilityCheck.Verdict.INCOMPATIBLE, r.verdict)
+        assertEquals(listOf("vulkan13"), r.missing.map { it.id })
+    }
+
+    @Test
+    fun `sin renderizado dinamico ni imageless aunque haya turnip no es compatible`() {
+        val bare = nova10().copy(dynamicRendering = false, imagelessFramebuffer = false)
+        val r = DeviceCapabilityCheck.check(playable(), tech(), bare)
+
+        assertEquals(DeviceCapabilityCheck.Verdict.INCOMPATIBLE, r.verdict)
+        assertEquals(listOf("dynamic_rendering"), r.missing.map { it.id })
+        assertEquals("passes", r.missing.single().blockedPath)
+    }
+
+    @Test
+    fun `un falso y un desconocido en los pases es limited y nunca incompatible`() {
+        val soloDynNo = nova10().copy(dynamicRendering = false, imagelessFramebuffer = null)
+        val r1 = DeviceCapabilityCheck.check(playable(), tech(), soloDynNo)
+        assertEquals(DeviceCapabilityCheck.Verdict.LIMITED, r1.verdict)
+        assertTrue(r1.missing.isEmpty())
+        assertTrue("dynamic_rendering" in r1.unverified)
+
+        val soloImgNo = nova10().copy(dynamicRendering = null, imagelessFramebuffer = false)
+        val r2 = DeviceCapabilityCheck.check(playable(), tech(), soloImgNo)
+        assertEquals(DeviceCapabilityCheck.Verdict.LIMITED, r2.verdict)
+        assertTrue(r2.missing.isEmpty())
+        assertTrue("dynamic_rendering" in r2.unverified)
+    }
+
+    @Test
+    fun `un 1_3 sin sondear es compatible porque el nucleo trae los pases`() {
+        val r = DeviceCapabilityCheck.check(playable(), tech(), strong())
+
+        assertEquals(DeviceCapabilityCheck.Verdict.COMPATIBLE, r.verdict)
+        assertTrue(r.missing.isEmpty())
+        assertTrue(r.unverified.isEmpty())
+    }
+
+    @Test
+    fun `el turnip solo no quita el limited por pases sin comprobar`() {
+        val conTurnip = DeviceCapabilityCheck.check(playable(), tech(), nova10())
+        assertEquals(DeviceCapabilityCheck.Verdict.LIMITED, conTurnip.verdict)
+        assertEquals(listOf("dynamic_rendering"), conTurnip.unverified)
+
+        val sinTurnip = DeviceCapabilityCheck.check(
+            playable(), tech(), nova10().copy(turnipInstalled = false, turnipNames = emptyList()),
+        )
+        assertEquals(DeviceCapabilityCheck.Verdict.LIMITED, sinTurnip.verdict)
+        assertEquals(listOf("dynamic_rendering"), sinTurnip.unverified)
+    }
+
+    @Test
+    fun `una sonda fallida con version cero es limited y una sonda corrida con pases es compatible`() {
+        val fallida = nova10().copy(vulkanVersion = 0, turnipInstalled = false, turnipNames = emptyList())
+        val r1 = DeviceCapabilityCheck.check(playable(), tech(), fallida)
+        assertEquals(DeviceCapabilityCheck.Verdict.LIMITED, r1.verdict)
+        assertTrue(r1.missing.isEmpty())
+        assertTrue("dynamic_rendering" in r1.unverified)
+
+        val corrida = fallida.copy(dynamicRendering = true)
+        val r2 = DeviceCapabilityCheck.check(playable(), tech(), corrida)
+        assertEquals(DeviceCapabilityCheck.Verdict.COMPATIBLE, r2.verdict)
+        assertTrue(r2.unverified.isEmpty())
+    }
+
+    @Test
+    fun `una sonda corrida con version cero y vulkan13 pedido es limited solo por la version`() {
+        val caps = nova10().copy(
+            vulkanVersion = 0, turnipInstalled = false, turnipNames = emptyList(),
+            dynamicRendering = true,
+        )
+        val r = DeviceCapabilityCheck.check(playable("vulkan13"), tech(), caps)
+
+        assertEquals(DeviceCapabilityCheck.Verdict.LIMITED, r.verdict)
+        assertTrue(r.missing.isEmpty())
+        assertEquals(listOf("vulkan13"), r.unverified)
+    }
+
+    @Test
+    fun `bcn sin bc en un 1_1 sondeado es limited solo por las texturas`() {
+        val caps = nova10().copy(dynamicRendering = true, bcCompression = false)
+        val r = DeviceCapabilityCheck.check(playable("bcn"), tech(), caps)
+
+        assertEquals(DeviceCapabilityCheck.Verdict.LIMITED, r.verdict)
+        assertEquals(listOf("bc"), r.missing.map { it.id })
+        assertEquals("gpu_textures", r.missing.single().blockedPath)
+        assertTrue("dynamic_rendering" !in r.unverified)
+        assertTrue("dynamic_rendering" !in r.missing.map { it.id })
+    }
+
+    @Test
+    fun `bcn con bc sin comprobar en un 1_1 sondeado es compatible y solo queda no verificado`() {
+        val sinComprobar = nova10().copy(dynamicRendering = true, bcCompression = null)
+        val r1 = DeviceCapabilityCheck.check(playable("bcn"), tech(), sinComprobar)
+        assertEquals(DeviceCapabilityCheck.Verdict.COMPATIBLE, r1.verdict)
+        assertTrue(r1.missing.isEmpty())
+        assertEquals(listOf("bc"), r1.unverified)
+
+        val conBc = nova10().copy(dynamicRendering = true, bcCompression = true)
+        val r2 = DeviceCapabilityCheck.check(playable("bcn"), tech(), conBc)
+        assertEquals(DeviceCapabilityCheck.Verdict.COMPATIBLE, r2.verdict)
+        assertTrue(r2.unverified.isEmpty())
+    }
+
+    @Test
+    fun `la sonda no cambia nada en un juego gl ni con todo en falso`() {
+        val gl = GameProfile(status = "playable", graphics = "gl", requires = listOf("vulkan13", "bcn"))
+        val caps = nova10().copy(dynamicRendering = false, imagelessFramebuffer = false, bcCompression = false)
+        val r = DeviceCapabilityCheck.check(gl, tech(), caps)
+
+        assertEquals(DeviceCapabilityCheck.Verdict.COMPATIBLE, r.verdict)
+        assertTrue(r.missing.isEmpty())
+        assertTrue(r.unverified.isEmpty())
+    }
+
+    @Test
+    fun `timeline y astc no los usa el chequeo hoy`() {
+        // Pin: el chequeo solo lee dynamicRendering, imagelessFramebuffer y
+        // bcCompression. Si una regla futura usa timeline o ASTC, este test
+        // tiene que cambiar con ella, no antes.
+        val caps = strong().copy(timelineSemaphore = false, astcCompression = false)
+        val r = DeviceCapabilityCheck.check(playable(), tech(), caps)
+
+        assertEquals(DeviceCapabilityCheck.Verdict.COMPATIBLE, r.verdict)
+        assertTrue(r.missing.isEmpty())
+        assertTrue(r.unverified.isEmpty())
     }
 }
