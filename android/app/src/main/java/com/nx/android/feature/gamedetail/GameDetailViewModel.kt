@@ -19,13 +19,19 @@ import com.nx.android.data.ModEntry
 
 import com.nx.android.data.ModImport
 
+import com.nx.android.data.ModSearchNotifier
+
 import com.nx.android.data.ModStore
+
+import com.nx.android.data.ProfileUpdateHttpClient
 
 import com.nx.android.data.playback.GameTechnicalProfileApplier
 
 import com.nx.android.data.saves.SaveIo
 
 import com.nx.android.domain.GameApkExportService
+
+import com.nx.android.domain.GameIdentity
 
 import com.nx.android.domain.GameProfilePreset
 
@@ -46,6 +52,42 @@ import com.nx.android.domain.CompatTestReport
 import com.nx.android.domain.CompatTestRepository
 
 import com.nx.android.domain.CompatTestSession
+
+import com.nx.android.domain.DEVICE_REC_RULES_FILE
+
+import com.nx.android.domain.ModInstallRecord
+
+import com.nx.android.domain.ModInstallStatus
+
+import com.nx.android.domain.ModMatch
+
+import com.nx.android.domain.ModSearch
+
+import com.nx.android.domain.ModSearchClient
+
+import com.nx.android.domain.ModSearchEntry
+
+import com.nx.android.domain.ModSearchHistory
+
+import com.nx.android.domain.ModSearchNotice
+
+import com.nx.android.domain.ModSearchRepository
+
+import com.nx.android.domain.ModSearchResult
+
+import com.nx.android.domain.ModSourceId
+
+import com.nx.android.domain.ModSearchRunState
+
+import com.nx.android.domain.ModSearchSafety
+
+import com.nx.android.domain.ProfileIndexJson
+
+import com.nx.android.domain.ProfileUpdate
+
+import com.nx.android.domain.ProfileUpdateRepository
+
+import com.nx.android.domain.ProfileUpdateState
 
 import com.nx.android.domain.CompatDb
 
@@ -162,6 +204,40 @@ data class GameDetailUiState(
      *  "Fases 1 a 10"): los últimos primero, como mucho 3 por preajuste. */
     val compatTestReports: List<CompatTestReport> = emptyList(),
 
+    /** La actualización de perfiles de este juego (Fase 7 de "Fases 1 a
+     *  10", Parte A): la versión actual y la anterior, el estado, cuándo
+     *  se revisó y las fuentes. Null hasta que se abre un juego. */
+    val profileUpdate: ProfileUpdateState? = null,
+
+    /** Las reglas de recomendaciones actualizadas por la Fase 7 (el texto
+     *  del archivo `device_recommendation_rules.json` de la versión
+     *  actual): null cuando manda el asset de la app. */
+    val profileUpdateRulesJson: String? = null,
+
+    /** La búsqueda de traducciones está prendida (Ajustes; prendida por defecto). */
+    val modSearchEnabled: Boolean = true,
+
+    /** Cómo va la búsqueda para este juego (apagada, en espera, debida o con aviso). */
+    val modSearchRun: ModSearchRunState = ModSearchRunState.IDLE,
+
+    /** El aviso pendiente de este juego (la búsqueda encontró algo y el jugador no lo aceptó todavía). */
+    val modSearchNotice: ModSearchNotice? = null,
+
+    /** El elemento aceptado y pendiente de instalar desde un archivo (null cuando no hay ninguno). */
+    val modSearchAccepted: ModSearchResult? = null,
+
+    /** Los resultados de la última búsqueda de este juego. */
+    val modSearchLastResults: List<ModSearchResult> = emptyList(),
+
+    /** El historial de búsquedas e instalaciones de traducciones y mods. */
+    val modSearchHistory: ModSearchHistory = ModSearchHistory(),
+
+    /** El último fallo al aceptar o instalar (`match`, `hash`, `safety`, `download` o `import`): null cuando no hay. */
+    val modSearchFailure: String? = null,
+
+    /** El elemento aceptado se está descargando (la descarga tras aceptar). */
+    val modSearchDownloading: Boolean = false,
+
 )
 
 
@@ -241,6 +317,28 @@ class GameDetailViewModel @Inject constructor(
 
     private val compatTestRepository: CompatTestRepository,
 
+    /** La actualización de perfiles (Fase 7 de "Fases 1 a 10", Parte A). */
+
+    private val profileUpdateRepository: ProfileUpdateRepository =
+        ProfileUpdateRepository.inMemory(),
+
+    /** La búsqueda de traducciones y mods (Fase 7 de "Fases 1 a 10", Parte B). */
+
+    private val modSearchRepository: ModSearchRepository =
+        ModSearchRepository.inMemory(),
+
+    /** El cliente de red de la búsqueda (Fase 7b): Nexus Mods conectado; el resto devuelve vacío. */
+
+    private val modSearchClient: ModSearchClient = ModSearchClient.noop(),
+
+    /** El cliente de red de las actualizaciones de perfiles (Fase 7b). */
+
+    private val profileUpdateClient: ProfileUpdateHttpClient = ProfileUpdateHttpClient.noop(),
+
+    /** La notificación del sistema cuando la búsqueda encuentra algo (Fase 7b). */
+
+    private val modSearchNotifier: ModSearchNotifier = ModSearchNotifier.noop(),
+
 ) : ViewModel() {
 
     private val mutableUiState = MutableStateFlow(
@@ -258,6 +356,10 @@ class GameDetailViewModel @Inject constructor(
     private var modStore: ModStore? = null
 
     private var modJob: Job? = null
+
+    /** La búsqueda automática en marcha (Fase 7b): una sola a la vez por detalle. */
+
+    private var modSearchJob: Job? = null
 
     /** La versión del juego abierto (para el perfil: `Ported.display`). */
 
@@ -344,6 +446,22 @@ class GameDetailViewModel @Inject constructor(
                 compatTest = liveCompatTest,
                 compatTestReports = compatTestRepository.reportsFor(titleId),
             )
+        }
+
+        // Fase 7 de "Fases 1 a 10": la actualización de perfiles y la
+        // búsqueda de traducciones de este juego (el estado del índice,
+        // las reglas actualizadas, si la búsqueda está prendida, el aviso
+        // pendiente y el historial).
+        if (titleId.isNotBlank()) {
+            refreshProfileUpdateState()
+            refreshModSearchState()
+            // Fase 7b: la búsqueda automática toca (pasó el día desde la
+            // última): corre en segundo plano y avisa si encuentra algo.
+            if (mutableUiState.value.modSearchRun == ModSearchRunState.DUE) {
+                if (modSearchJob?.isActive != true) {
+                    modSearchJob = viewModelScope.launch { runModSearchNow() }
+                }
+            }
         }
 
         refreshMods()
@@ -858,6 +976,348 @@ menuButton, movieFast, value)
         mutableUiState.value = mutableUiState.value.copy(compatTestReports = emptyList())
     }
 
+    // ---- Actualización de perfiles (Fase 7 de "Fases 1 a 10", Parte A) ----
+
+    /** Lee el estado del índice y las reglas actualizadas al estado de la pantalla. */
+    private fun refreshProfileUpdateState() {
+        val state = profileUpdateRepository.state()
+        mutableUiState.value = mutableUiState.value.copy(
+            profileUpdate = state,
+            profileUpdateRulesJson = profileUpdateRepository.currentFileText(DEVICE_REC_RULES_FILE),
+        )
+    }
+
+    /**
+     * Busca actualizaciones de perfiles (Fase 7b: la llamada de red ya
+     * está conectada): descarga el índice de las fuentes permitidas,
+     * lo verifica y lo aplica cuando es más nuevo. Sin respuesta de
+     * ninguna fuente, se anota "no conectado"; con un índice que no se
+     * puede leer ni verificar, el estado dice que la verificación
+     * falló; sin índice publicado, los perfiles están al día.
+     */
+    fun checkProfileUpdate() {
+        viewModelScope.launch { checkProfileUpdateNow() }
+    }
+
+    /** La revisión en sí (suspende hasta terminar; las pruebas la llaman directamente). */
+    suspend fun checkProfileUpdateNow() {
+        val now = System.currentTimeMillis()
+        val fetch = withContext(Dispatchers.IO) {
+            runCatching { profileUpdateClient.fetchLatest(profileUpdateRepository.sources()) }.getOrNull()
+        }
+        if (fetch == null || !fetch.reached) {
+            profileUpdateRepository.recordCheck(now, false)
+            refreshProfileUpdateState()
+            return
+        }
+        val index = fetch.index
+        if (index == null) {
+            if (fetch.indexBroken) profileUpdateRepository.recordVerifyFailed(now, "hash_mismatch")
+            else profileUpdateRepository.recordCheck(now, true)
+            refreshProfileUpdateState()
+            return
+        }
+        if (index.version <= profileUpdateRepository.state().currentVersion) {
+            profileUpdateRepository.recordCheck(now, true)
+            refreshProfileUpdateState()
+            return
+        }
+        applyProfileIndex(fetch.indexJson, fetch.files)
+    }
+
+    /**
+     * Aplica un índice ya descargado con sus archivos: el repositorio lo
+     * verifica (hash del índice, versión más nueva, hash y tamaño de cada
+     * archivo) antes de guardar nada, y conserva la versión anterior.
+     * Un índice que no es un índice o que no verifica no cambia nada.
+     */
+    fun applyProfileIndex(indexJson: String, files: Map<String, String>) {
+        val index = ProfileIndexJson.decode(indexJson) ?: return
+        profileUpdateRepository.applyIndex(index, files)
+        refreshProfileUpdateState()
+    }
+
+    /** Vuelve a la versión anterior de perfiles (y deja la actual como anterior). */
+    fun rollbackProfileIndex() {
+        profileUpdateRepository.rollback()
+        refreshProfileUpdateState()
+    }
+
+    // ---- Búsqueda de traducciones y mods (Fase 7 de "Fases 1 a 10", Parte B) ----
+
+    /** Lee si la búsqueda está prendida, el aviso, los últimos resultados y el historial. */
+    private fun refreshModSearchState() {
+        val titleId = mutableUiState.value.titleId ?: return
+        val enabled = modSearchRepository.enabled()
+        val notice = modSearchRepository.noticeFor(titleId)
+        val run = when {
+            !enabled -> ModSearchRunState.DISABLED
+            notice != null -> ModSearchRunState.NOTICE_PENDING
+            ModSearch.shouldAutoSearch(enabled, modSearchRepository.lastSearchAt(titleId),
+                System.currentTimeMillis()) -> ModSearchRunState.DUE
+            else -> ModSearchRunState.IDLE
+        }
+        mutableUiState.value = mutableUiState.value.copy(
+            modSearchEnabled = enabled,
+            modSearchRun = run,
+            modSearchNotice = notice,
+            modSearchLastResults = modSearchRepository.lastResultsFor(titleId),
+            modSearchHistory = modSearchRepository.history(),
+        )
+    }
+
+    /** Prende o apaga la búsqueda de traducciones (la misma clave que Ajustes). */
+    fun setModSearchEnabled(on: Boolean) {
+        modSearchRepository.setEnabled(on)
+        refreshModSearchState()
+    }
+
+    /** Prende o apaga una fuente de la búsqueda (las 4 prendidas por defecto). */
+    fun setModSearchSourceEnabled(source: ModSourceId, on: Boolean) {
+        modSearchRepository.setSourceEnabled(source, on)
+        refreshModSearchState()
+    }
+
+    /** Descarta el aviso pendiente de este juego (sin instalar nada). */
+    fun dismissModSearchNotice() {
+        val titleId = mutableUiState.value.titleId ?: return
+        modSearchRepository.clearNotice(titleId)
+        refreshModSearchState()
+    }
+
+    /**
+     * La entrada del cliente de red (Fase 7b: la llama
+     * [runModSearchNow] por fuente): anota la búsqueda con sus
+     * resultados, guarda los últimos de este juego y deja el aviso si
+     * algo es para este juego. Los resultados de otros juegos no dejan
+     * aviso.
+     */
+    fun deliverModSearchResults(source: ModSourceId,
+                                results: List<ModSearchResult>) {
+        val titleId = mutableUiState.value.titleId ?: return
+        val now = System.currentTimeMillis()
+        val forGame = results.filter {
+            ModSearch.normalizeTitleId(it.titleId) == ModSearch.normalizeTitleId(titleId)
+        }
+        modSearchRepository.recordSearch(ModSearchEntry(now, source, titleId, forGame.size), forGame)
+        if (forGame.isNotEmpty()) {
+            modSearchRepository.setNotice(ModSearchNotice(titleId, source, forGame[0], forGame.size, now))
+        }
+        refreshModSearchState()
+    }
+
+    /**
+     * La búsqueda automática de este juego (Fase 7b: la llamada de red
+     * ya está conectada): por cada fuente prendida, busca por el
+     * nombre del juego, anota la búsqueda y deja el aviso cuando algo
+     * es para este juego; cuando encuentra algo, avisa también con la
+     * notificación del sistema. Suspende hasta que todas las fuentes
+     * contestaron; [open] la lanza cuando toca. Una fuente que no
+     * contesta no tumba a las demás. Si el jugador cambió de juego
+     * mientras buscaba, no se anota nada (la próxima apertura vuelve
+     * a tocar).
+     */
+    suspend fun runModSearchNow() {
+        val titleId = mutableUiState.value.titleId ?: return
+        if (!modSearchRepository.enabled()) return
+        if (!ModSearch.shouldAutoSearch(true, modSearchRepository.lastSearchAt(titleId),
+                System.currentTimeMillis())) return
+        val gameName = activePack?.let { GameIdentity.displayName(it) }.orEmpty()
+        if (gameName.isBlank()) return
+        val sources = modSearchRepository.sourcesEnabled()
+        val perSource = withContext(Dispatchers.IO) {
+            ModSourceId.values().filter { it in sources }.map { source ->
+                source to runCatching {
+                    modSearchClient.search(source, titleId, gameName, profileGameVersion)
+                }.getOrDefault(emptyList())
+            }
+        }
+        if (mutableUiState.value.titleId != titleId) return
+        var totalFound = 0
+        var noticeSource: ModSourceId? = null
+        for ((source, results) in perSource) {
+            val forGame = results.filter {
+                ModSearch.normalizeTitleId(it.titleId) == ModSearch.normalizeTitleId(titleId)
+            }
+            deliverModSearchResults(source, results)
+            if (forGame.isNotEmpty()) {
+                totalFound += forGame.size
+                noticeSource = source
+            }
+        }
+        if (totalFound > 0 && noticeSource != null) {
+            modSearchNotifier.notifyFound(titleId, gameName, totalFound, noticeSource)
+        }
+    }
+
+    /**
+     * Acepta el elemento exacto: solo si la coincidencia es verificada
+     * (Title ID, versión y región contra el juego abierto) y el
+     * resultado pasa la seguridad (hash publicado, página HTTPS). Con
+     * descarga directa, el archivo se descarga solo y se instala en
+     * cuanto verifica ([downloadAndInstallAccepted]); sin descarga
+     * directa, el jugador lo baja desde la página y lo instala desde
+     * un archivo descargado. Queda anotado como aceptado y el aviso
+     * se quita.
+     */
+    fun acceptModSearchResult(result: ModSearchResult) {
+        val titleId = mutableUiState.value.titleId ?: return
+        if (ModSearch.verifyMatch(result, titleId, profileGameVersion, null) != ModMatch.VERIFIED) {
+            mutableUiState.value = mutableUiState.value.copy(modSearchFailure = "match")
+            return
+        }
+        if (ModSearchSafety.rejectionReason(result) != null) {
+            mutableUiState.value = mutableUiState.value.copy(modSearchFailure = "safety")
+            return
+        }
+        modSearchRepository.recordInstall(ModInstallRecord(
+            result = result,
+            acceptedAt = System.currentTimeMillis(),
+            backupNote = "mod_layer",
+        ))
+        modSearchRepository.clearNotice(titleId)
+        val hasDirectDownload = result.downloadUrl.isNotEmpty() &&
+            ProfileUpdate.isHttpsOrigin(result.downloadUrl)
+        mutableUiState.value = mutableUiState.value.copy(
+            modSearchAccepted = result,
+            modSearchFailure = null,
+            modSearchDownloading = hasDirectDownload,
+        )
+        refreshModSearchState()
+        if (hasDirectDownload) {
+            viewModelScope.launch { downloadAndInstallAccepted(result) }
+        }
+    }
+
+    /**
+     * Descarga el elemento aceptado y lo instala (suspende hasta que
+     * la descarga y la verificación terminan; la importación en sí
+     * sigue siendo asíncrona, con su propio progreso en la pestaña
+     * Mods). Sin enlace de descarga directa no hay nada que hacer (el
+     * jugador lo baja desde la página y lo instala desde un archivo).
+     * Una descarga que falla o un archivo que no verifica no instala
+     * nada y lo dice; el elemento aceptado queda, para instalarlo
+     * desde un archivo. El archivo temporal se borra cuando la
+     * importación termina (o enseguida, si no arrancó).
+     */
+    suspend fun downloadAndInstallAccepted(result: ModSearchResult) {
+        if (result.downloadUrl.isBlank() || !ProfileUpdate.isHttpsOrigin(result.downloadUrl)) {
+            mutableUiState.value = mutableUiState.value.copy(modSearchDownloading = false)
+            return
+        }
+        val zip = withContext(Dispatchers.IO) {
+            runCatching { modSearchClient.downloadToTemp(result.downloadUrl) }.getOrNull()
+        }
+        if (zip == null || !zip.isFile) {
+            mutableUiState.value = mutableUiState.value.copy(
+                modSearchDownloading = false,
+                modSearchFailure = "download",
+            )
+            return
+        }
+        val started = installModSearchResult(result, zip) { runCatching { zip.delete() } }
+        mutableUiState.value = mutableUiState.value.copy(modSearchDownloading = false)
+        if (!started) runCatching { zip.delete() }
+    }
+
+    /**
+     * Instala el elemento aceptado desde un archivo ya descargado: la
+     * coincidencia y el SHA-256 del archivo se verifican antes de tocar
+     * nada; si verifican, el archivo va por el camino de importación de
+     * siempre ([importMod]: exactamente una carpeta `romfs`, sin enlaces
+     * ni salidas del directorio) y queda anotado como aceptado hasta
+     * que la importación termina: solo entonces queda anotado como
+     * instalado, con su copia de seguridad (el original nunca se
+     * tocó). Si algo no verifica, o la importación falla, no se
+     * instala nada y la pantalla lo dice. Devuelve si la importación
+     * arrancó; [onImportDone] avisa cuando termina (para borrar un
+     * archivo temporal, por ejemplo).
+     */
+    fun installModSearchResult(
+        result: ModSearchResult,
+        zip: File,
+        onImportDone: ((Boolean) -> Unit)? = null,
+    ): Boolean {
+        val titleId = mutableUiState.value.titleId ?: return false
+        if (ModSearch.verifyMatch(result, titleId, profileGameVersion, null) != ModMatch.VERIFIED) {
+            mutableUiState.value = mutableUiState.value.copy(modSearchFailure = "match")
+            return false
+        }
+        if (ModSearchSafety.rejectionReason(result) != null) {
+            mutableUiState.value = mutableUiState.value.copy(modSearchFailure = "safety")
+            return false
+        }
+        if (!ModSearch.verifyDownload(zip, result)) {
+            mutableUiState.value = mutableUiState.value.copy(modSearchFailure = "hash")
+            return false
+        }
+        val zipSha256 = ModSearch.sha256Hex(zip)
+        modSearchRepository.recordInstall(ModInstallRecord(
+            result = result,
+            acceptedAt = System.currentTimeMillis(),
+            zipName = zip.name,
+            zipSha256 = zipSha256,
+            status = ModInstallStatus.ACCEPTED,
+            backupNote = "mod_layer",
+        ))
+        mutableUiState.value = mutableUiState.value.copy(
+            modSearchAccepted = null,
+            modSearchFailure = null,
+        )
+        importMod(zip) { ok ->
+            if (mutableUiState.value.titleId != titleId) {
+                onImportDone?.invoke(ok)
+                return@importMod
+            }
+            if (ok) {
+                modSearchRepository.markInstalled(result.id, zip.name, zipSha256, System.currentTimeMillis())
+            } else {
+                mutableUiState.value = mutableUiState.value.copy(modSearchFailure = "import")
+            }
+            refreshModSearchState()
+            onImportDone?.invoke(ok)
+        }
+        refreshModSearchState()
+        return true
+    }
+
+    /**
+     * Desinstala una traducción: quita su capa de la lista de mods (la
+     * importación guarda el nombre del ZIP, que es como se la encuentra)
+     * y lo anota. Si ya no está en la lista, igual queda anotado: no
+     * había nada que quitar.
+     */
+    fun uninstallModSearchResult(result: ModSearchResult) {
+        uninstallModSearchRecord(result, ModInstallStatus.UNINSTALLED)
+    }
+
+    /**
+     * Restaura la copia original: lo mismo que desinstalar, dicho de
+     * otra forma — con la capa de mod no hay archivos que reponer porque
+     * los originales nunca se tocaron — pero queda anotado como
+     * restauración para que el historial diga qué se hizo.
+     */
+    fun restoreModSearchOriginal(result: ModSearchResult) {
+        uninstallModSearchRecord(result, ModInstallStatus.RESTORED)
+    }
+
+    private fun uninstallModSearchRecord(result: ModSearchResult, status: ModInstallStatus) {
+        val installed = modSearchRepository.history().installs
+            .firstOrNull { it.result.id == result.id }
+        val zipName = installed?.zipName.orEmpty()
+        val modId = if (zipName.isEmpty()) null
+            else mutableUiState.value.mods?.mods?.firstOrNull { it.name == zipName }?.id
+        if (modId != null) deleteMod(modId)
+        modSearchRepository.updateInstall(result.id, status, System.currentTimeMillis())
+        refreshModSearchState()
+    }
+
+    /** Olvida el historial de búsquedas e instalaciones (los mods instalados no se tocan). */
+    fun clearModSearchHistory() {
+        modSearchRepository.clearHistory()
+        refreshModSearchState()
+    }
+
     /** Guarda el informe, olvida la sesión y actualiza la pantalla. */
     private fun closeCompatTest(report: CompatTestReport) {
         val titleId = report.titleId
@@ -957,13 +1417,20 @@ menuButton, movieFast, value)
     /**
      * 导入一个模组 ZIP：活儿在 IO 线程上（解压可能几百 MB），失败的话原样带回来给界面。
      * 完成后重读列表；新导入的模组不自动选中——玩家自己挑。
+     * [onDone] avisa si la importación terminó bien (true) o si no
+     * pudo ni arrancar o falló (false): sin tienda de mods o con otra
+     * importación en marcha, avisa false enseguida; si se cancela,
+     * también avisa false. Se avisa exactamente una vez.
      */
 
-    fun importMod(zip: File) {
+    fun importMod(zip: File, onDone: ((Boolean) -> Unit)? = null) {
 
-        val store = modStore ?: return
+        val store = modStore ?: run { onDone?.invoke(false); return }
 
-        if (mutableUiState.value.mods?.importing == true) return
+        if (mutableUiState.value.mods?.importing == true) {
+            onDone?.invoke(false)
+            return
+        }
 
         updateMods { it.copy(importing = true, failure = null) }
 
@@ -980,23 +1447,31 @@ menuButton, movieFast, value)
 
             withContext(NonCancellable) {
 
-                outcome.fold(
+                try {
 
-                    onSuccess = { imported -> store.add(imported.id, zip.name, imported.rel) },
+                    outcome.fold(
 
-                    onFailure = { failure ->
+                        onSuccess = { imported -> store.add(imported.id, zip.name, imported.rel) },
 
-                        if (failure is CancellationException) throw failure
+                        onFailure = { failure ->
 
-                    },
+                            if (failure is CancellationException) throw failure
 
-                )
+                        },
 
-                if (mutableUiState.value.titleId == titleId) {
+                    )
 
-                    updateMods { it.copy(importing = false, failure = outcome.exceptionOrNull()?.message) }
+                    if (mutableUiState.value.titleId == titleId) {
 
-                    refreshMods()
+                        updateMods { it.copy(importing = false, failure = outcome.exceptionOrNull()?.message) }
+
+                        refreshMods()
+
+                    }
+
+                } finally {
+
+                    onDone?.invoke(outcome.isSuccess)
 
                 }
 
@@ -1050,6 +1525,14 @@ menuButton, movieFast, value)
         modJob?.cancel()
 
         modJob = null
+
+        // La búsqueda automática también se para: sus resultados son de
+        // este juego y al cerrar ya no se anotan (la próxima apertura
+        // vuelve a tocar), y una búsqueda vieja en marcha no debe
+        // bloquear la del próximo juego que se abra.
+        modSearchJob?.cancel()
+
+        modSearchJob = null
 
         modStore = null
 

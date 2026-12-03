@@ -9,6 +9,14 @@ import android.net.Uri
 
 import com.nx.android.data.Gamespec
 
+import com.nx.android.data.HttpAnswer
+
+import com.nx.android.data.ModSearchHttpClient
+
+import com.nx.android.data.ModSearchNotifier
+
+import com.nx.android.data.ProfileUpdateHttpClient
+
 import com.nx.android.data.saves.SaveIo
 
 import com.nx.android.domain.GameApkExport
@@ -35,6 +43,23 @@ import com.nx.android.domain.CompatTestSession
 import com.nx.android.domain.CompatTestStore
 import com.nx.android.domain.FatalKind
 import com.nx.android.domain.GameTechnicalProfile
+import com.nx.android.domain.DEVICE_REC_RULES_FILE
+import com.nx.android.domain.ModContentKind
+import com.nx.android.domain.ModInstallStatus
+import com.nx.android.domain.ModSearch
+import com.nx.android.domain.ModSearchClient
+import com.nx.android.domain.ModSearchEntry
+import com.nx.android.domain.ModSearchNotice
+import com.nx.android.domain.ModSearchRepository
+import com.nx.android.domain.ModSearchResult
+import com.nx.android.domain.ModSearchRunState
+import com.nx.android.domain.ModSourceId
+import com.nx.android.domain.ProfileIndex
+import com.nx.android.domain.ProfileIndexFile
+import com.nx.android.domain.ProfileIndexJson
+import com.nx.android.domain.ProfileUpdate
+import com.nx.android.domain.ProfileUpdateRepository
+import com.nx.android.domain.ProfileUpdateStatus
 import com.nx.android.domain.RecoveryAction
 import com.nx.android.domain.ResolutionScale
 import com.nx.android.domain.ShaderCacheKey
@@ -78,6 +103,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 
 import org.junit.Assert.assertNull
+
+import org.junit.Assert.assertNotNull
 
 import org.junit.Test
 
@@ -1465,11 +1492,27 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
     private fun testVm(
         ledger: FakeBootLedgerRepository = FakeBootLedgerRepository(),
         tests: FakeCompatTestRepository = FakeCompatTestRepository(),
+        profileUpdate: ProfileUpdateRepository = ProfileUpdateRepository.inMemory(),
+        modSearch: ModSearchRepository = ModSearchRepository.inMemory(),
+        modSearchClient: ModSearchClient = ModSearchClient.noop(),
+        profileUpdateClient: ProfileUpdateHttpClient = ProfileUpdateHttpClient.noop(),
+        modSearchNotifier: ModSearchNotifier = ModSearchNotifier.noop(),
     ) = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
         FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
         FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
         FakeProfileRepository(), ledger, FakeShaderCacheRepository(),
-        FakeCompatDbRepository(), tests)
+        FakeCompatDbRepository(), tests, profileUpdate, modSearch,
+        modSearchClient, profileUpdateClient, modSearchNotifier)
+
+    /** Un notificador que apunta cada aviso (para probar la búsqueda automática). */
+    private class RecordingNotifier : ModSearchNotifier {
+        var gameName: String? = null
+        val calls = mutableListOf<Triple<String, Int, ModSourceId>>()
+        override fun notifyFound(titleId: String, gameName: String, totalFound: Int, firstSource: ModSourceId) {
+            this.gameName = gameName
+            calls += Triple(titleId, totalFound, firstSource)
+        }
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
@@ -1721,6 +1764,615 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
             vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
             advanceUntilIdle()
             assertEquals(session, vm.uiState.value.compatTest)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+
+    // ---- Actualizaciones de perfiles y búsqueda de traducciones (Fase 7 de "Fases 1 a 10") ----
+
+    private fun indexFor(version: Int, files: Map<String, String>): ProfileIndex {
+        val entries = files.map { (name, text) ->
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            ProfileIndexFile(name, ProfileUpdate.sha256Hex(bytes), bytes.size.toLong())
+        }
+        return ProfileIndex(
+            version = version,
+            publishedAt = 1_700_000_000_000L,
+            files = entries,
+            indexSha256 = ProfileUpdate.indexHash(version, 1_700_000_000_000L, entries),
+        )
+    }
+
+    private fun modResult(
+        id: String = "GAMEBANANA:123",
+        titleId: String = TITLE_ONE,
+        targetVersion: String = "1.2.1",
+        region: String = "",
+        sha256: String = "a".repeat(64),
+        sizeBytes: Long = 0L,
+        downloadUrl: String = "https://gamebanana.com/dl/123",
+    ) = ModSearchResult(
+        id = id,
+        source = ModSourceId.GAMEBANANA,
+        name = "Traducción al español latino",
+        author = "Alguien",
+        license = "CC BY 4.0",
+        titleId = titleId,
+        targetVersion = targetVersion,
+        region = region,
+        language = "es",
+        kind = ModContentKind.TRANSLATION,
+        sizeBytes = sizeBytes,
+        updatedAt = 1_700_000_000_000L,
+        sha256 = sha256,
+        originUrl = "https://gamebanana.com/mods/123",
+        downloadUrl = downloadUrl,
+        instructions = "Instalar y jugar.",
+        limitations = "Solo textos.",
+    )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `opening the detail loads the profile update state and the mod search state`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val profileUpdate = ProfileUpdateRepository.inMemory()
+        val rules = "[{\"id\":\"one\"}]"
+        profileUpdate.applyIndex(indexFor(1, mapOf(DEVICE_REC_RULES_FILE to rules)),
+            mapOf(DEVICE_REC_RULES_FILE to rules))
+        val modSearch = ModSearchRepository.inMemory()
+        modSearch.recordSearch(ModSearchEntry(1000L, ModSourceId.GAMEBANANA, TITLE_ONE, 1),
+            listOf(modResult()))
+        modSearch.setNotice(ModSearchNotice(TITLE_ONE, ModSourceId.GAMEBANANA, modResult(), 1, 1000L))
+        val vm = testVm(profileUpdate = profileUpdate, modSearch = modSearch)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertEquals(1, vm.uiState.value.profileUpdate?.currentVersion)
+            assertEquals(rules, vm.uiState.value.profileUpdateRulesJson)
+            assertNotNull(vm.uiState.value.modSearchNotice)
+            assertEquals(ModSearchRunState.NOTICE_PENDING, vm.uiState.value.modSearchRun)
+            assertEquals(1, vm.uiState.value.modSearchLastResults.size)
+            assertTrue(vm.uiState.value.modSearchEnabled)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `checking for profile updates records the attempt as not connected`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            // La revisión suspende hasta terminar (la llamada de red va
+            // en IO): se llama directamente, no por el botón.
+            vm.checkProfileUpdateNow()
+            assertEquals(ProfileUpdateStatus.CHECK_NOT_CONNECTED,
+                vm.uiState.value.profileUpdate?.status)
+            assertTrue((vm.uiState.value.profileUpdate?.lastCheckedAt ?: 0L) > 0L)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `checking for profile updates applies a newer index from the client`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val rules = "[{\"id\":\"one\"}]"
+        val index = indexFor(1, mapOf(DEVICE_REC_RULES_FILE to rules))
+        val client = ProfileUpdateHttpClient(httpGet = { url, _ ->
+            if (url.endsWith(ProfileUpdateHttpClient.PROFILE_INDEX_FILE)) {
+                HttpAnswer(200, ProfileIndexJson.encode(index))
+            } else {
+                HttpAnswer(200, rules)
+            }
+        })
+        val vm = testVm(profileUpdateClient = client)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.checkProfileUpdateNow()
+            assertEquals(1, vm.uiState.value.profileUpdate?.currentVersion)
+            assertEquals(ProfileUpdateStatus.APPLIED, vm.uiState.value.profileUpdate?.status)
+            assertEquals(rules, vm.uiState.value.profileUpdateRulesJson)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `checking for profile updates says up to date when the index is not newer`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val rules = "[{\"id\":\"one\"}]"
+        val index = indexFor(1, mapOf(DEVICE_REC_RULES_FILE to rules))
+        val client = ProfileUpdateHttpClient(httpGet = { url, _ ->
+            if (url.endsWith(ProfileUpdateHttpClient.PROFILE_INDEX_FILE)) {
+                HttpAnswer(200, ProfileIndexJson.encode(index))
+            } else {
+                HttpAnswer(200, rules)
+            }
+        })
+        val vm = testVm(profileUpdateClient = client)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.checkProfileUpdateNow()
+            assertEquals(ProfileUpdateStatus.APPLIED, vm.uiState.value.profileUpdate?.status)
+            vm.checkProfileUpdateNow()
+            assertEquals(1, vm.uiState.value.profileUpdate?.currentVersion)
+            assertEquals(ProfileUpdateStatus.CURRENT, vm.uiState.value.profileUpdate?.status)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `checking for profile updates records a broken index as a verify failure`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val client = ProfileUpdateHttpClient(httpGet = { _, _ ->
+            HttpAnswer(200, "esto no es un índice")
+        })
+        val vm = testVm(profileUpdateClient = client)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.checkProfileUpdateNow()
+            assertEquals(ProfileUpdateStatus.VERIFY_FAILED, vm.uiState.value.profileUpdate?.status)
+            assertEquals("hash_mismatch", vm.uiState.value.profileUpdate?.lastError)
+            assertEquals(0, vm.uiState.value.profileUpdate?.currentVersion)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `checking for profile updates records a published nothing as up to date`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val client = ProfileUpdateHttpClient(httpGet = { _, _ -> HttpAnswer(404, null) })
+        val vm = testVm(profileUpdateClient = client)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.checkProfileUpdateNow()
+            assertEquals(ProfileUpdateStatus.CURRENT, vm.uiState.value.profileUpdate?.status)
+            assertEquals(0, vm.uiState.value.profileUpdate?.currentVersion)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `applying a verified index through the viewmodel updates the state`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            val rules = "[{\"id\":\"one\"}]"
+            val index = indexFor(1, mapOf(DEVICE_REC_RULES_FILE to rules))
+            vm.applyProfileIndex(ProfileIndexJson.encode(index), mapOf(DEVICE_REC_RULES_FILE to rules))
+            assertEquals(1, vm.uiState.value.profileUpdate?.currentVersion)
+            assertEquals(ProfileUpdateStatus.APPLIED, vm.uiState.value.profileUpdate?.status)
+            assertEquals(rules, vm.uiState.value.profileUpdateRulesJson)
+            // Un índice que no verifica no cambia nada.
+            vm.applyProfileIndex(ProfileIndexJson.encode(index.copy(version = 2)),
+                mapOf(DEVICE_REC_RULES_FILE to rules))
+            assertEquals(1, vm.uiState.value.profileUpdate?.currentVersion)
+            assertEquals(ProfileUpdateStatus.VERIFY_FAILED, vm.uiState.value.profileUpdate?.status)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `rolling back through the viewmodel restores the previous version`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            val rules1 = "[{\"id\":\"one\"}]"
+            val rules2 = "[{\"id\":\"two\"}]"
+            vm.applyProfileIndex(ProfileIndexJson.encode(indexFor(1, mapOf(DEVICE_REC_RULES_FILE to rules1))),
+                mapOf(DEVICE_REC_RULES_FILE to rules1))
+            vm.applyProfileIndex(ProfileIndexJson.encode(indexFor(2, mapOf(DEVICE_REC_RULES_FILE to rules2))),
+                mapOf(DEVICE_REC_RULES_FILE to rules2))
+            vm.rollbackProfileIndex()
+            assertEquals(1, vm.uiState.value.profileUpdate?.currentVersion)
+            assertEquals(rules1, vm.uiState.value.profileUpdateRulesJson)
+            assertEquals(ProfileUpdateStatus.ROLLED_BACK, vm.uiState.value.profileUpdate?.status)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `the automatic search is due when the game was never searched`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertEquals(ModSearchRunState.DUE, vm.uiState.value.modSearchRun)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `delivering search results for this game leaves a notice and history`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.deliverModSearchResults(ModSourceId.GAMEBANANA, listOf(modResult()))
+            assertNotNull(vm.uiState.value.modSearchNotice)
+            assertEquals(ModSearchRunState.NOTICE_PENDING, vm.uiState.value.modSearchRun)
+            assertEquals(1, vm.uiState.value.modSearchLastResults.size)
+            assertEquals(1, vm.uiState.value.modSearchHistory.searches.size)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `delivering results for another game leaves no notice`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.deliverModSearchResults(ModSourceId.GAMEBANANA, listOf(modResult(titleId = TITLE_TWO)))
+            assertNull(vm.uiState.value.modSearchNotice)
+            assertTrue(vm.uiState.value.modSearchLastResults.isEmpty())
+            // La búsqueda se anotó para este juego (0 resultados): ya no toca buscar.
+            assertEquals(ModSearchRunState.IDLE, vm.uiState.value.modSearchRun)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `accepting a verified result records it and clears the notice`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            // Sin descarga directa: aceptar no lanza ninguna descarga (el
+            // jugador baja el archivo desde la página); la descarga se
+            // prueba aparte.
+            val accepted = modResult(downloadUrl = "")
+            vm.deliverModSearchResults(ModSourceId.GAMEBANANA, listOf(accepted))
+            vm.acceptModSearchResult(accepted)
+            assertEquals(accepted, vm.uiState.value.modSearchAccepted)
+            assertNull(vm.uiState.value.modSearchNotice)
+            assertNull(vm.uiState.value.modSearchFailure)
+            assertFalse(vm.uiState.value.modSearchDownloading)
+            val installs = vm.uiState.value.modSearchHistory.installs
+            assertEquals(1, installs.size)
+            assertEquals(ModInstallStatus.ACCEPTED, installs[0].status)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `the automatic search on open delivers results and notifies`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val nexusJson = "{\"data\":{\"mods\":{\"totalCount\":1,\"nodes\":[{" +
+            "\"modId\":123,\"uid\":\"abc\",\"name\":\"Traducción al español latino\"," +
+            "\"version\":\"1.0\",\"author\":\"Alguien\",\"summary\":\"Textos en español.\"," +
+            "\"downloads\":100,\"endorsements\":5," +
+            "\"createdAt\":\"2026-01-01T00:00:00Z\",\"updatedAt\":\"2026-06-01T00:00:00Z\"," +
+            "\"uploader\":{\"name\":\"Alguien\",\"memberId\":1}," +
+            "\"game\":{\"domainName\":\"zelda\"}}]}}}"
+        val client = ModSearchHttpClient(httpPostJson = { _, _, _ -> HttpAnswer(200, nexusJson) })
+        val notifier = RecordingNotifier()
+        val vm = testVm(modSearchClient = client, modSearchNotifier = notifier)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            // La búsqueda corre en Dispatchers.IO (un hilo real): esperar
+            // a que se asiente antes de afirmar.
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (vm.uiState.value.modSearchHistory.searches.isEmpty() &&
+                System.currentTimeMillis() < deadline) {
+                Thread.sleep(50)
+                advanceUntilIdle()
+            }
+            advanceUntilIdle()
+            val notice = vm.uiState.value.modSearchNotice
+            assertNotNull(notice)
+            assertEquals(ModSourceId.NEXUS_MODS, notice?.source)
+            assertEquals("NEXUS_MODS:123", notice?.result?.id)
+            assertEquals("https://www.nexusmods.com/zelda/mods/123", notice?.result?.originUrl)
+            assertEquals(ModSearchRunState.NOTICE_PENDING, vm.uiState.value.modSearchRun)
+            assertEquals(1, vm.uiState.value.modSearchLastResults.size)
+            // Una entrada por fuente (las 4 prendidas): solo Nexus trae algo.
+            assertEquals(4, vm.uiState.value.modSearchHistory.searches.size)
+            assertEquals(1, notifier.calls.size)
+            assertEquals(Triple(TITLE_ONE, 1, ModSourceId.NEXUS_MODS), notifier.calls[0])
+            assertEquals("one", notifier.gameName)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `accepting an unverified result fails without recording`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.acceptModSearchResult(modResult(targetVersion = "9.9.9"))
+            assertEquals("match", vm.uiState.value.modSearchFailure)
+            assertNull(vm.uiState.value.modSearchAccepted)
+            assertTrue(vm.uiState.value.modSearchHistory.installs.isEmpty())
+            // Sin hash publicado tampoco se acepta.
+            vm.acceptModSearchResult(modResult(sha256 = ""))
+            assertEquals("safety", vm.uiState.value.modSearchFailure)
+            assertTrue(vm.uiState.value.modSearchHistory.installs.isEmpty())
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `installing a result verifies the file hash before importing`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        val zip = File.createTempFile("traduccion", ".zip")
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            val bytes = "contenido del mod".toByteArray(Charsets.UTF_8)
+            zip.writeBytes(bytes)
+            val good = modResult(sha256 = ModSearch.sha256Hex(bytes), sizeBytes = bytes.size.toLong())
+            vm.installModSearchResult(good, zip)
+            // La importación no puede correr aquí (el test no tiene
+            // tienda de mods): queda aceptado, con el archivo anotado,
+            // y el fallo lo dice — nunca instalado.
+            assertEquals("import", vm.uiState.value.modSearchFailure)
+            val installs = vm.uiState.value.modSearchHistory.installs
+            assertEquals(1, installs.size)
+            assertEquals(ModInstallStatus.ACCEPTED, installs[0].status)
+            assertEquals(0L, installs[0].installedAt)
+            assertEquals(zip.name, installs[0].zipName)
+            assertEquals(ModSearch.sha256Hex(bytes), installs[0].zipSha256)
+            // Otro contenido con el mismo resultado ya no verifica.
+            zip.writeBytes("otro contenido".toByteArray(Charsets.UTF_8))
+            vm.installModSearchResult(good, zip)
+            assertEquals("hash", vm.uiState.value.modSearchFailure)
+            assertEquals(1, vm.uiState.value.modSearchHistory.installs.size)
+        } finally {
+            zip.delete()
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `uninstalling and restoring a recorded install mark it so`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        val zip = File.createTempFile("traduccion", ".zip")
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            val bytes = "contenido del mod".toByteArray(Charsets.UTF_8)
+            zip.writeBytes(bytes)
+            val good = modResult(sha256 = ModSearch.sha256Hex(bytes), sizeBytes = bytes.size.toLong())
+            vm.installModSearchResult(good, zip)
+            // Sin tienda de mods en el test, la importación no corre:
+            // queda aceptado (no instalado) y se puede desinstalar igual.
+            assertEquals("import", vm.uiState.value.modSearchFailure)
+            assertEquals(ModInstallStatus.ACCEPTED,
+                vm.uiState.value.modSearchHistory.installs[0].status)
+            vm.uninstallModSearchResult(good)
+            assertEquals(ModInstallStatus.UNINSTALLED,
+                vm.uiState.value.modSearchHistory.installs[0].status)
+            vm.restoreModSearchOriginal(good)
+            assertEquals(ModInstallStatus.RESTORED,
+                vm.uiState.value.modSearchHistory.installs[0].status)
+        } finally {
+            zip.delete()
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `downloading an accepted result verifies it and records the import honestly`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val bytes = "contenido del mod".toByteArray(Charsets.UTF_8)
+        var downloaded: File? = null
+        val client = ModSearchHttpClient(httpDownload = { _, dest, _ ->
+            dest.writeBytes(bytes)
+            downloaded = dest
+            true
+        })
+        // Búsqueda reciente: al abrir no se lanza la búsqueda automática.
+        val modSearch = ModSearchRepository.inMemory()
+        modSearch.recordSearch(ModSearchEntry(System.currentTimeMillis(), ModSourceId.GAMEBANANA, TITLE_ONE, 0),
+            emptyList())
+        val vm = testVm(modSearch = modSearch, modSearchClient = client)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            val good = modResult(sha256 = ModSearch.sha256Hex(bytes), sizeBytes = bytes.size.toLong())
+            vm.downloadAndInstallAccepted(good)
+            assertFalse(vm.uiState.value.modSearchDownloading)
+            // La descarga y el hash pasaron, pero la importación no
+            // puede correr aquí (sin tienda de mods): aceptado, no
+            // instalado, y el fallo lo dice.
+            assertEquals("import", vm.uiState.value.modSearchFailure)
+            val installs = vm.uiState.value.modSearchHistory.installs
+            assertEquals(1, installs.size)
+            assertEquals(ModInstallStatus.ACCEPTED, installs[0].status)
+            assertEquals(ModSearch.sha256Hex(bytes), installs[0].zipSha256)
+            // El temporal se borró al terminar la importación.
+            assertNotNull(downloaded)
+            assertFalse(downloaded?.exists() == true)
+        } finally {
+            downloaded?.delete()
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a failed download installs nothing and says so`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val client = ModSearchHttpClient(httpDownload = { _, _, _ -> false })
+        val modSearch = ModSearchRepository.inMemory()
+        modSearch.recordSearch(ModSearchEntry(System.currentTimeMillis(), ModSourceId.GAMEBANANA, TITLE_ONE, 0),
+            emptyList())
+        val vm = testVm(modSearch = modSearch, modSearchClient = client)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.downloadAndInstallAccepted(modResult())
+            assertFalse(vm.uiState.value.modSearchDownloading)
+            assertEquals("download", vm.uiState.value.modSearchFailure)
+            assertTrue(vm.uiState.value.modSearchHistory.installs.isEmpty())
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an accepted result without a direct download waits for the file`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val modSearch = ModSearchRepository.inMemory()
+        modSearch.recordSearch(ModSearchEntry(System.currentTimeMillis(), ModSourceId.GAMEBANANA, TITLE_ONE, 0),
+            emptyList())
+        val vm = testVm(modSearch = modSearch)
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.downloadAndInstallAccepted(modResult(downloadUrl = ""))
+            assertFalse(vm.uiState.value.modSearchDownloading)
+            assertNull(vm.uiState.value.modSearchFailure)
+            assertTrue(vm.uiState.value.modSearchHistory.installs.isEmpty())
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `dismissing the notice clears it without recording`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.deliverModSearchResults(ModSourceId.GAMEBANANA, listOf(modResult()))
+            vm.dismissModSearchNotice()
+            assertNull(vm.uiState.value.modSearchNotice)
+            assertTrue(vm.uiState.value.modSearchHistory.installs.isEmpty())
+            assertEquals(ModSearchRunState.IDLE, vm.uiState.value.modSearchRun)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `disabling mod search in the viewmodel turns the run state off`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            assertEquals(ModSearchRunState.DUE, vm.uiState.value.modSearchRun)
+            vm.setModSearchEnabled(false)
+            assertFalse(vm.uiState.value.modSearchEnabled)
+            assertEquals(ModSearchRunState.DISABLED, vm.uiState.value.modSearchRun)
+            vm.setModSearchEnabled(true)
+            assertEquals(ModSearchRunState.DUE, vm.uiState.value.modSearchRun)
+        } finally {
+            vm.close(TITLE_ONE)
+            advanceUntilIdle()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `clearing the mod search history forgets searches`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val vm = testVm()
+        try {
+            vm.open(TITLE_ONE, File("/games/one"), "1.2.1")
+            advanceUntilIdle()
+            vm.deliverModSearchResults(ModSourceId.GAMEBANANA, listOf(modResult()))
+            vm.clearModSearchHistory()
+            assertTrue(vm.uiState.value.modSearchHistory.searches.isEmpty())
+            assertTrue(vm.uiState.value.modSearchLastResults.isEmpty())
+            assertEquals(ModSearchRunState.DUE, vm.uiState.value.modSearchRun)
         } finally {
             vm.close(TITLE_ONE)
             advanceUntilIdle()

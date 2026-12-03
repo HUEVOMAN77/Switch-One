@@ -302,6 +302,8 @@ private fun AboutSection(ob: OnboardingState, update: UpdateViewModel, actions: 
     var fileProviderOn by remember { mutableStateOf(actions.fileProvider()) }
     // Switch One: el contador de FPS del juego (el del propio runtime). Prendido por defecto.
     var showFpsOn by remember { mutableStateOf(actions.fpsCounter()) }
+    // Switch One: la búsqueda de traducciones y mods (Fase 7 de "Fases 1 a 10", Parte B). Prendida por defecto.
+    var modSearchOn by remember { mutableStateOf(actions.modSearchEnabled()) }
 
     // 版本号点一下去 GitHub 仓库
     InfoRow(title = stringResource(R.string.set_version), value = actions.version(), onClick = { openRepo(ctx) })
@@ -340,6 +342,19 @@ private fun AboutSection(ob: OnboardingState, update: UpdateViewModel, actions: 
         onChange = { on ->
             actions.onSetFpsCounter(on)
             showFpsOn = on
+        },
+    )
+    // Switch One: la búsqueda de traducciones y mods (Fase 7 de "Fases 1 a 10",
+    // Parte B): busca por Title ID en las fuentes permitidas y avisa cuando
+    // encuentra algo. Apagarla aquí apaga la búsqueda automática y los avisos;
+    // nada se descarga sin aceptación, prendida o apagada.
+    SwitchRow(
+        title = stringResource(R.string.set_modsearch_title),
+        checked = modSearchOn,
+        note = stringResource(R.string.set_modsearch_note),
+        onChange = { on ->
+            actions.onSetModSearchEnabled(on)
+            modSearchOn = on
         },
     )
     ActionRow(

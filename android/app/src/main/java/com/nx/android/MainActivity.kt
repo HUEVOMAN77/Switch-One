@@ -108,6 +108,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_TAB = "tab"   // the notification's tap lands on the builds page
         const val EXTRA_BUILD_ID = "buildId"
+        /** La notificación de la búsqueda de traducciones: abre el detalle de este juego. */
+        const val EXTRA_TITLE_ID = "titleId"
 
         /** 十字键帽推到底才算方向（帽子只有 -1/0/1，门槛比摇杆低）。 */
         const val HAT_THRESHOLD = 0.5f
@@ -194,6 +196,8 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == GameShortcuts.ACTION) {
             intent.getStringExtra(GameShortcuts.EXTRA_TITLE_ID)?.let { onShortcut(it) }
         }
+        // La notificación de la búsqueda de traducciones (Fase 7b): abre el detalle de ese juego.
+        intent?.getStringExtra(EXTRA_TITLE_ID)?.let { openDetailByTitleId(it) }
         setContent {
             AppRoot(prefs, locale, port, library, onboarding, drivers, environmentSetup, actions,
                 launchTab, launchBuildId, agentSetup, agentConversation, pageState,
@@ -286,6 +290,9 @@ class MainActivity : ComponentActivity() {
         // Switch One: el contador de FPS del juego (prendido por defecto; Ajustes lo apaga)
         fpsCounter = { prefs.bool(PrefsStore.FPS_COUNTER, true) },
         onSetFpsCounter = { on -> prefs.put(PrefsStore.FPS_COUNTER, on) },
+        // Switch One: la búsqueda de traducciones y mods (prendida por defecto; Ajustes la apaga)
+        modSearchEnabled = { prefs.bool(PrefsStore.MODSEARCH_ENABLED, true) },
+        onSetModSearchEnabled = { on -> prefs.put(PrefsStore.MODSEARCH_ENABLED, on) },
         onShareBuildLog = { id ->
             lifecycleScope.launch {
                 val session = port.history.firstOrNull { it.id == id }
@@ -393,6 +400,26 @@ class MainActivity : ComponentActivity() {
             if (hit != null) runGate(hit.pack, hit.name)
             else toast(locale.str(R.string.shortcut_disabled))
             if (!isTaskRoot) finish()   // 叠在游戏页上面的那份多余实例退掉：任务里还是 游戏页 > 库页
+        }
+    }
+
+    /**
+     * La notificación de la búsqueda de traducciones (Fase 7b): abre
+     * el detalle de ese juego, esperando a que la biblioteca termine
+     * su escaneo como [onShortcut]. Sin el juego en la biblioteca (una
+     * notificación vieja), no hace nada: se abre la biblioteca sin
+     * aviso. No cierra la actividad: el jugador va a ver el detalle.
+     */
+    private fun openDetailByTitleId(titleId: String) {
+        lifecycleScope.launch {
+            val games = snapshotFlow { library.scanning to library.games }
+                .filter { (scanning, games) -> scanning || games.isNotEmpty() }
+                .map { (scanning, games) -> if (scanning) null else games }
+                .filterNotNull()
+                .first()
+            games.firstOrNull { it.titleId.equals(titleId, ignoreCase = true) }?.let {
+                library.selected = it
+            }
         }
     }
 
@@ -710,6 +737,8 @@ class MainActivity : ComponentActivity() {
         if (intent.action == GameShortcuts.ACTION) {
             intent.getStringExtra(GameShortcuts.EXTRA_TITLE_ID)?.let { onShortcut(it) }
         }
+        // La notificación de la búsqueda de traducciones (Fase 7b): abre el detalle de ese juego.
+        intent.getStringExtra(EXTRA_TITLE_ID)?.let { openDetailByTitleId(it) }
     }
 
     /**

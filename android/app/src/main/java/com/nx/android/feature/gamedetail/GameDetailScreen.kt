@@ -79,6 +79,18 @@ import com.nx.android.domain.DeviceRecEvidenceKind
 import com.nx.android.domain.DeviceRecReason
 import com.nx.android.domain.DeviceRecRulesJson
 import com.nx.android.domain.DeviceRecs
+import com.nx.android.domain.ModInstallStatus
+import com.nx.android.domain.ModContentKind
+import com.nx.android.domain.ModSourceKind
+import com.nx.android.domain.ModMatch
+import com.nx.android.domain.ModSearch
+import com.nx.android.domain.ModSearchResult
+import com.nx.android.domain.ModSearchRunState
+import com.nx.android.domain.ModSourceId
+import com.nx.android.domain.ProfileIndexJson
+import com.nx.android.domain.ProfileSourceKind
+import com.nx.android.domain.ProfileUpdateState
+import com.nx.android.domain.ProfileUpdateStatus
 import com.nx.android.domain.MemoryCheck
 import com.nx.android.domain.MemorySnapshot
 import androidx.compose.runtime.DisposableEffect
@@ -293,7 +305,7 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         uiState, viewModel::selectLanguage, viewModel::selectDriver, viewModel::selectReplay,
         viewModel::selectFpsTarget, viewModel::selectMenuButton, viewModel::selectMovieFast,
         viewModel::selectExternalDisplay,
-        viewModel::selectMod, viewModel::importMod, viewModel::deleteMod,
+        viewModel::selectMod, { file -> viewModel.importMod(file) }, viewModel::deleteMod,
         viewModel::selectPreset, viewModel::updateProfile,
         viewModel::restoreRecommended, viewModel::restoreLastWorking, viewModel::markWorking,
         viewModel::saveCurrentAsQuality, viewModel::saveCurrentAsExperimental,
@@ -304,6 +316,10 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         viewModel::refreshCompatDb, viewModel::toggleGraphicsIssue, viewModel::clearCompatDb,
         viewModel::startCompatTest, viewModel::observeCompatTest, viewModel::finishCompatTest,
         viewModel::cancelCompatTest, viewModel::clearCompatTestReports,
+        viewModel::checkProfileUpdate, viewModel::rollbackProfileIndex,
+        viewModel::acceptModSearchResult, viewModel::dismissModSearchNotice,
+        { result, file -> viewModel.installModSearchResult(result, file) }, viewModel::uninstallModSearchResult,
+        viewModel::restoreModSearchOriginal, viewModel::clearModSearchHistory,
         actions, onGoBuilds, onRequest, onClose,
         navActive = navActive, onOpenAgent = onOpenAgent, agentVisible = agentVisible,
         onExportGamespec = onExportGamespec)
@@ -340,6 +356,13 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         onFinishCompatTest: (String, Long, Long, Boolean, Long) -> Unit,
                         onCancelCompatTest: () -> Unit,
                         onClearCompatTestReports: () -> Unit,
+                        onCheckProfileUpdate: () -> Unit, onRollbackProfileIndex: () -> Unit,
+                        onAcceptModSearchResult: (ModSearchResult) -> Unit,
+                        onDismissModSearchNotice: () -> Unit,
+                        onInstallModSearchResult: (ModSearchResult, File) -> Unit,
+                        onUninstallModSearchResult: (ModSearchResult) -> Unit,
+                        onRestoreModSearchOriginal: (ModSearchResult) -> Unit,
+                        onClearModSearchHistory: () -> Unit,
                         actions: AppActions, onGoBuilds: () -> Unit,
                         onRequest: (PickerRequest) -> Unit, onClose: () -> Unit,
                         navActive: Boolean = false, onOpenAgent: () -> Unit = {},
@@ -452,12 +475,18 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     // Las reglas se leen de `assets/device_recommendation_rules.json` y,
     // si ese archivo no está o no se entiende, de las reglas por defecto
     // ([DeviceRecRulesJson.DEFAULT_JSON], el mismo contenido).
-    val deviceRecRules = remember(context) {
-        runCatching {
-            context.assets.open("device_recommendation_rules.json")
-                .bufferedReader().use { it.readText() }
-        }.getOrNull()?.let { DeviceRecRulesJson.decode(it) }
-            ?.takeIf { it.isNotEmpty() } ?: DeviceRecRulesJson.defaultRules()
+    // Fase 7 de "Fases 1 a 10", Parte A: una actualización de perfiles
+    // puede traer reglas nuevas: su texto manda sobre el asset (y el
+    // asset sigue mandando sobre el valor por defecto). Sin actualización,
+    // nada cambia.
+    val deviceRecRules = remember(context, detailState.profileUpdateRulesJson) {
+        detailState.profileUpdateRulesJson?.let { DeviceRecRulesJson.decode(it) }
+            ?.takeIf { it.isNotEmpty() }
+            ?: runCatching {
+                context.assets.open("device_recommendation_rules.json")
+                    .bufferedReader().use { it.readText() }
+            }.getOrNull()?.let { DeviceRecRulesJson.decode(it) }
+                ?.takeIf { it.isNotEmpty() } ?: DeviceRecRulesJson.defaultRules()
     }
     val deviceRecResult = remember(deviceRecRules, selectorDecision, deviceCaps,
         detailState.bootLedger, detailState.compatDb,
@@ -1206,6 +1235,35 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                           DeviceRecSection(deviceRecResult,
                               currentPreset = detailState.gameProfile?.preset,
                               onApplyPreset = onSelectPreset)
+                          // Fase 7 de "Fases 1 a 10", Parte A: la
+                          // actualización de perfiles: la versión actual y
+                          // la anterior, cuándo se revisó, las fuentes y
+                          // la vuelta atrás. Solo metadatos: una
+                          // actualización nunca descarga juegos, claves
+                          // ni archivos del runtime.
+                          ProfileUpdateSection(detailState.profileUpdate,
+                              onCheck = onCheckProfileUpdate,
+                              onRollback = onRollbackProfileIndex)
+                          // Fase 7 de "Fases 1 a 10", Parte B: la
+                          // búsqueda de traducciones y mods de este juego:
+                          // las fuentes permitidas, el aviso pendiente, el
+                          // elemento aceptado, los últimos resultados con
+                          // su verificación y el historial. Nada se
+                          // descarga sin aceptación y nada se instala sin
+                          // verificar.
+                          ModSearchSection(detailState,
+                              titleId = titleId,
+                              gameVersion = detailState.gameProfile?.gameVersion ?: "",
+                              onAccept = onAcceptModSearchResult,
+                              onDismissNotice = onDismissModSearchNotice,
+                              onInstallFromFile = { result ->
+                                  onRequest(PickerRequest(PickerMode.FILE, setOf("zip"), File("/storage"),
+                                      locale.str(R.string.modsearch_install_from_file),
+                                      onPicked = { f -> onInstallModSearchResult(result, f) }))
+                              },
+                              onUninstall = onUninstallModSearchResult,
+                              onRestoreOriginal = onRestoreModSearchOriginal,
+                              onClearHistory = onClearModSearchHistory)
                           // Fase 4 de "Fases 1 a 10": la base local de
                           // compatibilidad: el último resultado registrado
                           // de este juego en este teléfono, con la
@@ -2369,6 +2427,266 @@ private fun DeviceRecSection(
                 modifier = Modifier.fillMaxWidth())
         }
     }
+}
+
+/**
+ * La actualización de perfiles (Fase 7 de "Fases 1 a 10", Parte A):
+ * la versión actual y la anterior, cuándo se revisó, las fuentes y la
+ * vuelta atrás. Solo metadatos: una actualización nunca descarga juegos,
+ * claves ni archivos del runtime. La revisión por red todavía no está
+ * conectada en esta versión: el botón anota el intento y la pantalla
+ * dice por qué no hay nada nuevo.
+ */
+@Composable
+private fun ProfileUpdateSection(
+    state: ProfileUpdateState?,
+    onCheck: () -> Unit,
+    onRollback: () -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.profileupd_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.profileupd_hint), size = 11.sp)
+        if (state == null) {
+            Hint(locale.str(R.string.profileupd_never_checked), size = 11.sp)
+            return@Column
+        }
+        Hint(locale.str(R.string.profileupd_current_version,
+            if (state.currentVersion <= 0) locale.str(R.string.profileupd_version_builtin)
+            else state.currentVersion.toString()), size = 11.sp)
+        val index = remember(state.currentIndexJson) {
+            state.currentIndexJson.takeIf { it.isNotEmpty() }?.let { ProfileIndexJson.decode(it) }
+        }
+        index?.let {
+            if (it.publishedAt > 0L) {
+                Hint(locale.str(R.string.profileupd_published,
+                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(it.publishedAt))),
+                    size = 11.sp)
+            }
+            Hint(locale.str(R.string.profileupd_files, it.files.size.toString()), size = 11.sp)
+        }
+        if (state.canRollback) {
+            Hint(locale.str(R.string.profileupd_previous_kept,
+                if (state.previousVersion <= 0) locale.str(R.string.profileupd_version_builtin)
+                else state.previousVersion.toString()), size = 11.sp)
+        }
+        if (state.lastCheckedAt > 0L) {
+            Hint(locale.str(R.string.profileupd_last_checked,
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(state.lastCheckedAt))),
+                size = 11.sp)
+        } else {
+            Hint(locale.str(R.string.profileupd_never_checked), size = 11.sp)
+        }
+        when (state.status) {
+            ProfileUpdateStatus.APPLIED -> Hint(locale.str(R.string.profileupd_applied), size = 11.sp)
+            ProfileUpdateStatus.ROLLED_BACK -> Hint(locale.str(R.string.profileupd_rolled_back), size = 11.sp)
+            ProfileUpdateStatus.VERIFY_FAILED -> Hint(locale.str(R.string.profileupd_verify_failed), size = 11.sp)
+            ProfileUpdateStatus.CHECK_NOT_CONNECTED -> Hint(locale.str(R.string.profileupd_check_unavailable), size = 11.sp)
+            ProfileUpdateStatus.CURRENT -> Hint(locale.str(R.string.profileupd_up_to_date), size = 11.sp)
+            ProfileUpdateStatus.IDLE, ProfileUpdateStatus.NEWER_AVAILABLE -> { }
+        }
+        Hint(locale.str(R.string.profileupd_sources_title), size = 11.sp)
+        state.sources.forEach { source ->
+            Hint("· ${source.name} — ${source.baseUrl} (${
+                locale.str(if (source.kind == ProfileSourceKind.SWITCH_ONE)
+                    R.string.profileupd_source_switch_one else R.string.profileupd_source_custom)
+            })", size = 11.sp)
+        }
+        Hint(locale.str(R.string.profileupd_https_only), size = 11.sp)
+        Hint(locale.str(R.string.profileupd_only_metadata), size = 11.sp)
+        QuietButton(locale.str(R.string.profileupd_check),
+            onClick = onCheck, modifier = Modifier.fillMaxWidth())
+        if (state.canRollback) {
+            QuietButton(locale.str(R.string.profileupd_rollback),
+                onClick = onRollback, modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/**
+ * La búsqueda de traducciones y mods (Fase 7 de "Fases 1 a 10", Parte
+ * B): las fuentes permitidas, el aviso pendiente, el elemento aceptado,
+ * los últimos resultados con su verificación y el historial. Nada se
+ * descarga sin aceptación y nada se instala sin verificar (Title ID,
+ * versión, región y SHA-256). Con descarga directa, aceptar descarga
+ * el archivo solo; sin ella, se instala desde un archivo ya
+ * descargado. La región del juego no la conoce la app: un resultado que
+ * pide una región concreta queda "sin verificar" hasta que el porteo
+ * guarde la región.
+ */
+@Composable
+private fun ModSearchSection(
+    detailState: GameDetailUiState,
+    titleId: String,
+    gameVersion: String,
+    onAccept: (ModSearchResult) -> Unit,
+    onDismissNotice: () -> Unit,
+    onInstallFromFile: (ModSearchResult) -> Unit,
+    onUninstall: (ModSearchResult) -> Unit,
+    onRestoreOriginal: (ModSearchResult) -> Unit,
+    onClearHistory: () -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.modsearch_title),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.modsearch_hint), size = 11.sp)
+        if (!detailState.modSearchEnabled) {
+            Hint(locale.str(R.string.modsearch_disabled), size = 11.sp)
+            return@Column
+        }
+        Hint(locale.str(R.string.modsearch_sources_title), size = 11.sp)
+        ModSourceId.values().forEach { source ->
+            Hint("· ${source.domain} — ${locale.str(
+                if (source.kind == ModSourceKind.API)
+                    R.string.modsearch_source_api else R.string.modsearch_source_web)}" +
+                if (source.downloadNeedsUserKey) " — ${locale.str(R.string.modsearch_source_needs_key)}" else "",
+                size = 11.sp)
+        }
+        Hint(locale.str(R.string.modsearch_search_connected), size = 11.sp)
+        when (detailState.modSearchRun) {
+            ModSearchRunState.DISABLED -> Hint(locale.str(R.string.modsearch_disabled), size = 11.sp)
+            ModSearchRunState.DUE -> Hint(locale.str(R.string.modsearch_search_waiting), size = 11.sp)
+            ModSearchRunState.IDLE -> Hint(locale.str(R.string.modsearch_search_idle), size = 11.sp)
+            ModSearchRunState.NOTICE_PENDING -> { }
+        }
+        detailState.modSearchHistory.searches.firstOrNull()?.let { last ->
+            Hint(locale.str(R.string.modsearch_last_search,
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(last.at))), size = 11.sp)
+        }
+        detailState.modSearchFailure?.let { failure ->
+            Hint(locale.str(when (failure) {
+                "hash" -> R.string.modsearch_install_failed_hash
+                "safety" -> R.string.modsearch_install_failed_safety
+                "download" -> R.string.modsearch_install_failed_download
+                "import" -> R.string.modsearch_install_failed_import
+                else -> R.string.modsearch_install_failed_match
+            }), size = 11.sp)
+        }
+        // El aviso pendiente: el primer resultado encontrado, con todo lo
+        // que el plan pide mostrar, y aceptar o descartar.
+        detailState.modSearchNotice?.let { notice ->
+            Hint(locale.str(R.string.modsearch_notice_title), size = 11.sp)
+            ModSearchResultRows(notice.result, titleId, gameVersion)
+            QuietButton(locale.str(R.string.modsearch_accept),
+                onClick = { onAccept(notice.result) }, modifier = Modifier.fillMaxWidth())
+            QuietButton(locale.str(R.string.modsearch_dismiss),
+                onClick = onDismissNotice, modifier = Modifier.fillMaxWidth())
+        }
+        // El elemento aceptado: se descarga solo cuando hay descarga
+        // directa (su hash y su coincidencia se verifican antes); sin
+        // ella, falta instalarlo desde el archivo descargado.
+        detailState.modSearchAccepted?.let { accepted ->
+            Hint(locale.str(R.string.modsearch_accepted), size = 11.sp)
+            if (detailState.modSearchDownloading) {
+                Hint(locale.str(R.string.modsearch_downloading), size = 11.sp)
+            }
+            ModSearchResultRows(accepted, titleId, gameVersion)
+            QuietButton(locale.str(R.string.modsearch_install_from_file),
+                onClick = { onInstallFromFile(accepted) }, modifier = Modifier.fillMaxWidth())
+        }
+        // Los últimos resultados de este juego, con su verificación.
+        val lastResults = detailState.modSearchLastResults
+        if (lastResults.isNotEmpty()) {
+            Hint(locale.str(R.string.modsearch_results_count, lastResults.size.toString()), size = 11.sp)
+            lastResults.forEach { found ->
+                ModSearchResultRows(found, titleId, gameVersion)
+                if (ModSearch.verifyMatch(found, titleId, gameVersion, null) == ModMatch.VERIFIED &&
+                    ModSearchSafety.rejectionReason(found) == null) {
+                    QuietButton(locale.str(R.string.modsearch_install_from_file),
+                        onClick = { onInstallFromFile(found) }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        } else if (detailState.modSearchHistory.searches.isNotEmpty()) {
+            Hint(locale.str(R.string.modsearch_found_none), size = 11.sp)
+        }
+        // El historial: instalaciones con su estado, y desinstalar o
+        // restaurar el original cuando algo está instalado.
+        Hint(locale.str(R.string.modsearch_history_title), size = 11.sp)
+        if (detailState.modSearchHistory.installs.isEmpty()) {
+            Hint(locale.str(R.string.modsearch_history_empty), size = 11.sp)
+        }
+        detailState.modSearchHistory.installs.forEach { record ->
+            Hint("· ${record.result.name} (${record.result.source.domain}) — ${
+                locale.str(when (record.status) {
+                    ModInstallStatus.ACCEPTED -> R.string.modsearch_status_accepted
+                    ModInstallStatus.INSTALLED -> R.string.modsearch_status_installed
+                    ModInstallStatus.UNINSTALLED -> R.string.modsearch_status_uninstalled
+                    ModInstallStatus.RESTORED -> R.string.modsearch_status_restored
+                })}", size = 11.sp)
+            if (record.status == ModInstallStatus.INSTALLED) {
+                QuietButton(locale.str(R.string.modsearch_uninstall),
+                    onClick = { onUninstall(record.result) }, modifier = Modifier.fillMaxWidth())
+                QuietButton(locale.str(R.string.modsearch_restore_original),
+                    onClick = { onRestoreOriginal(record.result) }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        if (detailState.modSearchHistory.searches.isNotEmpty() ||
+            detailState.modSearchHistory.installs.isNotEmpty()) {
+            QuietButton(locale.str(R.string.modsearch_clear_history),
+                onClick = onClearHistory, modifier = Modifier.fillMaxWidth())
+        }
+        Hint(locale.str(R.string.modsearch_backup_note), size = 11.sp)
+        Hint(locale.str(R.string.modsearch_safety_note), size = 11.sp)
+    }
+}
+
+/** Las filas de un resultado: todo lo que el plan §8.3 pide mostrar, y su verificación. */
+@Composable
+private fun ModSearchResultRows(result: ModSearchResult, titleId: String, gameVersion: String) {
+    val locale = LocalAppLocale.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Hint("· ${result.name} (${locale.str(when (result.kind) {
+            ModContentKind.TRANSLATION -> R.string.modsearch_result_kind_translation
+            ModContentKind.PATCH -> R.string.modsearch_result_kind_patch
+            else -> R.string.modsearch_result_kind_mod
+        })} · ${result.source.domain})", size = 11.sp)
+        Hint(locale.str(R.string.modsearch_result_author, result.author.ifEmpty { "—" }), size = 11.sp)
+        if (result.license.isNotEmpty()) {
+            Hint(locale.str(R.string.modsearch_result_license, result.license), size = 11.sp)
+        }
+        Hint(locale.str(R.string.modsearch_result_title_id, result.titleId), size = 11.sp)
+        if (result.targetVersion.isNotEmpty()) {
+            Hint(locale.str(R.string.modsearch_result_version, result.targetVersion), size = 11.sp)
+        }
+        if (result.region.isNotEmpty()) {
+            Hint(locale.str(R.string.modsearch_result_region, result.region), size = 11.sp)
+        }
+        if (result.language.isNotEmpty()) {
+            Hint(locale.str(R.string.modsearch_result_language, result.language), size = 11.sp)
+        }
+        if (result.sizeBytes > 0L) {
+            Hint(locale.str(R.string.modsearch_result_size, formatCacheSize(result.sizeBytes)), size = 11.sp)
+        }
+        if (result.updatedAt > 0L) {
+            Hint(locale.str(R.string.modsearch_result_updated,
+                SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(result.updatedAt))), size = 11.sp)
+        }
+        if (result.sha256.isNotEmpty()) {
+            Hint(locale.str(R.string.modsearch_result_hash, result.sha256.take(16) + "…"), size = 11.sp)
+        }
+        if (result.originUrl.isNotEmpty()) {
+            Hint(locale.str(R.string.modsearch_result_origin, result.originUrl), size = 11.sp)
+        }
+        if (result.instructions.isNotEmpty()) {
+            Hint(locale.str(R.string.modsearch_result_instructions, result.instructions), size = 11.sp)
+        }
+        if (result.limitations.isNotEmpty()) {
+            Hint(locale.str(R.string.modsearch_result_limitations, result.limitations), size = 11.sp)
+        }
+        Hint(locale.str(modSearchMatchString(
+            ModSearch.verifyMatch(result, titleId, gameVersion, null))), size = 11.sp)
+    }
+}
+
+/** El texto de cada resultado de la verificación (recursos `modsearch_match_*`). */
+private fun modSearchMatchString(match: ModMatch): Int = when (match) {
+    ModMatch.VERIFIED -> R.string.modsearch_match_verified
+    ModMatch.UNVERIFIED -> R.string.modsearch_match_unverified
+    ModMatch.MISMATCH_TITLE -> R.string.modsearch_match_title
+    ModMatch.MISMATCH_VERSION -> R.string.modsearch_match_version
+    ModMatch.MISMATCH_REGION -> R.string.modsearch_match_region
 }
 
 /** El texto de cada resultado de la base local (recursos `compatdb_outcome_*`). */
