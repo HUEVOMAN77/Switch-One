@@ -385,7 +385,7 @@ object ModSearch {
                 digest.update(buffer, 0, read)
             }
         }
-        return digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
     /**

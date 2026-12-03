@@ -71,7 +71,7 @@ class BuildsViewModel @Inject constructor(
     private val profileRepository: GameTechnicalProfileRepository,
     private val bootLedgerRepository: BootLedgerRepository,
     private val envCheck: EnvCheckState,
-    @ApplicationContext app: Context,
+    @ApplicationContext private val app: Context,
     paths: AppPaths,
 ) : ViewModel() {
     /** The game profiles the player imported (the app does not carry them) */

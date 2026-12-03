@@ -288,7 +288,7 @@ object ProfileUpdate {
                 digest.update(buffer, 0, read)
             }
         }
-        return digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
     /** Un hash con forma de SHA-256: 64 hex en minúsculas. */

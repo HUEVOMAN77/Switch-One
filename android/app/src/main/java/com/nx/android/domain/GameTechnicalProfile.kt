@@ -230,7 +230,7 @@ data class GameTechnicalProfile(
     private fun sanitizedShallow(): GameTechnicalProfile = copy(
         fpsLimit = if (validFpsLimit(fpsLimit)) fpsLimit else FPS_LIMIT_SAFE,
         touchProfile = if (validTouchProfile(touchProfile)) touchProfile else TOUCH_AUTO,
-        touchLayout = TouchLayout(adjustments.mapValues { it.value.sanitized() }
+        touchLayout = TouchLayout(touchLayout.adjustments.mapValues { it.value.sanitized() }
             .filterValues { !it.isDefault }),
         gamepad = gamepad.sanitized(),
         audio = audio.sanitized(),

@@ -142,7 +142,8 @@ object EnvDownloader {
             }
             try {
                 val code = conn.responseCode
-                if (code == HttpURLConnection.HTTP_REQUESTED_RANGE_NOT_SATISFIABLE) {
+                // Android's HttpURLConnection does not expose a named constant for HTTP 416.
+                if (code == 416) {
                     if (rangeRefused) throw IOException(CUT_SHORT)
                     tmp.delete()
                     have = 0L

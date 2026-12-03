@@ -28,7 +28,7 @@ object GamepadProbe {
     fun connected(context: Context): List<GamepadInfo> {
         val inputManager = context.getSystemService(Context.INPUT_SERVICE) as? InputManager
             ?: return emptyList()
-        return inputManager.inputDeviceIds.mapNotNull { id ->
+        return inputManager.inputDeviceIds.toList().mapNotNull { id ->
             val device = inputManager.getInputDevice(id) ?: return@mapNotNull null
             if (!GamepadSources.isGamepadSources(device.sources)) return@mapNotNull null
             GamepadInfo(id, device.name)
