@@ -514,7 +514,7 @@ class Port:
             return None
         PROG.stage('extract system data')
         for t in ids:
-            nsp.run([nx, self.o.keys, '--sysdata', self.o.firmware, f'{t:016x}', out / f'{t:016x}'], self.logs / 'sysdata.log', env=self.env)
+            nsp.run([nx, self.o.keys, '--sysdata', self.o.firmware, f'{t:016x}', out / f'{t:016x}'] + (['--allow-damaged'] if nsp.ALLOW_DAMAGED else []), self.logs / 'sysdata.log', env=self.env)
         PROG.end(f'{need} from {self.o.firmware}')
         return out
 
