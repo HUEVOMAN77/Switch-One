@@ -210,6 +210,20 @@ Esto es lo que cambió este fork respecto al proyecto original. Todo lo demás, 
 - **Link de GitHub en la app:** [https://github.com/HUEVOMAN77](https://github.com/HUEVOMAN77) está en Ajustes > Acerca de, última fila, en la esquina inferior derecha. Al tocarlo se abre el perfil en el navegador.
 - **Este README:** todo en español latino, con la lista de juegos que funcionan, que está acá abajo.
 
+## Probar más juegos: cómo crece esta lista y qué teléfono hace falta
+
+Esta lista se arma probando los juegos uno por uno, en teléfonos reales. No es un trabajo rápido: cada juego hay que portearlo, jugarlo, comprobar que guarda y que no se cierra, y recién entonces se marca como `playable` y se suma a la tabla de abajo. Por eso la lista crece despacio, y por eso hay juegos que funcionan y todavía no están en ella: que un juego no esté en la lista no quiere decir que no funcione.
+
+Si querés probar más juegos, podés hacerlo vos mismo: porteá un juego que ya tengas y jugalo. Si funciona, reportalo para sumarlo a la lista: abrí un issue de **Game report**, como se explica en [Cómo contribuir](#cómo-contribuir), con el nombre del juego, su versión, tu teléfono, los cuadros por segundo y si usaste el driver Turnip o el del sistema. Eso pone el juego en la lista, con tu nombre.
+
+Qué teléfono hace falta depende del juego:
+
+- **Juegos pesados (3D, mundo abierto, muchos efectos):** hace falta un teléfono de **gama media, gama media alta o gama alta**, con Snapdragon y Adreno, y de ser posible con el driver Turnip Vulkan 1.3. En un teléfono así corre la mayoría de los juegos de la lista.
+- **Juegos livianos (2D, puzles, juegos sencillos, pocos efectos):** se pueden probar también en un teléfono de **gama baja**, porque piden pocos recursos. Ahí sí vale la pena probar aunque el teléfono no sea potente.
+- **En gama baja, solo juegos que pidan pocos recursos.** Un juego pesado en un teléfono débil no va a funcionar por más que se pruebe: no es un problema del porteo, es el hardware.
+
+Y un aviso honesto: `playable` es en el teléfono donde se probó cada juego, que indica cada fila. En otro teléfono el mismo juego puede ir distinto, mejor o peor. Si probás un juego de la lista y en tu teléfono no funciona, no es que la lista mienta: el resultado depende del teléfono.
+
 ## Juegos 100% funcionales (playable) — Switch One
 
 Lista verificada el 2026-12-03 en este repositorio, archivo `docs/PORT_CHECKLIST.md` (rama `arm`, commit `046eb422`).
