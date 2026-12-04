@@ -21,9 +21,19 @@ def rewrite(previous=BL, replacement=NOP, *, original=None, gate_word=MOV,
     source = REWRITER.read_text(encoding='utf-8')
     bid = '00' * 16
     cuts = [] if replacement is None else [(4, word(previous if original is None else original), word(replacement), 'synthetic cut')]
+    # The fixture's PATCHES carries every table production reads (load_patches()
+    # in patch_nso.py): the exec'd slices index ALIAS_CUTS, FRAME_STEP,
+    # MATCH_* and the rest, so a table missing here fails with a bare KeyError.
+    # NAME is not 'main': the frame-step path of a main is not what these tests
+    # exercise. PROFILE is empty: no profile's MATCH_* rules participate.
     scope = dict(IMG=bytearray(struct.pack('<4I', NOP, previous, MOV, RET)),
-                 TEXT_END=16, BUILD_ID=bid, PATCHES={'CUTS': {bid: cuts},
-                 'OBS': {bid: [(8, 21, f'{gate_word:08x}', 'synthetic allocator gate')]}},
+                 TEXT_END=16, BUILD_ID=bid, NAME='synthetic', PROFILE='',
+                 PATCHES={'CUTS': {bid: cuts}, 'ALIAS_CUTS': {},
+                          'OBS': {bid: [(8, 21, f'{gate_word:08x}', 'synthetic allocator gate')]},
+                          'FRAME_STEP': {}, 'STUBS': {}, 'MATCH_CUTS': {},
+                          'MATCH_FRAME_STEP': {}, 'MATCH_STUBS': {},
+                          'SDK_MATCH_CUTS': {}, 'SDK_MATCH_STUBS': {},
+                          'CAPABILITIES': {}},
                  PATCH_OFF=0x10000, KEY_PAGE_OFF=0x8000,
                  KEY_INDEX={'K18': 0, 'KTLS': 1, 'KTLR': 2, 'KGATE': 3},
                  starts=starts, kinds=kinds or {}, windows=[])
@@ -38,6 +48,16 @@ def rewrite(previous=BL, replacement=NOP, *, original=None, gate_word=MOV,
 
 
 class ObservationCutCalls(unittest.TestCase):
+    def test_the_fixture_carries_every_patches_table(self):
+        """The fixture's PATCHES must carry every table production reads: a new
+        table in load_patches() fails this test before it fails the observation
+        tests with a bare KeyError."""
+        scope = rewrite()
+        self.assertEqual(set(scope['PATCHES']),
+                         {'CUTS', 'ALIAS_CUTS', 'OBS', 'FRAME_STEP', 'STUBS',
+                          'MATCH_CUTS', 'MATCH_FRAME_STEP', 'MATCH_STUBS',
+                          'SDK_MATCH_CUTS', 'SDK_MATCH_STUBS', 'CAPABILITIES'})
+
     def test_removed_call_retains_boundary_and_relocates_original_instruction(self):
         scope = rewrite()
         self.assertEqual(struct.unpack_from('<I', scope['IMG'], 4)[0], NOP)
