@@ -32,6 +32,18 @@ def make_game(root, with_exe=True, exe_name='Mario'):
     return library.game_of(pack)
 
 
+def assert_argv1_is_the_mods_folder(case, argv1, game):
+    """argv[1] is the pack's mods folder. On POSIX the shell reports the path as-is;
+    on Windows the script runs under Git Bash, which renders the Windows pack path
+    in MSYS form (/c/... or /tmp/...), so only the tail — the pack and the mods
+    folder — is compared there."""
+    if os.name == 'nt':
+        case.assertTrue(argv1.endswith(f'/{game.title_id}/mods'),
+                        f'the host must see the pack\'s mods folder, got {argv1!r}')
+    else:
+        case.assertEqual(argv1, str(game.path / 'mods'))
+
+
 class Script(unittest.TestCase):
     def test_the_script_runs_the_game_with_its_data_root(self):
         with tempfile.TemporaryDirectory() as root:
@@ -113,7 +125,9 @@ class Script(unittest.TestCase):
             self.assertIn('XDG_SESSION_TYPE=x11', seen)
             self.assertIn('WAYLAND_DISPLAY=unset', seen)   # cleared: the variable is gone
             self.assertIn('DISABLE_GAMESCOPE_WSI=unset', seen)   # FROG not active: no fallback
-            self.assertIn(f'argv1={game.path / "mods"}', seen)
+            argv1 = next(line for line in seen.splitlines()
+                         if line.startswith('argv1=')).partition('=')[2]
+            assert_argv1_is_the_mods_folder(self, argv1, game)
             # FROG active (gamescope's marker set): the fallback kicks in
             env['ENABLE_GAMESCOPE_WSI'] = '1'
             out = subprocess.run(['sh', str(script)], capture_output=True, text=True,
@@ -139,7 +153,9 @@ class Script(unittest.TestCase):
             self.assertEqual(out.returncode, 0, out.stderr)
             seen = (game.path / 'seen.txt').read_text(encoding='utf-8')
             self.assertIn('SDL_VIDEODRIVER=unset', seen)   # SDL picks after the desktop
-            self.assertIn(f'argv1={game.path / "mods"}', seen)
+            argv1 = next(line for line in seen.splitlines()
+                         if line.startswith('argv1=')).partition('=')[2]
+            assert_argv1_is_the_mods_folder(self, argv1, game)
 
     def test_the_executable_keeps_its_folder_in_the_pack(self):
         """The porter's pack keeps the host in host/ (the manifest says so); the script must not drop that."""
@@ -149,6 +165,9 @@ class Script(unittest.TestCase):
             self.assertIn('exe="$dir"/host/dmhost', text)
             self.assertNotIn('exe="$dir"/dmhost', text)
 
+    @unittest.skipIf(os.name == 'nt',
+                      'the executable bit is POSIX: on Windows any file that exists '
+                      'is "executable", so there is no bit to repair')
     def test_an_executable_written_without_the_bit_gets_it(self):
         """An earlier porter copied the host into the pack without the executable bit."""
         with tempfile.TemporaryDirectory() as root:
@@ -183,7 +202,8 @@ class Script(unittest.TestCase):
             script = launch.write_script(game)
             out = subprocess.run(['sh', str(script)], capture_output=True, text=True, cwd='/')
             self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertEqual((game.path / 'seen.txt').read_text(encoding='utf-8'), str(game.path / 'mods') + '\n')
+            seen = (game.path / 'seen.txt').read_text(encoding='utf-8').strip()
+            assert_argv1_is_the_mods_folder(self, seen, game)
 
     def test_a_game_without_an_executable_has_no_script(self):
         with tempfile.TemporaryDirectory() as root:
@@ -242,6 +262,10 @@ class TheExecutable(unittest.TestCase):
             self.assertEqual(kwargs['env']['DM_ROOT'], str(game.path))
             self.assertEqual(kwargs['cwd'], str(game.path))
 
+    @unittest.skipIf(os.name == 'nt',
+                      'starting a game executes the POSIX shell entry script; there '
+                      'is no Windows runtime for it (start() itself is covered by '
+                      'test_start_runs_the_ordinary_entry)')
     def test_start_end_to_end_through_the_script(self):
         """The whole path on a stub: start() → the entry script → the host with the
         modules folder as argv[1] and DM_ROOT on the pack."""
@@ -271,7 +295,9 @@ class RunLogs(unittest.TestCase):
         logs = launch.log_dir()
         logs.mkdir(parents=True, exist_ok=True)
         log = logs / f'{title_id}-{name}-{stamp}.log'
-        log.write_text(f'run of {stamp}\n', encoding='utf-8')
+        # Bytes, as the launcher writes them (the log file is the game's raw
+        # output): write_text would translate the newline to CRLF on Windows.
+        log.write_bytes(f'run of {stamp}\n'.encode('utf-8'))
         if mtime is not None:
             os.utime(log, (mtime, mtime))
         return log
