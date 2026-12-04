@@ -1253,6 +1253,71 @@ com.nx.android.appstate.ExportState(), FakeApkMetaStore(), Gamespec.Presence(Fil
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun `open seeds the audio knobs from the pack rows for an existing profile with no audio value`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val root = Files.createTempDirectory("nx2a-detail-audio-existing").toFile()
+        try {
+            val pack = File(root, "pack").apply { mkdirs() }
+            File(pack, "env.txt").writeText(
+                "DM_AUDREN_CATCHUP_FRAMES=200\nDM_MOVIE_AUDIO_SLOTS=8\n")
+            val profiles = FakeProfileRepository()
+            profiles.save(GameTechnicalProfile.recommended(TITLE_ONE, ""))
+            val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+                FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+                FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+                profiles, FakeBootLedgerRepository(), FakeShaderCacheRepository(),
+                FakeCompatDbRepository(), FakeCompatTestRepository())
+            try {
+                vm.open(TITLE_ONE, pack)
+                advanceUntilIdle()
+                assertEquals(200, vm.uiState.value.gameProfile?.audio?.audrenCatchupFrames)
+                assertEquals(8, vm.uiState.value.gameProfile?.audio?.movieAudioSlots)
+                assertEquals(100, vm.uiState.value.gameProfile?.audio?.volumePercent)
+            } finally {
+                vm.close(TITLE_ONE)
+                advanceUntilIdle()
+                Dispatchers.resetMain()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `open does not overwrite the audio knobs a player set on an existing profile`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val root = Files.createTempDirectory("nx2a-detail-audio-kept").toFile()
+        try {
+            val pack = File(root, "pack").apply { mkdirs() }
+            File(pack, "env.txt").writeText(
+                "DM_AUDREN_CATCHUP_FRAMES=200\nDM_MOVIE_AUDIO_SLOTS=8\n")
+            val profiles = FakeProfileRepository()
+            profiles.save(GameTechnicalProfile.recommended(TITLE_ONE, "").copy(
+                audio = AudioSettings(volumePercent = 50, audrenCatchupFrames = 100, movieAudioSlots = 16)))
+            val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),
+                FakeRunOptionsRepository(), FakeExportService(), com.nx.android.appstate.ExportState(),
+                FakeApkMetaStore(), Gamespec.Presence(File("/nx2a_no_case_here")), { _ -> null },
+                profiles, FakeBootLedgerRepository(), FakeShaderCacheRepository(),
+                FakeCompatDbRepository(), FakeCompatTestRepository())
+            try {
+                vm.open(TITLE_ONE, pack)
+                advanceUntilIdle()
+                assertEquals(50, vm.uiState.value.gameProfile?.audio?.volumePercent)
+                assertEquals(100, vm.uiState.value.gameProfile?.audio?.audrenCatchupFrames)
+                assertEquals(16, vm.uiState.value.gameProfile?.audio?.movieAudioSlots)
+            } finally {
+                vm.close(TITLE_ONE)
+                advanceUntilIdle()
+                Dispatchers.resetMain()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun `updateProfile keeps the audio settings for this game`() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val vm = GameDetailViewModel(SavedStateHandle(), FakeSaveRepository(), FakeSaveIo(),

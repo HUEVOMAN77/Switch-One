@@ -14,3 +14,5 @@ orientation	landscape
 readme_image	docs/images/under-night-in-birth-ii-sys-celes.jpg
 readme_tag	v0.2.0
 readme_note	update 1.42 · 60 fps
+# Audio stutter on a Nova 10 (Snapdragon 778G): music and voices stuttered while the video stayed smooth. Catch-up frames replay the game's looping stream buffers when it updates twice per renderer event (Fire Emblem: Three Houses had the same buzz and uses 200). Catch-up only in the renderer's first second: effects are initialized at start-up, which the first second still covers
+env	DM_AUDREN_CATCHUP_FRAMES=200

@@ -463,6 +463,23 @@ class GameDetailViewModel @Inject constructor(
                 GameTechnicalProfileApplier.readMovieAudioSlots(pack)?.let { slots ->
                     profile = profile.copy(audio = profile.audio.copy(movieAudioSlots = slots))
                 }
+            } else if (pack != null) {
+                // Audio (2026-12-03, UNDER NIGHT): el perfil del juego puede
+                // traer filas de audio en env.txt aunque el perfil técnico ya
+                // exista (el juego se portó antes de que existieran): si el
+                // perfil no tiene valor, se siembra el del paquete para que
+                // el primer guardado no quite la fila que el juego necesita.
+                // Solo rellena nulos; un valor que el jugador puso no se toca.
+                if (profile.audio.audrenCatchupFrames == null) {
+                    GameTechnicalProfileApplier.readAudrenCatchupFrames(pack)?.let { frames ->
+                        profile = profile.copy(audio = profile.audio.copy(audrenCatchupFrames = frames))
+                    }
+                }
+                if (profile.audio.movieAudioSlots == null) {
+                    GameTechnicalProfileApplier.readMovieAudioSlots(pack)?.let { slots ->
+                        profile = profile.copy(audio = profile.audio.copy(movieAudioSlots = slots))
+                    }
+                }
             }
             mutableUiState.value = mutableUiState.value.copy(
                 gameProfile = profile,
