@@ -128,12 +128,23 @@ class Porter:
             except (ProcessLookupError, PermissionError, OSError):
                 self.process.terminate()
         else:
-            # Windows has no process groups by signal: CTRL_BREAK_EVENT reaches
-            # the child's own group (start_new_session put it in one of its own),
-            # and terminate() is the fallback when the group cannot be signalled.
+            # Windows has no killpg, and start_new_session is a POSIX-only
+            # no-op here (CPython ignores it on Windows: the Windows
+            # _execute_child takes it as unused_start_new_session), so the
+            # child shares our console group and its pid is NOT a group id.
+            # GenerateConsoleCtrlEvent then broadcasts the event to the
+            # whole console — killing the caller too (run #134 died that
+            # way, STATUS_CONTROL_C_EXIT 0xC000013A, with no test named).
+            # Never send a console event: taskkill takes the whole tree by
+            # PID, and terminate() only ever touches the child itself.
             try:
-                os.kill(self.process.pid, signal.CTRL_BREAK_EVENT)
-            except OSError:
+                subprocess.run(
+                    ['taskkill', '/PID', str(self.process.pid), '/T', '/F'],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=10, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            if self.running:
                 self.process.terminate()
 
 

@@ -1,6 +1,7 @@
 """The runner: the porter's stream of events, where the porter is, and how it is asked."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -164,6 +165,70 @@ class Cancel(unittest.TestCase):
                     break
                 time.sleep(0.05)
             self.assertFalse(porter.running, 'the cancel did not stop the process')
+
+
+class CancelDoesNotKillItsCaller(unittest.TestCase):
+    """The cancel must never kill the process that calls it.
+
+    The Windows cancel used to send CTRL_BREAK_EVENT to the child's pid,
+    which is not a process group: start_new_session is a POSIX-only no-op
+    on Windows, so the child shares our console group. GenerateConsoleCtrlEvent
+    then broadcast the event to the whole console, and the test process
+    itself died with STATUS_CONTROL_C_EXIT (0xC000013A) — the suite of run
+    #134 died that way, with no test named and no summary. The probe below
+    runs in a console of its own, so a regression kills the probe and this
+    test fails cleanly instead of taking the suite down with it.
+    """
+
+    # A probe that starts a fake porter, cancels it and reports back. It
+    # prints a plain line (a non-JSON line still reaches the events queue
+    # as a 'say' event), so no nested quoting is needed.
+    _PROBE = (
+        'import sys, tempfile, time\n'
+        'from pathlib import Path\n'
+        'sys.path.insert(0, sys.argv[1])\n'
+        'from launcher import runner\n'
+        'root = Path(tempfile.mkdtemp(prefix="nx2a_cancel_probe_"))\n'
+        '(root / "porter").mkdir()\n'
+        '(root / "porter" / "__init__.py").write_text("", encoding="utf-8")\n'
+        '(root / "porter" / "phone_cli.py").write_text(\n'
+        '    "import time\\n"\n'
+        '    "print(\'working\', flush=True)\\n"\n'
+        '    "time.sleep(120)\\n", encoding="utf-8")\n'
+        'porter = runner.Porter(root)\n'
+        'porter.start([])\n'
+        'for _ in range(50):\n'
+        '    if not porter.events.empty():\n'
+        '        break\n'
+        '    time.sleep(0.05)\n'
+        'assert porter.running, "the fake porter did not start"\n'
+        'porter.cancel()\n'
+        'for _ in range(100):\n'
+        '    if not porter.running:\n'
+        '        break\n'
+        '    time.sleep(0.05)\n'
+        'assert not porter.running, "the cancel did not stop the process"\n'
+        'print("cancel-ok", flush=True)\n'
+    )
+
+    def test_a_cancel_does_not_kill_the_process_that_calls_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / 'cancel_probe.py'
+            script.write_text(self._PROBE, encoding='utf-8')
+            kw = {}
+            if sys.platform == 'win32':
+                # A console of its own: a regression kills the probe, not
+                # this suite (the broadcast reaches only the probe's console).
+                kw['creationflags'] = subprocess.CREATE_NEW_CONSOLE
+            else:
+                kw['start_new_session'] = True
+            done = subprocess.run(
+                [sys.executable, str(script), str(REPO)],
+                capture_output=True, text=True, timeout=60, **kw)
+            self.assertEqual(done.returncode, 0,
+                             f'the probe did not survive its own cancel '
+                             f'(returncode {done.returncode}): {done.stderr}')
+            self.assertIn('cancel-ok', done.stdout)
 
 
 class TheHome(unittest.TestCase):
