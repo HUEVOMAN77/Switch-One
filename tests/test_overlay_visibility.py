@@ -10,6 +10,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import csrc  # noqa: E402
+import host_cc  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +19,14 @@ ROOT = Path(__file__).resolve().parents[1]
 class OverlayVisibility(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # The harness compiles the real front_android.c dispatch, which calls setenv/unsetenv:
+        # MinGW gcc on Windows declares neither (and has no <sys/mman.h>), so the compile fails
+        # with -Werror. The POSIX probe in host_cc covers exactly this, so the class is skipped
+        # there instead of worked around. Debt: a _putenv-based setenv shim in the harness would
+        # let these tests run on Windows; the production code itself needs no change.
+        if not host_cc.posix():
+            raise unittest.SkipTest('a host POSIX C compiler is needed (<sys/mman.h>, setenv): '
+                                    'Windows MinGW gcc declares neither setenv nor unsetenv')
         cc = shutil.which('cc') or shutil.which('clang')
         if not cc:
             raise unittest.SkipTest('a C compiler is needed for the overlay check')
