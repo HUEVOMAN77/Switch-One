@@ -64,7 +64,10 @@ def build_zip(entries):   # entries: [(name, data, align)]
         extra = struct.pack('<HH', 0xd935, pad - 4) + b'\0' * (pad - 4) if pad else b''   # 0xd935: zipalign's alignment extra field
         off = len(out)
         out += struct.pack('<IHHHHHIIIHH', 0x04034b50, 10, 0, 0, dos_time, dos_date, crc, len(data), len(data), len(nb), len(extra)) + nb + extra + data
-        cd += struct.pack('<IHHHHHHIIIHHHHHII', 0x02014b50, 10, 10, 0, 0, dos_time, dos_date, crc, len(data), len(data), len(nb), 0, 0, 0, 0, 0, off) + nb
+        # The alignment extra field goes in the central directory too, as zipalign writes it: a reader that takes an
+        # entry's data offset from the directory (not the local header) would otherwise find the .so at an unaligned
+        # offset (the local header alone carries the field). The data itself does not move.
+        cd += struct.pack('<IHHHHHHIIIHHHHHII', 0x02014b50, 10, 10, 0, 0, dos_time, dos_date, crc, len(data), len(data), len(nb), len(extra), 0, 0, 0, 0, off) + nb + extra
     eocd = struct.pack('<IHHHHIIH', 0x06054b50, 0, 0, len(entries), len(entries), len(cd), len(out), 0)
     return bytes(out), bytes(cd), eocd
 
