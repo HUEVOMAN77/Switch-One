@@ -540,7 +540,10 @@ def assert_package_layout(appdir: Path, with_toolchain: bool) -> None:
     if not any(phone_tools_dir.glob('**/*.py')):
         sys.exit('the staged package carries no phone tools scripts:\n  '
                  + str(phone_tools_dir))
-    if (appdir / 'AppRun').stat().st_mode & 0o111 == 0:
+    # The executable bit is a POSIX concept: on Windows a staged file carries no
+    # mode bits at all, so there is nothing to verify there (the package itself is
+    # built and run on Linux either way).
+    if os.name != 'nt' and (appdir / 'AppRun').stat().st_mode & 0o111 == 0:
         sys.exit('AppRun staged without its executable bit')
     if with_toolchain:
         bundled = [
