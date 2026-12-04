@@ -17,7 +17,7 @@ from porter import config, datapack, dumps, fpslocker, install, memory, paths, p
 from porter.pipeline import *   # the shared helpers and constants; the app mode's own constants shadow theirs below
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
-from porter.upstream import BuildError, PROG, android_profile, game, nacp, nsp, profile_guess, say, trinity, uepak
+from porter.upstream import BuildError, PROG, android_profile, game, nacp, nsp, profile_guess, say, settings_registry, trinity, uepak
 
 PY = sys.executable
 # The shared font the tools ship: the game's Chinese and Korean text (the console's own shared fonts 1-4; dm/tools/cjk_font.py builds it)
@@ -498,6 +498,28 @@ class PhonePort(pipeline.Port):
         say(f'{self.app_name} renders with NVN: the pack asks the host to transcode BC textures (DM_VK_TEX_TRANSCODE=1 in env.txt); the host applies it once its transcoder lands, until then BC still decodes on the CPU')
         return ['DM_VK_TEX_TRANSCODE=1']
 
+    def check_env_early(self):
+        """The env.txt rows this port will write that are known already, checked against
+        nxnative/dm/settings.tsv now, before the slow steps (extract, rewrite, the
+        shaders): a row no setting owns, with a value of the wrong type, or with a
+        scope the port may not set fails here in seconds instead of at the data pack,
+        after the shaders (Real Boxing 2: DM_VK_TEX_TRANSCODE, about 23 minutes in).
+        The data pack checks the finished env.txt again (datapack.py), so a row the
+        pack assembles only there is still caught. Rows: the profile's env rows, the
+        port's own (--fps60, --mt-replay, --no-menu-button, --vulkan-driver, the BC
+        texture request once the graphics check has said the game renders with NVN).
+        Called twice: after inputs() and after fps_unlock(); the second call is a
+        superset of the first, since the texture request needs the graphics check
+        and the 60 fps rows need fps_unlock()."""
+        rows = list(self.ap.env)
+        rows += getattr(self, 'fps_env', [])
+        if self.o.texture_transcode and getattr(self, 'gl', None) is False: rows.append('DM_VK_TEX_TRANSCODE=1')
+        if self.o.mt_replay: rows.append('DM_VK_MT_REPLAY=1')
+        if self.o.no_menu_button: rows.append('DM_MENU_BUTTON=0')
+        if self.o.vulkan_driver: rows.append(f'DM_VK_DRIVER={driver_lib_name(self.o.vulkan_driver)}')
+        if bad := settings_registry.check_env(rows, ('profile', 'porter'), 'env.txt '):
+            raise BuildError('bad env.txt row, found before the port\'s slow steps: ' + '; '.join(bad))
+
     def _run(self):
         o = self.o
         o.folder = Path(o.folder).expanduser().resolve()
@@ -547,11 +569,13 @@ class PhonePort(pipeline.Port):
         try:
             try:
                 self.inputs()
+                self.check_env_early()   # the profile's env rows and the port's own option rows, before the slow steps
                 PROG.plan(1 + len(self.versions) + bool(self.fam['dlc']) + bool(o.firmware and self.ap.sysdata) + bool(o.fps60) + (5 if o.app else 6) + bool(o.install))   # nx_extract, the versions, the DLC, the system data, 60 fps, rewrite / split / Vulkan shaders / host / data (the app's mode makes no APK), install (unpack adds its own)
                 self.extract()
             finally: self.drop_unpacked()   # a failed run leaves no decompressed dumps behind either
             self.check_graphics()
             self.fps_unlock()
+            self.check_env_early()   # now with the 60 fps rows and the BC texture request (the graphics check has run), still before the rewrite
             self.rewrite()
             # captures are pulled whatever --install says: the app reads its own files folder, a PC pulls them over adb
             self.pull_captures()

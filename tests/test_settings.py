@@ -75,6 +75,58 @@ class SettingsRegistry(unittest.TestCase):
         self.assertLess(h.index('#include <stdlib.h>'), h.index('#define getenv'), 'stdlib.h comes before the getenv macro, or its declaration is rewritten')
 
 
+class PortEnvFailFast(unittest.TestCase):
+    """The porter's fail-fast env check (porter/phone_port.py, PhonePort.check_env_early):
+    the same settings_registry.check_env the data pack runs at the end, run at the
+    start of the port, so a row no setting owns fails in seconds instead of after
+    the shaders (Real Boxing 2: DM_VK_TEX_TRANSCODE, about 23 minutes in)."""
+
+    # The rows check_env_early assembles for a port with every option on (the
+    # profile's env rows are covered by test_profiles_set_only_profile_switches;
+    # these are the porter's own rows, the same ones PhonePort.data hands to the
+    # data pack).
+    EARLY_ROWS = ['DM_FPS_TARGET=60', 'DM_VK_TEX_TRANSCODE=1', 'DM_VK_MT_REPLAY=1',
+                  'DM_MENU_BUTTON=0', 'DM_VK_DRIVER=libvulkan_freedreno.so',
+                  'DM_FPS_CEILING=0', 'DM_FPS_LOCKS=/x/fpslock.tsv',
+                  'DM_PRESENT_INTERVAL=display']
+
+    @classmethod
+    def setUpClass(cls):
+        cls.reg = settings_registry.load()
+
+    def test_early_rows_pass_the_registry(self):
+        bad = settings_registry.check_env(self.EARLY_ROWS, ('profile', 'porter'), 'env.txt ')
+        self.assertFalse(bad, '\n'.join(bad))
+
+    def test_early_check_names_an_unknown_setting(self):
+        bad = settings_registry.check_env(['DM_NO_SUCH_SETTING=1'], ('profile', 'porter'), 'env.txt ')
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn('DM_NO_SUCH_SETTING', bad[0])
+        self.assertIn('no such setting', bad[0])
+
+    def test_early_check_rejects_a_wrong_scope_and_a_wrong_type(self):
+        debug = next(n for n, s in self.reg.items() if s.scope == 'debug')
+        bad = settings_registry.check_env([f'{debug}=1'], ('profile', 'porter'), 'env.txt ')
+        self.assertTrue(bad, 'a debug setting the port may not set')
+        self.assertIn(debug, bad[0])
+        bad = settings_registry.check_env(['DM_MENU_BUTTON=2'], ('profile', 'porter'), 'env.txt ')
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn('want 0 or 1', bad[0])
+
+    def test_fail_fast_runs_before_the_rewrite(self):
+        phone_port = (REPO / 'porter/phone_port.py').read_text(encoding='utf-8')
+        self.assertIn('def check_env_early', phone_port)
+        run = phone_port[phone_port.index('    def _run(self):'):]
+        order = ['self.inputs()', 'self.check_env_early()', 'self.extract()',
+                 'self.check_graphics()', 'self.fps_unlock()', 'self.check_env_early()',
+                 'self.rewrite()']
+        pos = -1
+        for m in order:
+            pos = run.index(m, pos + 1)
+        # the final check stays as a safety net for the rows only the pack assembles
+        datapack = (REPO / 'porter/datapack.py').read_text(encoding='utf-8')
+        self.assertIn("settings_registry.check_env(rows, ('profile', 'porter'), 'env.txt ')", datapack)
+
 RUNTIME = r"""
 #include <stdio.h>
 #include <string.h>
