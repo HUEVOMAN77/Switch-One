@@ -366,6 +366,11 @@ class TheToolchainBundle(unittest.TestCase):
             f.write_text('x', encoding='utf-8')
         return src, debs
 
+    @unittest.skipIf(os.name == 'nt',
+                      'the glibc prefix staging is Linux: its usrmerge link '
+                      '(glibc/lib -> usr/lib) is a POSIX symlink, which Windows '
+                      'cannot stage the same way, and the AppImage is the ARM '
+                      'Linux line')
     def test_staging_is_complete(self):
         src, debs = self.mini_payload()
         build.stage_toolchain(self.appdir, src, debs)
