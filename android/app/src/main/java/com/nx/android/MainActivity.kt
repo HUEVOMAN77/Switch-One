@@ -161,7 +161,7 @@ class MainActivity : ComponentActivity() {
     private var launchBuildId by mutableStateOf("")
     /** M1: el último «Jugar» (para no lanzar dos veces el mismo juego con un doble toque). */
     private var lastLaunchAt = 0L
-    private var lastLaunchTitleId = 
+    private var lastLaunchTitleId = ""
 
     /** The assistant's full chat page is open (the portrait one)? The one copy: AppRoot's entry writes it,
      *  the orientation collector in onCreate reads it. The side panel does not count — it is landscape. */
