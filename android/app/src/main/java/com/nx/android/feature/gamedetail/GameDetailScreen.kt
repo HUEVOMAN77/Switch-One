@@ -343,7 +343,13 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
     // `e.key` es la identidad de la tarjeta (la ruta en un importado, el title ID en el resto):
     // dos tarjetas pueden compartir title ID, y sin la clave el efecto no se re-ejecuta
     // al cambiar de una a otra y el detalle enseñaría los datos del juego anterior.
-    LaunchedEffect(e.key, e.titleId, e.pack?.pack) { viewModel.open(e.titleId, e.pack?.pack, e.pack?.display ?: "") }
+    // El detalle tiene que abrir aunque una lectura de datos falle (un registro
+    // corrupto no puede tumbar la app al tocar un juego): si open() lanza, la
+    // pantalla abre con el estado parcial y el resto de secciones muestra
+    // "sin datos" en vez de cerrar la app.
+    LaunchedEffect(e.key, e.titleId, e.pack?.pack) {
+        runCatching { viewModel.open(e.titleId, e.pack?.pack, e.pack?.display ?: "") }
+    }
     DisposableEffect(viewModel, e.titleId) {
         onDispose { viewModel.close(e.titleId) }
     }

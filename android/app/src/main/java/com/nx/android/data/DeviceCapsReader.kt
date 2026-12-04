@@ -60,6 +60,17 @@ import java.io.File
  */
 object DeviceCapsReader {
 
+    /**
+     * Interruptor de la sonda Vulkan nativa (2026-12-03, crash al abrir el
+     * detalle): en false, [probeVulkan] no toca JNI y devuelve null, y las
+     * capacidades quedan en "no comprobado" — el comportamiento de antes de
+     * la Prioridad 2. Poner en true solo para medirla en el teléfono con el
+     * logcat a mano (ver NOTAS.md en crash-detalle-ajustes): si al abrir un
+     * detalle la app se cierra con la sonda prendida y abre con la sonda
+     * apagada, el fallo es nativo y el tombstone dice en qué línea de C.
+     */
+    private const val PROBE_ENABLED = false
+
     fun read(context: Context): CompatibilityCheck.DeviceCaps {
         val pm = context.packageManager
         val vulkan = when {
@@ -213,8 +224,17 @@ object DeviceCapsReader {
      * un sondeo que corrió (el lado nativo devuelve null cuando no puede
      * sondear); la clave `"probed"` del JSON no se usa como puerta aquí
      * (ver [parseVulkanProbeJson]).
+     *
+     * DESACTIVADA por [PROBE_ENABLED] (2026-12-03): la sonda nunca devolvió
+     * un resultado en el Nova 10 y abrir el detalle de un juego —que la
+     * corre en cada apertura vía `DeviceCapabilitiesStore.get()` →
+     * `readIdentity()`— cerraba la app de inmediato, cada vez. Un fallo
+     * nativo (segfault en libvkprobe.so o en el controlador) no lo atrapa
+     * ningún runCatching: mata el proceso sin dejar rastro en Java, y por
+     * eso los arreglos Java (A1/A2/A3 de la auditoría) no lo movieron.
      */
     private fun probeVulkan(): VulkanProbeResult? {
+        if (!PROBE_ENABLED) return null
         val json = runCatching { Native.probeVulkanCaps() }.getOrNull() ?: return null
         return runCatching { parseVulkanProbeJson(json) }.getOrNull()
     }
