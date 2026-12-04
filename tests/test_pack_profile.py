@@ -119,7 +119,8 @@ class PackProfileTest(unittest.TestCase):
         os.environ.pop('NX2A_HOST_OS', None)
         with patch.object(toolchain, 'find_ndk', return_value=(Path('/ndk'), None)):
             args = ru.build_args(self.tid, Path('/out/host'), 4)
-        self.assertEqual(args[args.index('--ndk') + 1], '/ndk')
+        # The NDK travels as the host OS renders it (backslashes on Windows).
+        self.assertEqual(args[args.index('--ndk') + 1], str(Path('/ndk')))
         self.assertIn('--play', args)
         self.assertIn('--release', args)
 
