@@ -87,6 +87,9 @@ class SecondInstance(unittest.TestCase):
         settings.CONFIG_DIR = Path(self.folder.name) / 'nx2a'
         self.addCleanup(lambda: setattr(settings, 'CONFIG_DIR', self.original))
 
+    @unittest.skipIf(os.name == 'nt',
+                      'the single-instance lock is a POSIX flock (fcntl), which '
+                      'Windows does not have; the launcher is the ARM Linux line')
     def test_a_second_instance_is_refused(self):
         from launcher.__main__ import single_instance
         self.assertTrue(single_instance())
