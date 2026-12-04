@@ -38,7 +38,20 @@ class AndroidProfiles(unittest.TestCase):
     def test_only_android_profiles_listed(self):
         rows = profiles.all_entries()
         self.assertIn(NEO, [r.id for r in rows]); self.assertTrue(all(r.android for r in rows))
-        self.assertGreater(len(profiles.all_entries(android_only=False)), len(rows))
+        # The repository is fully ported now (every profile has an android.tsv),
+        # so the difference between the two listings is shown with a synthetic
+        # iOS-only profile in a throwaway directory, not with repository state.
+        root = Path(tempfile.mkdtemp(prefix='nx2a_test_profiles_'))
+        d = root / '0100000000BBB000'; d.mkdir()
+        (d / 'game.tsv').write_text(
+            'title_id\t0100000000BBB000\nprogram_id\t0100000000BBB000\nname\tTest Game iOS-only\n',
+            encoding='utf-8')
+        os.environ['DM_GAMES_DIR'] = str(root)
+        try:
+            self.assertGreater(len(profiles.all_entries(android_only=False)),
+                               len(profiles.all_entries()))
+        finally:
+            os.environ.pop('DM_GAMES_DIR', None)
 
     def test_vulkan_driver_key(self):   # android.tsv vulkan_driver: the driver the profile was tested with (porter packs Turnip for 'turnip')
         self.assertEqual(android_profile.load(profile_dir([('status', 'boots')]).name).vulkan_driver, 'system')
@@ -516,14 +529,23 @@ class Experimental(unittest.TestCase):
                 self.assertEqual(reserve - 0x10000000 - alias_region - stack, heap)
 
     def test_ios_profile_copied_with_experimental_android_tsv(self):   # an iOS-only profile is copied out of the repository, never edited in place
-        ios_only = '010099C022B96000'   # Super Mario Galaxy: an iOS profile without android.tsv or patches.py (it renders with Vulkan itself, which the Android host does not take)
+        # The repository has no iOS-only profile left (every profile has an
+        # android.tsv now), so the copied profile is a synthetic one in a
+        # throwaway directory, found through DM_GAMES_DIR.
+        ios_only = '0100000000BBB000'
         t = Path(tempfile.mkdtemp(prefix='nx2a_test_exp_')); environ = dict(os.environ)
         try:
+            root = Path(tempfile.mkdtemp(prefix='nx2a_test_ios_'))
+            source = root / ios_only; source.mkdir()
+            (source / 'game.tsv').write_text(
+                f'title_id\t{ios_only}\nprogram_id\t{ios_only}\nname\tTest Game iOS-only\n',
+                encoding='utf-8')
+            os.environ['DM_GAMES_DIR'] = str(root)
             port = phone_port.PhonePort(phone_port.Options(folder=t, experimental=True)); port.env = {}; port.work = t / f'{ios_only}_build'; port.o.keys = None
             g, ap = port.experimental_profile(game.load(ios_only), ios_only)
             self.assertEqual(g.dir, (t / f'{ios_only}_build/profile/{ios_only}').resolve())
             self.assertEqual((ap.status, ap.package), ('experimental', f'org.nx2a.t{ios_only.lower()}'))
-            self.assertFalse((REPO / f'nxnative/dm/games/{ios_only}/android.tsv').exists())
+            self.assertFalse((source / 'android.tsv').exists())   # the source profile is not edited in place
             self.assertFalse((g.dir / 'patches.py').exists())   # patch_nso.py finds the per-build cuts in dm/games
             self.assertEqual(os.environ.get('DM_GAMES_FIRST'), '1')
         finally:
