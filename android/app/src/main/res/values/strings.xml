@@ -1591,11 +1591,11 @@
     <string name="pacing_fps">FPS limit</string>
     <string name="pacing_hint">Minimum render scale, super resolution and FPS limit for this game. Applies the next time the game starts.</string>
     <string name="pacing_scale">Minimum render scale</string>
-    <string name="pacing_scale_hint">The host lowers the resolution down to here when a frame is heavy; it is not a fixed resolution. 100% is full resolution.</string>
+    <string name="pacing_scale_hint">The host lowers the resolution down to here when a frame is heavy; it is not a fixed resolution. 100%% is full resolution.</string>
     <string name="pacing_sharpness">Sharpness</string>
     <string name="pacing_sharpness_hint">0 is the filter as published, with no halos; 100 sharpens edges strongly.</string>
     <string name="pacing_sr">Super resolution (SGSR)</string>
-    <string name="pacing_sr_hint">Upscales the picture with the host\'s SGSR 1.0 filter when the game renders below the screen resolution. Only noticeable with a scale below 100%.</string>
+    <string name="pacing_sr_hint">Upscales the picture with the host\'s SGSR 1.0 filter when the game renders below the screen resolution. Only noticeable with a scale below 100%%.</string>
     <string name="pacing_title">Frame pacing and scaling</string>
     <!-- Item 5 (APK por partes): 3 claves nuevas. -->
     <string name="env_phase_download">Downloading the environment…</string>

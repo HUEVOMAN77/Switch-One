@@ -99,6 +99,17 @@ class AppLocale @Inject constructor(@ApplicationContext private val base: Contex
         return res
     }
 
-    /** A word, for the code that has no screen to ask */
-    fun str(@StringRes id: Int, vararg args: Any?): String = resources().getString(id, *args)
+    /**
+     * A word, for the code that has no screen to ask.
+     *
+     * Blindaje (2026-12-03): un texto con un % sin escapar tumbaba la app al
+     * abrir el detalle (PacingSection, MissingFormatArgumentException '% e'):
+     * getString(id, *args) formatea aunque no haya argumentos. Si el formato
+     * falla, se enseña el texto tal cual en vez de cerrar la app.
+     */
+    fun str(@StringRes id: Int, vararg args: Any?): String = runCatching {
+        resources().getString(id, *args)
+    }.getOrElse {
+        resources().getText(id).toString()
+    }
 }

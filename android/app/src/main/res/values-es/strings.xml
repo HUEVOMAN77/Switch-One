@@ -1639,11 +1639,11 @@
     <string name="pacing_fps">Límite de FPS</string>
     <string name="pacing_hint">Escala mínima de render, súper resolución y límite de FPS para este juego. Se aplica la próxima vez que se inicie el juego.</string>
     <string name="pacing_scale">Escala mínima de render</string>
-    <string name="pacing_scale_hint">El host baja la resolución hasta aquí cuando el fotograma va justo; no es una resolución fija. 100% es la resolución completa.</string>
+    <string name="pacing_scale_hint">El host baja la resolución hasta aquí cuando el fotograma va justo; no es una resolución fija. 100%% es la resolución completa.</string>
     <string name="pacing_sharpness">Nitidez</string>
     <string name="pacing_sharpness_hint">0 es el filtro tal cual se publicó, sin halos; 100 marca mucho los bordes.</string>
     <string name="pacing_sr">Súper resolución (SGSR)</string>
-    <string name="pacing_sr_hint">Amplía la imagen con el filtro SGSR 1.0 del host cuando el juego renderiza por debajo de la resolución de la pantalla. Solo se nota con una escala menor al 100%.</string>
+    <string name="pacing_sr_hint">Amplía la imagen con el filtro SGSR 1.0 del host cuando el juego renderiza por debajo de la resolución de la pantalla. Solo se nota con una escala menor al 100%%.</string>
     <string name="pacing_title">Frame pacing y escalado</string>
     <!-- Item 5 (APK por partes): 3 claves nuevas. -->
     <string name="env_phase_download">Descargando el entorno…</string>
