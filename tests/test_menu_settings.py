@@ -18,14 +18,15 @@ HARNESS = REPO / 'tests' / 'menu_settings_harness.c'
 def compile_harness(tmp: Path) -> str | None:
     """Compile the standalone harness; returns its path, or None when no compiler exists.
     Tries clang, gcc and cc in order: a compiler that cannot build the harness is skipped,
-    not fatal — on Windows clang targets MSVC and has no <pthread.h>, while MinGW gcc needs
-    _GNU_SOURCE so getline() (a POSIX function) is declared. Only when every compiler found
+    not fatal. On Windows neither builds it — clang targets MSVC and has no <pthread.h>,
+    MinGW gcc has pthread.h but no getline() (its CRT does not provide it, not even with
+    _GNU_SOURCE) — so the class skips there; see setUpClass. Only when every compiler found
     has failed does it raise, listing each failure."""
     failures = []
     for cc in ('clang', 'gcc', 'cc'):
         if shutil.which(cc):
             out = tmp / 'harness'
-            r = compile_cached(cc, ['-std=gnu11', '-O2', '-D_DEFAULT_SOURCE', '-D_GNU_SOURCE'], HARNESS, out)
+            r = compile_cached(cc, ['-std=gnu11', '-O2', '-D_DEFAULT_SOURCE'], HARNESS, out)
             if r.returncode == 0:
                 return out
             failures.append(f'{cc} failed: {r.stderr[:2000]}')
@@ -39,6 +40,15 @@ class MenuSettingsStorage(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        if sys.platform == 'win32':
+            # The harness needs a POSIX libc (pthread + getline): no compiler
+            # on the Windows runner provides it. Clang targets MSVC and has
+            # no <pthread.h>; MinGW gcc 15.2 finds pthread.h but its CRT does
+            # not provide getline() at all — run #136 proved _GNU_SOURCE does
+            # not declare it there. The store is Linux/Android production
+            # code, and Linux and macOS still run these tests for real, so
+            # skipping here loses no coverage that matters.
+            raise unittest.SkipTest('no POSIX libc on Windows (pthread + getline)')
         cls._builddir = Path(tempfile.mkdtemp(prefix='menu-settings-test-'))
         cls.harness = compile_harness(cls._builddir)
         if cls.harness is None:
