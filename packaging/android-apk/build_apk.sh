@@ -158,4 +158,8 @@ if [[ -z $payload_flag && -z $bundle_flag ]]; then
     echo "   environment-agent.pkg (environment.json already rides inside the APK)"
     echo "   all four from THIS build, together: parts from another build do not match"
     echo "   the APK's manifest, and the app refuses them"
+    echo "   plus the game profiles package ($cache/profiles/nx2arm-profiles-*.zip): the app's"
+    echo "   online profile update downloads it from the release, and a re-port alone never"
+    echo "   brings a new android.tsv: the porter reads the profile from the player's"
+    echo "   imported package, not from the environment"
 fi
