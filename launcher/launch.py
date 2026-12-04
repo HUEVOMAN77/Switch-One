@@ -43,7 +43,7 @@ import zipfile
 from pathlib import Path
 
 from launcher import settings
-from launcher.library import GAMESCOPE_WRAPPER, WRAPPER, Game
+from launcher.library import GAMESCOPE_WRAPPER, WRAPPER, Game, is_executable
 
 MODS = 'mods'   # where the porter's data pack keeps the rewritten modules (porter/datapack.py); the host loads them from its argv[1]
 LOGS = 'logs'   # under the data directory: one file per game run, kept (a failed launch says so in there)
@@ -105,7 +105,7 @@ def write_script(game: Game) -> Path:
     exe = game.exe_path
     if not exe:
         raise NoExecutable(f'{game.name}: no executable in {game.path}')
-    if not os.access(exe, os.X_OK):
+    if not is_executable(exe):
         try:
             exe.chmod(0o755)   # an earlier porter wrote the pack's executable without the bit; the script's check would turn it away
         except OSError:

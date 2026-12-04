@@ -12,7 +12,6 @@ always a whole pack, never a half-built one.
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +21,20 @@ MANIFEST = 'nx2a-data.json'
 ICON = 'icon.png'
 WRAPPER = 'run.sh'         # the ordinary desktop entry the launcher writes; not the game itself
 GAMESCOPE_WRAPPER = 'run-gamescope.sh'   # the gamescope-session entry (Steam shortcut, DroidDeck run); not the game either
+
+
+def is_executable(path: Path) -> bool:
+    """Whether a file carries an executable bit of its own.
+
+    The mode bits, not os.access(X_OK): access asks whether this process may
+    execute the file, which on Windows is true for any file that exists (there
+    is no executable bit there) — so a data file such as the manifest would
+    pass for the game's executable. The bits are what the porter sets on the
+    host and what the script's own `[ -x "$exe" ]` check reads at run time."""
+    try:
+        return bool(path.stat().st_mode & 0o111)
+    except OSError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -94,7 +107,7 @@ class Game:
         for entry in entries:
             if entry.name in (WRAPPER, GAMESCOPE_WRAPPER) or entry.name.startswith('.'):
                 continue
-            if entry.is_file() and os.access(entry, os.X_OK):
+            if entry.is_file() and is_executable(entry):
                 return entry
         return None
 
