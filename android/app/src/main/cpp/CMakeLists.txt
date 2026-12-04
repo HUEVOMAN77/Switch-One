@@ -30,4 +30,15 @@ target_compile_options(vkprobe PRIVATE
     -Werror=return-type
 )
 
+# Android 15 runs some devices with a 16 KB page size: a .so whose LOAD
+# segments are only 4 KB aligned cannot be mapped there. targetSdk is 28
+# on purpose (see build.gradle.kts), so nothing opts the app into 16 KB
+# pages by itself; the flag is explicit here, as in nxnative/dm/android/
+# build.py (the host) and packaging/android-apk/build_adrenotools.py (the
+# driver loader). Newer NDKs may already default to it, but the explicit
+# flag makes the library independent of the toolchain that builds it.
+target_link_options(vkprobe PRIVATE
+    -Wl,-z,max-page-size=16384
+)
+
 target_link_libraries(vkprobe log dl)
