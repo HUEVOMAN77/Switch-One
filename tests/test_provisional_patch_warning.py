@@ -40,10 +40,20 @@ class ProvisionalPatchWarning(unittest.TestCase):
         self.local.write_text("CUTS = {'000102030405060708090a0b0c0d0e0f': [(0x10, '1f2003d5', 'c0035fd6', 'synthetic cut')]}\n", encoding='utf-8')
         self.env = dict(os.environ, DM_TARGET='android'); self.env.pop('DM_PATCHES_EXTRA', None)
 
-    def rewrite(self, repo=REPO):
+    def rewrite(self, repo=REPO, env=None):
         with patch.object(nsp.PROG, 'say') as say, patch.object(nsp.PROG, 'end') as end:
-            nsp.rewrite(sys.executable, repo, self.exe, self.root / 'patched', self.env, self.root / 'logs', self.g)
+            nsp.rewrite(sys.executable, repo, self.exe, self.root / 'patched', env or self.env, self.root / 'logs', self.g)
         return [str(c.args[0]) for c in say.call_args_list], end
+
+    def test_rewrite_under_windows_encoding(self):
+        # The rewriter prints rule names with non-ASCII text (48 GiB → 2.75 GiB) and writes them to main.match.tsv: on Windows the default encoding is
+        # cp1252, which cannot encode →, and the rewrite died with UnicodeEncodeError (CI run #115, unit windows). Forced here through the child's
+        # environment so the same failure reproduces on a UTF-8 host: cp1252 stdio plus a C locale (a non-UTF-8 default for open()).
+        env = dict(self.env, PYTHONIOENCODING='cp1252:strict', LC_ALL='C', PYTHONCOERCECLOCALE='0', PYTHONUTF8='0')
+        _, _ = self.rewrite(env=env)
+        self.assertEqual((self.root / 'patched/main.patched.bin').read_bytes()[0x10:0x14], bytes.fromhex('1f2003d5'))
+        self.assertIn('→', (self.root / 'patched/main.match.tsv').read_text(encoding='utf-8'))
+        self.assertIn('→'.encode('utf-8'), (self.root / 'logs/rewrite_main.log').read_bytes())
 
     def test_warns_on_fresh_and_reused_rewrite_without_applying_local_cuts(self):
         for reused in (False, True):
