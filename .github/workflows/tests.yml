@@ -46,6 +46,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cc" && ln -sf "$(command -v ${{ matrix.cc }})" "$RUNNER_TEMP/cc/cc" && echo "$RUNNER_TEMP/cc" >> "$GITHUB_PATH"
       - run: cc --version || true
       - run: python -m unittest discover tests
+      - name: strings without an escaped % (a stray % closes the screen that shows it)
+        run: python tests/test_strings_format.py
 
   android-host:
     name: android host (NDK, debug and release)
