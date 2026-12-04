@@ -129,7 +129,7 @@ The steps, in the order they have to run (the script does them in this order):
 | `build_toolchain.py` | the build tools: the NDK's sysroot and compiler-rt (from Google's NDK), an ARM64 clang (from the community build) and glslc |
 | `build_assets.py` | the app's assets: the rootfs, the tool's tree, the Python modules, the build tools, the .NET runtime — packed into `payload.pkg` and stamped, or (with `--env-out`) into the three parts with `environment.json`, reused when the fingerprint matches |
 | `build_nx_extract.py` | the C# tools for the phone (`nx_extract`, `dmsh_xlate`): built here, run there |
-| `build_adrenotools.py` | the Vulkan driver loader (the host dlopens it by name) and its four hooks |
+| `build_adrenotools.py` | the Vulkan driver loader (the host dlopens it by name) and its four hooks, built with 16 KB page size (see docs/ARCHITECTURE.md, The port) |
 | `rootfs_trim.py` | trims the nixport rootfs down to what the phone needs (the closure of the libraries, the Python, the programs) |
 | `patch_interp.py` | sets the ELF interpreter of the programs the porter starts itself (the compiler, the .NET runtime) |
 | `fix_globalization.py` | puts the .NET runtime into the invariant globalization mode (the rootfs has no ICU) |

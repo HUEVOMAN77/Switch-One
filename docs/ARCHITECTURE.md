@@ -350,6 +350,27 @@ to an existing APK; selecting a mode does not rewrite an old APK.
 
 `python -m porter host [--package …]` brings a port on the device to this checkout's host without the game's files (`porter/host.py`): `libdmhost.so` is built again by `dm/android/build.py` from the repository's profile (the title ID from the data pack's `nx2a-data.json`; a debug build for a debuggable app) and put in the installed APK by `apkdriver.py --host`, the driver library kept, with the overlay's font and its license files (`assets/font/`, `pipeline.ui_font_assets`; `--asset` replaces or adds them), which an APK ported before the font came lacks. The game's rewritten modules on the device must fit it: `mods/build_src.sha256` (patch_nso.py) holds the hashes of the rewriter and the patch files that made them, and when any of them differs from this checkout's (the rewriter, `sdk_patches.py`, the game's own `patches.py`, or patches registered for it since) the update is refused and the game needs a port again; other games' patch files are keyed by their own build IDs and do not count, and a changed `sdk_patches.py` does not either when it and the game's `patches.py` still give each of the port's modules (by the build ID in `mods/<module>.cuts.tsv`) the cuts and observation gates its `.cuts.tsv` and `.obs.tsv` list, as after a cut added for another SDK build. The port must also have been made from the repository's profile, since `DM_GAME_MEM_ALIAS` and the rest of `game_profile.h` are compiled into `libdmhost.so`: its version (`nx2a-data.json` `version`) must be one the profile's `build` rows register, and `nx2a-data.json` `profile_h` (the sha256 of the `game_profile.h` the port's host was built with, which `porter port` writes) must equal this checkout's, or differ from it only by defines added to `game_profile.h` since then (`ADDED_DEFINES` in `porter/host.py`) that are at their off value, which change neither the layout nor the data pack (a new define that is off by default goes in that list); a port made on Windows before game.py wrote the header as bytes hashed the same header with CRLF newlines (still UTF-8), and that form is accepted too; a derived profile's port (a version the profile does not register, with its automatic alias headroom, issue #26), an `--alias-headroom` port, any other profile change since and a pack from before `profile_h` are refused, and the game needs a port again. The title ID must be 16 hexadecimal digits. Nothing else in the data pack changes (`env.txt`, `shaders.dmsv`): a new shader translator or profile row needs a port again.
 
+### 16 KB page size
+
+Android 15 runs some devices with a 16 KB page size, and a native library
+whose LOAD segments are only 4 KB aligned cannot be mapped there. Every
+`.so` the Android linker loads is built with `-Wl,-z,max-page-size=16384`:
+`libdmhost.so` (`nxnative/dm/android/build.py`, debug and release, including
+the `--adrenotools` libraries), the Vulkan driver loader and its hooks
+(`packaging/android-apk/build_adrenotools.py`), and `libvkprobe.so`
+(`android/app/src/main/cpp/CMakeLists.txt`, the only native library Gradle
+compiles). `targetSdk` is 28 on purpose, so nothing opts the app into 16 KB
+pages by itself; the flag is explicit in each place. The game APKs the
+porter writes (`nxnative/dm/android/apk/mkapk.py`, and `apkdriver.py` when
+it rewrites one) align uncompressed `.so` entries to 16 KB, as
+`zipalign -P 16` does: `apksign.py` writes zipalign's `0xd935` alignment
+extra field in the local header and in the central directory, and the v2
+signer only appends its block after the entries, so signing cannot move
+them. `tests/test_page_size_16k.py` guards the rule: a pure-Python ELF
+reader checks the LOAD alignment of a library built with the flag, the
+wiring of the flag in the three build files, and the alignment of the
+entries the APK writers produce, before and after signing.
+
 ## The ARM Linux launcher and runtime
 
 `launcher/` is a small desktop shell for a machine that runs the games itself: a library
