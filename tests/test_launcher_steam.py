@@ -107,7 +107,12 @@ class DesktopEntry(unittest.TestCase):
             script.write_text('#!/bin/sh\n', encoding='utf-8')
             text = self.entry_text(root, script)
             self.assertIn('Name=Mario', text)
-            self.assertIn(f'Exec={script}', text)
+            # The Exec line is parsed as a shell command line: shlex.quote wraps a
+            # Windows path (its backslashes are not shell-safe), so the value is
+            # compared parsed, not as a substring.
+            exec_value = next(line for line in text.splitlines()
+                              if line.startswith('Exec=')).partition('=')[2]
+            self.assertEqual(shlex.split(exec_value), [str(script)])
             self.assertIn('Type=Application', text)
 
     def test_a_library_path_with_spaces_makes_a_working_exec(self):
