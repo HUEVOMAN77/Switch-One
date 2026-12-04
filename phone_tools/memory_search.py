@@ -1061,12 +1061,48 @@ def needs_rebuild(index_dir: Path, sources: list[Path]) -> bool:
 
 FILTERS = ("corpus", "symptom", "layer", "area", "kind", "fork", "source", "game")
 
+VERBS = ("build", "search", "stats")
+
+# The options that take a value: the verb scan below skips their value too.
+_VALUE_OPTIONS = frozenset({
+    "--index", "--model", "--public", "--issues", "--player",
+    "--corpus", "--symptom", "--layer", "--area", "--kind", "--fork",
+    "--source", "--game", "-k", "--top-k", "--section",
+})
+
+
+def take_verb(argv):
+    """The verb out of the arguments, before argparse sees them.
+
+    argparse cannot parse an optional first positional together with a second
+    one that takes the rest (nargs="?" followed by nargs="*"): a verb with
+    options after it loses the query with "unrecognized arguments". The verb
+    is optional in the documented contract ("memory_search.py 'black screen'"
+    is a search), so it is taken out here and the parser only ever sees
+    options + query. A first word that is not a verb stays a query word.
+    """
+    args = list(argv)
+    command = "search"
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in _VALUE_OPTIONS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        if tok in VERBS:
+            command = tok
+            del args[i]
+        break
+    return command, args
+
 
 def main() -> None:
+    command, argv = take_verb(sys.argv[1:])
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", nargs="?", default="search",
-                    help="build | search | stats (the default: search)")
     ap.add_argument("--index", default="", help="the index directory")
     ap.add_argument("--model", default="", help="the model directory (optional)")
     ap.add_argument("--public", default="", help="the public knowledge directory")
@@ -1078,16 +1114,7 @@ def main() -> None:
     ap.add_argument("--json", action="store_true", help="print the hits as json")
     ap.add_argument("--section", default="", help="print the section with this title")
     ap.add_argument("query", nargs="*", help="the question")
-    args = ap.parse_args()
-
-    # The verb is optional: "memory_search.py 'black screen'" is a search.
-    # (The old script took the question straight, and the assistant writes the
-    # command it was told to write - a missing verb made every search fail
-    # with a usage error on the first real session.)
-    command = args.command
-    if command not in ("build", "search", "stats"):
-        args.query = [command] + list(args.query)
-        command = "search"
+    args = ap.parse_args(argv)
 
     index_dir = Path(args.index) if args.index else default_index()
     model_dir = Path(args.model) if args.model else default_model()

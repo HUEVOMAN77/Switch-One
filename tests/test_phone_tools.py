@@ -660,6 +660,14 @@ The port stops at a stage when the shader split finds too few shaders.
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('The crash', result.stdout)
 
+    def test_options_before_the_verb_still_find_the_verb(self):
+        """The verb is the first word that is not an option or its value, wherever
+        it stands: options before it must not turn it into a query word."""
+        index_dir = self.build(public=self.docs())
+        result = self.search('--index', str(index_dir), 'search', 'shared font')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('The crash', result.stdout)
+
     def test_a_one_word_the_corpus_spell_with_a_space_is_found(self):
         """'framerate' in the question, 'frame rate' in the corpus.
 
