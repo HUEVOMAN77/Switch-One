@@ -43,22 +43,48 @@ def _key(cc, flags, sources, post):
     return h.hexdigest()
 
 
+def _produced(out):
+    """The file `[cc ... -o out]` actually wrote: MinGW gcc appends `.exe` when the output name has no
+    extension, so on Windows `out` itself never appears (the compile still exits 0)."""
+    out = Path(out)
+    if out.is_file():
+        return out
+    exe = Path(str(out) + '.exe')
+    return exe if exe.is_file() else None
+
+
+def _runnable(out):
+    """Where a cached binary must land so the caller can run it as `out`: Windows only finds
+    `out.exe`, POSIX runs `out` itself. Only a name without an extension gains `.exe` — that is
+    the name MinGW appends it to."""
+    out = Path(out)
+    if os.name == 'nt' and not out.suffix:
+        return Path(str(out) + '.exe')
+    return out
+
+
 def compile_cached(cc, flags, sources, out, post=()):
     """Compile `sources` as [cc, *flags, *sources, *post, '-o', out], through the cache. Returns the subprocess
-    result; a cache hit comes back as a completed, successful process."""
+    result; a cache hit comes back as a completed, successful process. A compiler that exits 0 without writing
+    its output comes back as a failed result naming the missing file, so callers report it instead of the cache
+    crashing on the copy (that is what MinGW's missing `.exe` used to do)."""
     sources = (sources,) if isinstance(sources, (str, Path)) else tuple(str(s) for s in sources)
     flags, post = tuple(flags), tuple(post)
     cache = _cache()
-    if cache is None:
-        return subprocess.run([cc, *flags, *sources, *post, '-o', str(out)], capture_output=True, text=True)
-    binary = cache / _key(str(cc), flags, sources, post)
-    if binary.is_file():
-        shutil.copy2(binary, out)
-        return subprocess.CompletedProcess([cc], 0, '', '')
+    if cache is not None:
+        binary = cache / _key(str(cc), flags, sources, post)
+        if binary.is_file():
+            shutil.copy2(binary, _runnable(out))
+            return subprocess.CompletedProcess([cc], 0, '', '')
     r = subprocess.run([cc, *flags, *sources, *post, '-o', str(out)], capture_output=True, text=True)
     if r.returncode == 0:
-        cache.mkdir(parents=True, exist_ok=True)
-        tmp = cache / f'.{os.getpid()}.tmp'
-        shutil.copy2(out, tmp)
-        os.replace(tmp, binary)
+        produced = _produced(out)
+        if produced is None:
+            return subprocess.CompletedProcess(r.args, 1, r.stdout,
+                (r.stderr or '') + f"\n{cc} exited 0 but did not write the -o output file {out}")
+        if cache is not None:
+            cache.mkdir(parents=True, exist_ok=True)
+            tmp = cache / f'.{os.getpid()}.tmp'
+            shutil.copy2(produced, tmp)
+            os.replace(tmp, binary)
     return r
