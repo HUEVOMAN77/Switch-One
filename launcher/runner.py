@@ -122,10 +122,19 @@ class Porter:
         """Stop the command and everything it started."""
         if not self.running or not self.process:
             return
-        try:
-            os.killpg(os.getpgid(self.process.pid), signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError):
-            self.process.terminate()
+        if hasattr(os, 'killpg'):
+            try:
+                os.killpg(os.getpgid(self.process.pid), signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                self.process.terminate()
+        else:
+            # Windows has no process groups by signal: CTRL_BREAK_EVENT reaches
+            # the child's own group (start_new_session put it in one of its own),
+            # and terminate() is the fallback when the group cannot be signalled.
+            try:
+                os.kill(self.process.pid, signal.CTRL_BREAK_EVENT)
+            except OSError:
+                self.process.terminate()
 
 
 def run_text(root: Path, args: list[str], timeout: float | None = None,
