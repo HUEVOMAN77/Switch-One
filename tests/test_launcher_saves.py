@@ -110,10 +110,27 @@ class Unpack(unittest.TestCase):
             self.assertEqual((pkg.tree / 'user2' / 'b.bin').read_bytes(), b'b')
 
     def test_a_path_that_escapes_is_refused(self):
-        for name in ('../out.bin', '/abs.bin', 'a\\b.bin', 'c:/x.bin'):
+        # 'a\\b.bin' is only an escape on POSIX: on Windows the backslash is a
+        # separator — and zipfile itself normalises it to 'a/b.bin' when the
+        # package is written there — so it is a nested path inside the
+        # destination, not an escape (see test_a_backslash_entry_is_a_nested_path_on_windows).
+        names = ['../out.bin', '/abs.bin', 'c:/x.bin']
+        if os.name != 'nt':
+            names.append('a\\b.bin')
+        for name in names:
             with tempfile.TemporaryDirectory() as root:
                 with self.assertRaises(saves.Refused, msg=name):
                     self.unpack({name: b'x'}, root)
+
+    @unittest.skipUnless(os.name == 'nt', 'the backslash is a separator only on Windows')
+    def test_a_backslash_entry_is_a_nested_path_on_windows(self):
+        """'a\\b.bin' unpacks inside the destination as a/b.bin: it never escapes
+        it, so it is refused nowhere — it is simply a nested path there."""
+        with tempfile.TemporaryDirectory() as root:
+            pkg = self.unpack({'a\\b.bin': b'x'}, root)
+            self.assertEqual((Path(root) / 'out' / 'a' / 'b.bin').read_bytes(), b'x')
+            self.assertEqual(pkg.tree, Path(root) / 'out' / 'a')   # the one tree in it
+            self.assertFalse((Path(root) / 'a').exists())   # nothing outside the destination
 
     def test_a_package_without_files_is_refused(self):
         with tempfile.TemporaryDirectory() as root:
