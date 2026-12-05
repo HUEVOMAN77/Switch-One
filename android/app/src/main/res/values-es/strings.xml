@@ -10,9 +10,7 @@
      crash_* (5), pad_* (34) + app_pad_center_connected (1), ui_nav_* (3),
      faq_* (6), agent_* (174),
      lib_* restantes (4), common_edit (1) — 282 cadenas.
-     Total: 901 cadenas (900 del original en inglés + 1 clave nueva,
-     set_language_es, que no existe en el original y hace falta para
-     que "Español" aparezca en el selector de idioma).
+     Total: 1568 cadenas (1568 en inglés y 1568 en español).
      Fuente: android/app/src/main/res/values/strings.xml (rama arm).
      Las claves, los placeholders (%1$s / %1$d) y los escapes se
      conservaron tal como están en el original en inglés. -->
