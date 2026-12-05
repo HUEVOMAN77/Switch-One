@@ -29,15 +29,20 @@
 // full-image RGBA decode, and this header now says so plainly.)
 //
 // Fase 1 scope: BC1 RGB (0x41/0x45) -> ETC2 RGB (8 bytes) and BC3
-// (0x44/0x48) -> ETC2 RGBA8 (16 bytes). Everything else decodes on the
-// CPU for now:
+// (0x44/0x48) -> ETC2 RGBA8 (16 bytes). Fase 2 adds: BC2 (0x43/0x47) ->
+// ETC2 RGBA8 (same path as BC3), BC4 UNORM (0x49) -> EAC R11 (8 bytes)
+// and BC5 UNORM (0x4b) -> EAC RG11 (16 bytes), both through etcpak's
+// CompressEacR/CompressEacRg. Everything else decodes on the CPU:
 //   - BC1 RGBA (0x42/0x46, 1-bit alpha) has no bpb-preserving ETC2 target
 //     in etcpak: ETC2 RGBA8 is 16 bytes (breaks the block size) and ETC2
-//     RGB would drop the alpha. It needs an ETC2 RGB8A1 encoder: Fase 2.
-//   - BC2 (0x43/0x47) maps to the same ETC2 RGBA8 as BC3 (one row in
-//     nvn_tex_transcode_dst); left out of Fase 1 on purpose, same encoder
-//     path, to keep this phase to BC1/BC3 as ordered.
-//   - BC4/BC5 (0x49..0x4c) -> EAC R11/RG11: Fase 2 (same encoder).
+//     RGB would drop the alpha. It needs an ETC2 RGB8A1 encoder: deferred,
+//     no such encoder in the vendored set (the Fase 1 note said "Fase 2";
+//     this phase does not add it).
+//   - BC4/BC5 SNORM (0x4a/0x4c) stay on the CPU decode: etcpak's EAC
+//     encoder takes uint8 input and minimises unsigned error
+//     (ProcessAlpha_ETC2, unsigned min/max), so it can only emit EAC R11 /
+//     RG11 UNORM. A SNORM texel fed to it would sample as UNORM, which is
+//     wrong; an EAC SNORM encoder is Fase 3+ debt, not this phase.
 //   - BC7 (0x4d/0x4e) -> ASTC 4x4: Fase 3 (astcenc).
 //   - BC6H (0x4f/0x50) is HDR float: no LDR target holds it, so it always
 //     decodes on CPU (nvn_bc_decode() to RGBA16F).
@@ -56,12 +61,14 @@
 // per block below are nvn_fmt_bpb()'s, not the Fase 0 note's: BC5 is 16
 // bytes per block, not 8, and EAC RG11 is 16, not 8):
 //     BC1 RGB (0x41/0x45)           -> ETC2 RGB8, 8 bytes
-//     BC1 RGBA (0x42/0x46)          -> none in Fase 1 (needs RGB8A1)
-//     BC2 (0x43/0x47)               -> none in Fase 1 (ETC2 RGBA8, Fase 2)
+//     BC1 RGBA (0x42/0x46)          -> none (needs RGB8A1, deferred)
+//     BC2 (0x43/0x47)               -> ETC2 RGBA8, 16 bytes (Fase 2)
 //     BC3 (0x44/0x48)               -> ETC2 RGBA8, 16 bytes
-//     BC4 (0x49/0x4a, R only)       -> none in Fase 1 (EAC R11, Fase 2)
-//     BC5 (0x4b/0x4c, RG only)      -> none in Fase 1 (EAC RG11, Fase 2)
-//     BC7 (0x4d/0x4e)               -> none in Fase 1 (ASTC 4x4, Fase 3)
+//     BC4 UNORM (0x49, R only)     -> EAC R11, 8 bytes (Fase 2)
+//     BC4 SNORM (0x4a, R only)     -> none (EAC SNORM needs its own encoder)
+//     BC5 UNORM (0x4b, RG only)    -> EAC RG11, 16 bytes (Fase 2)
+//     BC5 SNORM (0x4c, RG only)    -> none (EAC SNORM needs its own encoder)
+//     BC7 (0x4d/0x4e)               -> none (ASTC 4x4, Fase 3)
 //     BC6H (0x4f/0x50, HDR float)   -> none, always CPU decode
 // Vulkan formats the host uploads the result as: ETC2
 // VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK / _SRGB_BLOCK,
@@ -84,10 +91,10 @@
 enum nvn_tex_transcode_dst {
     NVN_TEX_DST_NONE = 0,  // no transcode: CPU decode as today
     NVN_TEX_DST_ETC2_RGB,  // BC blocks -> ETC2 RGB8 blocks, 8 bytes each
-    NVN_TEX_DST_ETC2_RGB_A1, // BC blocks -> ETC2 RGB8A1 blocks, 8 bytes each (Fase 2)
+    NVN_TEX_DST_ETC2_RGB_A1, // BC blocks -> ETC2 RGB8A1 blocks, 8 bytes each (deferred: no encoder)
     NVN_TEX_DST_ETC2_RGBA, // BC blocks -> ETC2 RGBA8 blocks, 16 bytes each
-    NVN_TEX_DST_EAC_R,    // BC blocks -> EAC R11 blocks, 8 bytes each (Fase 2)
-    NVN_TEX_DST_EAC_RG,   // BC blocks -> EAC RG11 blocks, 16 bytes each (Fase 2)
+    NVN_TEX_DST_EAC_R,    // BC blocks -> EAC R11 UNORM blocks, 8 bytes each (Fase 2; SNORM stays CPU)
+    NVN_TEX_DST_EAC_RG,   // BC blocks -> EAC RG11 UNORM blocks, 16 bytes each (Fase 2; SNORM stays CPU)
     NVN_TEX_DST_ASTC_RGBA, // BC blocks -> ASTC 4x4 RGBA blocks, 16 bytes each (Fase 3)
 };
 
@@ -110,13 +117,16 @@ nvn_tex_transcode_dst_bpb(enum nvn_tex_transcode_dst dst) {
 // when the format is not BC at all (BC6H: HDR, no LDR target).
 static inline enum nvn_tex_transcode_dst
 nvn_tex_transcode_dst(int format, int has_astc, int has_etc2) {
-    (void)has_astc; // Fase 1 has no ASTC encoder: ETC2 is the only target.
+    (void)has_astc; // Fase 2 has no ASTC encoder: ETC2/EAC is the only target.
                     // Fase 3 revisits this for the 16-byte formats.
     if (!has_etc2) return NVN_TEX_DST_NONE;
     switch (format) {
     case 0x41: case 0x45: return NVN_TEX_DST_ETC2_RGB;  // BC1 RGB, 8 bytes
+    case 0x43: case 0x47: return NVN_TEX_DST_ETC2_RGBA; // BC2, 16 bytes (same path as BC3)
     case 0x44: case 0x48: return NVN_TEX_DST_ETC2_RGBA; // BC3, 16 bytes
-    default: return NVN_TEX_DST_NONE; // BC1 RGBA (needs RGB8A1), BC2, BC4/BC5, BC7, BC6H, non-BC
+    case 0x49: return NVN_TEX_DST_EAC_R;   // BC4 UNORM, 8 bytes
+    case 0x4b: return NVN_TEX_DST_EAC_RG;  // BC5 UNORM, 16 bytes
+    default: return NVN_TEX_DST_NONE; // BC1 RGBA (needs RGB8A1), BC4/BC5 SNORM (needs EAC SNORM), BC7, BC6H, non-BC
     }
 }
 
