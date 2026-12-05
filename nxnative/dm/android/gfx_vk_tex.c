@@ -11,6 +11,57 @@
 #include <string.h>
 #include <math.h>
 #include "../gfx/tex/nvn_bc.h"
+#include "../gfx/tex/nvn_transcode.h"
+
+// The transcode helpers (defined here, at the top of the file, not after vk_fmt()): the gate, the destination
+// table, the destination VkFormat, its support probe, and the resolve vk_fmt() calls. They live here because
+// every test harness that cuts this file takes a slice starting below (bc_decode, texture_backing_format,
+// srgb_twin, img_new...): a helper defined between two of those slices would be compiled by a harness that
+// does not know its types (nvn_transcode.h, V). vk_fmt() calls tex_transcode_resolve() below; it is defined
+// here, so no forward declaration is needed.
+// Whether the host transcodes BC textures to ETC2/EAC at upload (DM_VK_TEX_TRANSCODE, start-up; settings.tsv).
+// Read once, like DM_VK_BC_DRAW / DM_VK_UBWC: vk_fmt() caches the resolution per format anyway, so a change
+// after the first texture of a format resolves needs a restart to apply (env.txt is read at launch).
+static int transcode_on(void) { static int v = -1; if (v < 0) { const char *e = getenv(NVN_TEX_TRANSCODE_ENV); v = e && atoi(e) != 0; } return v; }
+// The transcode destination for one NVN format on this device (setting on, no BC, destination mapped):
+// NVN_TEX_DST_NONE when there is none. Pure except for the setting read and V's feature flags, so the
+// test harness can exercise it with a fixture getenv and a fake V (tests/test_bc_transcode.py).
+static enum nvn_tex_transcode_dst tex_transcode_dst_for(int f) {
+    if (!transcode_on() || V.has_bc) return NVN_TEX_DST_NONE;
+    return nvn_tex_transcode_dst(f, V.has_astc, V.has_etc2);
+}
+// The ETC2/EAC VkFormat a destination is uploaded as (sRGB sources take the _SRGB_BLOCK twin: the view does
+// the conversion, as bc_decode() preserves sRGB bytes). VK_FORMAT_UNDEFINED for a destination with no VkFormat
+// wired yet (EAC/ASTC: Fase 2/3, when nvn_tex_transcode_dst() returns them).
+static VkFormat tex_dst_format(enum nvn_tex_transcode_dst dst, int srgb) {
+    switch (dst) {
+    case NVN_TEX_DST_ETC2_RGB: return srgb ? VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK : VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK;
+    case NVN_TEX_DST_ETC2_RGBA: return srgb ? VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK : VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK;
+    default: return VK_FORMAT_UNDEFINED;
+    }
+}
+// Whether the device can sample a format and copy into it (the two usages a transcoded image needs).
+// Asked once per destination format: the answer does not change during a run.
+static int tex_dst_supported(VkFormat vk) {
+    static VkFormat seen[8]; static int ok[8]; static int n;
+    for (int i = 0; i < n; i++) if (seen[i] == vk) return ok[i];
+    VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, vk, &fp);
+    int good = (fp.optimalTilingFeatures & (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) == (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT);
+    if (n < 8) { seen[n] = vk; ok[n] = good; n++; }
+    return good;
+}
+// Resolve a BC format to its transcode destination (1) or leave it for CPU decode (0).
+// The decision is frozen per format by vk_fmt()'s g_fmt cache, like the decode is.
+static int tex_transcode_resolve(int f, vkfmt_t *o) {
+    enum nvn_tex_transcode_dst dst = tex_transcode_dst_for(f);
+    if (dst == NVN_TEX_DST_NONE) return 0;
+    int srgb = o->vk == VK_FORMAT_BC1_RGB_SRGB_BLOCK || o->vk == VK_FORMAT_BC1_RGBA_SRGB_BLOCK || o->vk == VK_FORMAT_BC2_SRGB_BLOCK || o->vk == VK_FORMAT_BC3_SRGB_BLOCK || o->vk == VK_FORMAT_BC7_SRGB_BLOCK;
+    VkFormat vk = tex_dst_format(dst, srgb);
+    if (vk == VK_FORMAT_UNDEFINED) return 0; // destination with no VkFormat wired yet (Fase 2/3): CPU decode
+    if (!tex_dst_supported(vk)) { VKLOG("[RED] texture format %#x: the device cannot sample the transcode destination VkFormat %d: decoded on the CPU", f, vk); return 0; }
+    o->vk = vk; o->bpb = (uint8_t)nvn_tex_transcode_dst_bpb(dst); o->transcoded = 1;
+    return 1; // compressed stays 1, dec stays 0: the image holds destination blocks
+}
 
 int nvn_dirty_since_span(const void *span, const void *addr, size_t len, uint64_t stamp);
 const void *nvn_dirty_span(const void *addr, size_t len);
@@ -127,9 +178,12 @@ const vkfmt_t *vk_fmt(int f) {
             o->is_int = e.kind == K_INT || e.kind == K_SINT; o->is_sint = e.kind == K_SINT; o->kind = 1;
             o->swz = (VkComponentMapping){VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, e.noalpha ? VK_COMPONENT_SWIZZLE_ONE : VK_COMPONENT_SWIZZLE_IDENTITY};
             if (o->compressed && o->vk >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && o->vk <= VK_FORMAT_BC7_SRGB_BLOCK && !V.has_bc) {
-                // no BC on the device (the Adreno 618 / 619 drivers of 2021, 512.530): an uncompressed image the CPU decodes into (bc_decode), 4 to 8 times the memory
-                VkFormat bc = o->vk; bc_target(o); o->compressed = 0;
-                VKLOG("texture format %#x (VkFormat %d): the device has no BC textures, decoded on the CPU into VkFormat %d", f, bc, o->vk);
+                // no BC on the device (the Adreno 618 / 619 drivers of 2021, 512.530): an uncompressed image the CPU decodes into (bc_decode), 4 to 8 times the memory,
+                // or a transcoded ETC2/EAC image where DM_VK_TEX_TRANSCODE is on and the device samples the destination (tex_transcode_resolve)
+                VkFormat bc = o->vk;
+                if (tex_transcode_resolve(f, o)) VKLOG("texture format %#x (VkFormat %d): the device has no BC textures, transcoded on upload into VkFormat %d", f, bc, o->vk);
+                else { bc_target(o); o->compressed = 0;
+                    VKLOG("texture format %#x (VkFormat %d): the device has no BC textures, decoded on the CPU into VkFormat %d", f, bc, o->vk); }
             }
             if (o->vk >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && o->vk <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK && !V.has_astc) {
                 o->kind = 0;   // said once per format: these textures went missing with nothing in the log
@@ -242,7 +296,7 @@ static vkimg_t *img_new(const tex_t *t, const vkfmt_t *f) {
     im->w = d->width ? d->width : 1; im->h = d->target == 0 || d->target == 3 ? 1 : (d->height ? d->height : 1);
     im->d = d->target == 2 ? (d->depth ? d->depth : 1) : 1; im->layers = layers_of(d);
     im->levels = d->levels ? d->levels : 1; im->samples = d->samples > 1 ? d->samples : 1; im->target = d->target; im->nvn_format = d->format;
-    im->fmt = f->vk; im->vtype = vtype_of(d->target); im->aspect = aspect_of(f);
+    im->fmt = f->vk; im->transcoded = f->transcoded; im->vtype = vtype_of(d->target); im->aspect = aspect_of(f);
     VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, f->vk, &fp);
     VkImageUsageFlags u = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
