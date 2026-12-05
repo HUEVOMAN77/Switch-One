@@ -69,11 +69,13 @@ import com.nx.android.domain.GameProfileStatus
 import com.nx.android.domain.GAME_FILE_EXTENSIONS
 import com.nx.android.domain.GameRead
 import com.nx.android.domain.GameStatus
+import com.nx.android.domain.InertControls
 import com.nx.android.domain.LibraryLogic
 import com.nx.android.domain.Ported
 import com.nx.android.app.AppActions
 import com.nx.android.core.ui.LocalAppLocale
 import com.nx.android.core.ui.components.CapsuleButton
+import com.nx.android.core.ui.components.ComingSoonChip
 import com.nx.android.core.ui.components.Hint
 import com.nx.android.feature.filepicker.PickerMode
 import com.nx.android.feature.filepicker.PickerRequest
@@ -474,7 +476,14 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
                 ConfigRow(stringResource(R.string.builds_experimental), cfg.experimental) { cfg = cfg.copy(experimental = it); lib.setConfig(f, cfg) }
                 ConfigRow(stringResource(R.string.damaged_allow), cfg.allowDamaged) { cfg = cfg.copy(allowDamaged = it); lib.setConfig(f, cfg) }
                 Hint(stringResource(R.string.damaged_allow_hint), size = 11.sp)
-                ConfigRow(stringResource(R.string.tex_transcode_allow), cfg.textureTranscode) { cfg = cfg.copy(textureTranscode = it); lib.setConfig(f, cfg) }
+                // Fase 5 de la misión: la transcodificación se pide en
+                // el port pero el host todavía no tiene transcodificador
+                // (nvn_bc_transcode devuelve -1), así que el interruptor
+                // se muestra deshabilitado y con el chip, sin borrar el
+                // valor guardado.
+                val texTranscodeEnabled = InertControls.isEnabled(InertControls.TEX_TRANSCODE)
+                ConfigRow(stringResource(R.string.tex_transcode_allow), cfg.textureTranscode,
+                    enabled = texTranscodeEnabled, showComingSoon = !texTranscodeEnabled) { cfg = cfg.copy(textureTranscode = it); lib.setConfig(f, cfg) }
                 Hint(stringResource(R.string.tex_transcode_allow_hint), size = 11.sp)
                 AliasRow(cfg.aliasHeadroom) { cfg = cfg.copy(aliasHeadroom = it); lib.setConfig(f, cfg) }
                 Hint(stringResource(R.string.builds_alias_hint), size = 11.sp)
@@ -805,11 +814,22 @@ private fun statusLabel(s: GameStatus): String = when (s) {
     GameStatus.DONE -> stringResource(R.string.common_done)
 }
 
+/**
+ * Una opción de portado con su casilla. `enabled = false` la muestra
+ * deshabilitada (la casilla no responde); `showComingSoon` pone el chip
+ * "Próximamente" junto a la etiqueta (Fase 5 de la misión: el ajuste se
+ * guarda pero el host todavía no lo lee, sin borrar el valor guardado).
+ */
 @Composable
-private fun ConfigRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = checked, onCheckedChange = onChange)
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+private fun ConfigRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit,
+                      enabled: Boolean = true, showComingSoon: Boolean = false) {
+    Row(verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Checkbox(checked = checked, onCheckedChange = onChange, enabled = enabled)
+        Text(label, style = MaterialTheme.typography.bodyMedium,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant)
+        if (showComingSoon) ComingSoonChip()
     }
 }
 
