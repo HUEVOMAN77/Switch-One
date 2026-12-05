@@ -226,7 +226,7 @@
     <string name="phantom_notifications_on">Activen las notificaciones</string>
     <string name="phantom_notifications_off">Las notificaciones de la app están apagadas: escriban el código abajo, con la pantalla dividida entre Ajustes y la app.</string>
     <string name="phantom_channel">Corrección del límite de procesos secundarios</string>
-    <string name="phantom_notify_title">nx2android: Vinculación de depuración inalámbrica</string>
+    <string name="phantom_notify_title">Switch One: Vinculación de depuración inalámbrica</string>
     <string name="phantom_notify_code">Escriban el código de Ajustes › Depuración inalámbrica › Vincular dispositivo con código de vinculación. Mantengan esa ventana abierta.</string>
     <string name="phantom_code_action">Escribir código</string>
     <string name="phantom_step_pairing">Vinculando…</string>

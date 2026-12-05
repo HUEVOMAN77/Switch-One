@@ -174,7 +174,7 @@
     <string name="phantom_notifications_on">打开通知</string>
     <string name="phantom_notifications_off">本应用的通知已关闭：请在下方输入配对码，并把设置与本应用分屏显示。</string>
     <string name="phantom_channel">子进程限制修复</string>
-    <string name="phantom_notify_title">nx2android：无线调试配对</string>
+    <string name="phantom_notify_title">Switch One：无线调试配对</string>
     <string name="phantom_notify_code">输入 设置 › 无线调试 › 用配对码配对设备 中的 6 位配对码。请保持该窗口打开。</string>
     <string name="phantom_code_action">输入配对码</string>
     <string name="phantom_step_pairing">正在配对…</string>
@@ -214,7 +214,7 @@
     <string name="set_view_guide">查看</string>
     <string name="set_show_guide_hint">首次运行时的六页指南：如何使用 Switch One</string>
     <string name="oss_notice_title">免费开源声明</string>
-    <string name="oss_notice_body">本应用（nx2Arm）是 GPL-3.0-or-later 协议下的自由软件，源码公开在 GitHub 上。\n\n任何人都可以在遵守该协议（并附源码）的前提下转发它；从仓库下载不需要任何费用。\n\n如果你是花钱购买的，请立即联系卖家退款退货。</string>
+    <string name="oss_notice_body">本应用（Switch One）是 GPL-3.0-or-later 协议下的自由软件，源码公开在 GitHub 上。\n\n任何人都可以在遵守该协议（并附源码）的前提下转发它；从仓库下载不需要任何费用。\n\n如果你是花钱购买的，请立即联系卖家退款退货。</string>
     <string name="oss_notice_ok">我知道了</string>
     <string name="oss_notice_repo">查看仓库</string>
     <string name="driver_section">驱动</string>
@@ -825,7 +825,7 @@
     <string name="faq_title">常见问题</string>
     <string name="faq_empty">这一页的内容没读出来，重开一下 App 再看看。</string>
     <string name="app_faq">常见问题</string>
-    <string name="faq_github_name">nx2Arm · GitHub</string>
+    <string name="faq_github_name">Switch One · GitHub</string>
     <string name="faq_github_hint">开源仓库。解决不了的问题在这里开个 issue，把日志贴进去。</string>
     <string name="faq_github_action">问题反馈</string>
     <!-- 内置 Agent -->
