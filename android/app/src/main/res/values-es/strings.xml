@@ -1,15 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- COMPLETO Lotes 1-5 — nx2Arm (zFitness/nx2androidX, rama arm)
-     Traducción a español latino neutro (ustedes, sin vosotros, sin vos).
-     Lote 1: app_*, common_*, onb_*, set_*, env_* (130 cadenas).
-     Lote 2: main_*, port_*, runner_*, phantom_*, oss_* (59 cadenas).
-     Lote 3: driver_*, fg_*, drawer_*, hud_*, editor_*, game_* (124 cadenas).
-     Lote 4: builds_* (86), lib_* (190), fw_* (9), profiles_* (16), save_pkg_* (5) — 306 cadenas.
-     Lote 5: build_* (2), shortcut_* (3), export_notification_* (3),
-     picker_* (7), storage_* (18), update_* (9), runtime_* (11),
-     crash_* (5), pad_* (34) + app_pad_center_connected (1), ui_nav_* (3),
-     faq_* (6), agent_* (174),
-     lib_* restantes (4), common_edit (1) — 282 cadenas.
+<!-- Traducción a español latino neutro (ustedes, sin vosotros, sin vos).
      Total: 1569 cadenas (1569 en inglés y 1569 en español).
      Fuente: android/app/src/main/res/values/strings.xml (rama arm).
      Las claves, los placeholders (%1$s / %1$d) y los escapes se
