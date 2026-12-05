@@ -4,8 +4,10 @@
 # runs the generator; this test fails when the prose still states the old numbers.
 # It covers what tests/test_docs_tables.py does not: docs/UPSTREAM_PROFILES.md
 # states its counts in a sentence (no count: slot, no generator writes it), and
-# README.md states its playable numbers in a sentence and a hand-kept table
-# (no count: slots, no generator markers), so both drifted silently before.
+# README.md states its playable numbers in a sentence (with count: slots, which
+# the generator fills) above a generated table, so this test reads the sentence
+# with the slot markup stripped and still checks its numbers against the
+# checklist. Before Fase 7 both drifted silently: no slots, no markers.
 import re, sys, unittest
 from pathlib import Path
 
@@ -58,7 +60,10 @@ def parse_readme_prose(text):
     marcados como playable … Los otros 29 portados están en wip, experimental o
     boots … y 107 perfiles todavía no tienen port para Android. La tabla trae
     esos 69 más Paper Mario: The Thousand-Year Door … por eso la tabla tiene
-    70 filas.'"""
+    70 filas.' The numbers sit inside count: slots now, so the markup is
+    stripped before the sentence is read; the numbers themselves are what this
+    test checks."""
+    text = re.sub(r'<!--.*?-->', '', text)
     m = re.search(r'(\d+) de (\d+) juegos\*\* están marcados como `playable`', text)
     assert m is not None, 'the playable sentence is not in README.md'
     playable, total = (int(g) for g in m.groups())
