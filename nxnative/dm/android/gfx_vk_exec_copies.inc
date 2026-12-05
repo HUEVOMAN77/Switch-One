@@ -29,7 +29,7 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     if (c->r.width <= 0 || c->r.height < 0 || c->r.depth < 0) { VKRED_ONCE(72, "buffer ↔ texture copy with an invalid extent: skipped"); return; }
     unsigned bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1;
     // A transcoded image holds destination blocks, but the buffer side still holds the guest's BC blocks (source bpb,
-    // from nvn_fmt_bpb). They coincide in Fase 1 (BC1 8->8, BC3 16->16); the two quantities are still kept apart.
+    // from nvn_fmt_bpb). They coincide (BC1/BC4 8->8, BC2/BC3/BC5 16->16); the two quantities are still kept apart.
     unsigned src_bpb = im->transcoded ? (unsigned)nvn_fmt_bpb(c->tex->d.format, NULL, NULL) : f->bpb;
     vkfmt_t bf = *f; bf.bpb = (uint8_t)src_bpb;   // the buffer side's format: same blocks, source bpb
     uint32_t w = (uint32_t)c->r.width, h = (uint32_t)(c->r.height ? c->r.height : 1), depth = (uint32_t)(c->r.depth ? c->r.depth : 1);
@@ -104,7 +104,9 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
         // The destination is the image's own format (ground truth: vk_fmt already resolved it); recomputing from the caps would be wrong if the
         // setting changed after the image was made.
         enum nvn_tex_transcode_dst tc_dst = im->fmt == VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK || im->fmt == VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK ? NVN_TEX_DST_ETC2_RGB :
-            im->fmt == VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK || im->fmt == VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK ? NVN_TEX_DST_ETC2_RGBA : NVN_TEX_DST_NONE;
+            im->fmt == VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK || im->fmt == VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK ? NVN_TEX_DST_ETC2_RGBA :
+            im->fmt == VK_FORMAT_EAC_R11_UNORM_BLOCK || im->fmt == VK_FORMAT_EAC_R11_SNORM_BLOCK ? NVN_TEX_DST_EAC_R :
+            im->fmt == VK_FORMAT_EAC_R11G11_UNORM_BLOCK || im->fmt == VK_FORMAT_EAC_R11G11_SNORM_BLOCK ? NVN_TEX_DST_EAC_RG : NVN_TEX_DST_NONE;
         uint64_t out_pitch = ((uint64_t)w + bw - 1) / bw * f->bpb;   // destination blocks per row (f->bpb is the destination bpb here)
         uint64_t out_slice = out_pitch * (((uint64_t)h + bh - 1) / bh), out64 = out_slice * depth;
         if (tc_dst == NVN_TEX_DST_NONE || !f->bpb || out64 > SIZE_MAX || span > SIZE_MAX) { VKRED_ONCE(79, "buffer → texture copy of a BC texture: no transcode destination: skipped"); return; }
