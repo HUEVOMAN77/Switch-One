@@ -143,7 +143,19 @@ android {
         // needs no key of its own.
         getByName("debug") { signingConfig = signingConfigs.findByName("nx2android") ?: signingConfigs.getByName("debug") }
         release {
-            isMinifyEnabled = false
+            // R8 solo en release (Fase 3 de la misión): minimiza el código y quita los
+            // recursos res/ sin usar. Debug queda sin minimizar, para que el ciclo de
+            // desarrollo siga rápido y los símbolos legibles. Las keep rules que el juego
+            // necesita viven en proguard-rules.pro (la superficie JNI por nombre: si R8
+            // renombra com.nx.android.game.Native, org.nx2a.GameFiles o los tres métodos
+            // de GameActivity que el host busca por nombre, el juego no arranca).
+            // targetSdk sigue en 28 a propósito y minSdk en 26: R8 no toca ninguno.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             signingConfig = signingConfigs.findByName("nx2android") ?: signingConfigs.getByName("debug")
         }
     }
