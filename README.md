@@ -142,7 +142,7 @@ Un paquete delgado (una forma AppImage sin la cadena de herramientas) es la exce
 
 ### Ruta uno: portear en el teléfono (la recomendada)
 
-1. **Instalá la app:** compilá la APK en Android Studio desde la rama `es-latino` de este repositorio, o descargá la APK de las [Releases](https://github.com/HUEVOMAN77/nx2androidX/releases) si hay una publicada, e instalala con el instalador del sistema.
+1. **Instalá la app:** compilá la APK en Android Studio desde la rama `arm` de este repositorio, o descargá la APK de las [Releases](https://github.com/HUEVOMAN77/nx2androidX/releases) si hay una publicada, e instalala con el instalador del sistema.
 2. **Primer arranque:** caminá la configuración inicial (acceso al almacenamiento → entorno → claves → listo); el paso del entorno descarga y descomprime unos 700 MB.
 3. **Pestaña Compilaciones:** tocá **Elegir un archivo de juego**, elegí el juego base (las actualizaciones y el DLC que están junto a él se empaquetan solos), y tocá **Iniciar porteo**. El porteo corre en segundo plano; la barra de notificaciones muestra el progreso.
 4. **Pestaña Biblioteca:** cuando el porteo termina, el paquete de datos está en la Biblioteca; tocá **Ejecutar** y jugá.
