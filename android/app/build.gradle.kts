@@ -87,7 +87,7 @@ android {
     // compila aquí: lo construye nxnative/dm/android/build.py --play (un
     // libdmhost.so por juego) y la app lo carga por ruta absoluta en :play.
     // Sin versión de CMake fijada: Android Studio usa la que tiene instalada;
-    // fijar una que Edward no tenga rompería su compilación.
+    // fijar una que no esté instalada rompería la compilación.
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
