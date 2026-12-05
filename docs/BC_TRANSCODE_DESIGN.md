@@ -431,8 +431,8 @@ no romper el dibujo dentro de la textura.
 | 0x4a | BC4 SNORM | 8 | EAC R11 SNORM (`VK_FORMAT_EAC_R11_SNORM_BLOCK`) | 8 | — | 16 | Igual |
 | 0x4b | BC5 UNORM | 16 | EAC RG11 (`VK_FORMAT_EAC_R11G11_UNORM_BLOCK`) | 16 | ASTC 4×4 RGBA | 16 | Ambos conservan bpb |
 | 0x4c | BC5 SNORM | 16 | EAC RG11 SNORM (`VK_FORMAT_EAC_R11G11_SNORM_BLOCK`) | 16 | ASTC 4×4 RGBA | 16 | Igual |
-| 0x4d, 0x4e | BC7 (+SRGB) | 16 | ETC2 RGBA8 (con pérdida de calidad frente a BC7) | 16 | **ASTC 4×4 RGBA (preferido)** | 16 | Fase 3: ASTC es el destino de calidad |
-| 0x4f, 0x50 | BC6H UFLOAT/SFLOAT | 16 | — | — | — | — | **Siempre CPU decode (HDR)** |
+| 0x4d, 0x4e | BC7 (+SRGB) | 16 | ETC2 RGBA8 (con pérdida de calidad frente a BC7) | 16 | **ASTC 4×4 RGBA (preferido)** | 16 | Fase 3 (hecha): ASTC es el destino |
+| 0x4f, 0x50 | BC6H UFLOAT/SFLOAT | 16 | — | — | **ASTC 4×4 HDR SFLOAT** | 16 | Fase 3 (hecha): ASTC HDR; el gate exige `textureCompressionASTC_HDR` |
 
 - sRGB: el destino usa su variante `_SRGB_BLOCK` cuando el origen es SRGB;
   la vista hace la conversión, igual que hoy hace `bc_decode()` (los bytes
@@ -441,10 +441,13 @@ no romper el dibujo dentro de la textura.
 - Memoria: BC1 → ETC2 RGB mantiene 4 bpp (igual que BC1, frente a 32 bpp
   de RGBA8); BC3 → ETC2 RGBA mantiene 8 bpp; ASTC 4×4 = 8 bpp. El texto
   comprimido sigue comprimido.
-- BC6H queda fuera por diseño (HDR, sin destino LDR): `nvn_tex_transcode_
-  format_ok()` ya lo excluye y `bc_target()` lo decodifica a RGBA16F. Un
-  destino ASTC HDR existe en Vulkan, pero el path del host es LDR; abrirlo
-  es una decisión de la Fase 3, no de esta nota.
+- BC6H ya no queda fuera: la Fase 3 abrió el path ASTC HDR (decisión que esta nota dejaba abierta).
+  `nvn_tex_transcode_dst()` devuelve ASTC para BC6H cuando el dispositivo tiene ASTC, y el gate
+  (`tex_transcode_dst_for`) exige además `textureCompressionASTC_HDR`; sin él, BC6H sigue en CPU
+  decode a RGBA16F. Limitación del formato, no del wrapper: ASTC HDR no representa valores negativos
+  (sus endpoints LNS son sin signo), así que astcenc los clamp a 0 — un BC6H SFLOAT con texels negativos
+  pierde esos valores (los demás canales sobreviven exactos); en la práctica los negativos en contenido
+  HDR de juegos son raros y pequeños. `bc_target()` sigue decodificando a RGBA16F cuando no hay transcode.
 - La tabla de arriba es la que la Fase 1 implementa. **Revisión obligada
   del stub**: `nvn_tex_transcode_target()` hoy devuelve ASTC primero para
   todo; con esta tabla, la elección es por formato, no global. La Fase 1
@@ -460,6 +463,13 @@ no romper el dibujo dentro de la textura.
   vendoreado. `copy_b2t()` deriva el destino del formato de la imagen, así
   que las copias buffer → textura de BC4/BC5 transcodificadas también
   funcionan (Fase 1 solo conocía los destinos ETC2).
+- **Fase 3 (hecha):** la tabla ya cubre BC7 → ASTC 4x4 LDR (UNORM/SRGB) y BC6H → ASTC 4x4 HDR
+  SFLOAT, con astcenc 6.0.0 vendoreado (`nxnative/dm/third_party/astcenc/`, wrapper `nvn_astc.cpp`,
+  contextos cacheados por perfil, preset `ASTCENC_PRE_FASTEST`). El gate exige `textureCompressionASTC_HDR`
+  para BC6H. Dos filas de la tabla quedan en CPU decode: BC4/BC5 SNORM (sin encoder EAC SNORM) y BC1
+  RGBA (sin encoder ETC2 RGB8A1). `copy_b2t()` deriva el destino ASTC del formato de la imagen, así que
+  las copias buffer → textura de BC7/BC6H transcodificadas también funcionan. Benchmark medido en host
+  (§8): BC7 3.5 Mpx/s, BC6H 0.7 Mpx/s; la mitigación del coste de BC6H es la caché de la Fase 4.
 
 ## 5. Riesgos abiertos
 
@@ -559,7 +569,7 @@ Licencias verificadas en las fuentes reales (no de memoria) el 2026-12-05:
 | Encoder | Licencia verificada | Origen | Para qué |
 |---|---|---|---|
 | **etcpak 2.1** | **BSD-3-Clause** (Copyright 2013-2022, Bartosz Taudul; texto de la licencia citado en los `COPYRIGHT.txt` de Godot y en terceros avisos) | https://github.com/wolfpld/etcpak | ETC2/EAC (Fase 1/2) |
-| **astcenc** | **Apache-2.0** (ARM-software/astc-encoder; relicenciado en enero de 2020 desde la EULA de Arm; última estable 3.3 / 2.5; builds `astcenc-neon`) | https://github.com/ARM-software/astc-encoder | ASTC 4×4 LDR/HDR (Fase 3) |
+| **astcenc 6.0.0** | **Apache-2.0** (ARM-software/astc-encoder, head `a16dfe1`; `LICENSE.txt` leído en la Fase 3, no de memoria) | https://github.com/ARM-software/astc-encoder | ASTC 4×4 LDR/HDR (Fase 3) |
 | **Basis Universal** | **Apache-2.0** (BinomialLLC/basis_universal; transcoder en un solo `.cpp` sin dependencias de terceros) | https://github.com/BinomialLLC/basis_universal | Transcodificador BC→ASTC/ETC2 (candidato principal) |
 
 Matices honestos:
@@ -579,6 +589,11 @@ Matices honestos:
   Para usarlo por bloque hace falta un contexto persistente y una imagen
   scratch 4×4 por bloque, con benchmark obligatorio (Fase 3). Es el
   encoder de referencia de ASTC y el único con soporte HDR serio (BC6H).
+  Verificado en la Fase 3: versión 6.0.0, C++20 obligatorio, NEON en
+  `astcenc_vecmathlib_neon_4.h`, preset `ASTCENC_PRE_FASTEST` en el wrapper
+  `nvn_astc.cpp` (un contexto cacheado por perfil: LDR, LDR_SRGB, HDR).
+  Limitación medida: ASTC HDR no representa valores negativos (endpoints
+  LNS sin signo), así que astcenc los clamp a 0 (ver §4, BC6H).
 - **Basis Universal (recomendación principal para el motor de transcode)**:
   su transcoder v2.5 lee archivos `.DDS` en BC1-7 y transcodifica a ASTC
   LDR 4×4 (casi sin pérdida) y a ETC1/2 en tiempo real — es decir, ya hace
@@ -641,6 +656,14 @@ del juego (contador FPS de la app).
   framerate en una escena cargada. Gate: la transcodificación no debe
   empeorar el framerate de forma inaceptable; si el encode en frío es lento,
   la caché debe amortizarlo en el segundo arranque.
+- **Fase 3** (medido en host, `tests/bench_bc_astc.py`, AMD EPYC 9D25 x86_64 AVX2, vCPU compartido):
+  end-to-end `nvn_bc_transcode()` con `ASTCENC_PRE_FASTEST`: BC7 → ASTC LDR 4.5 µs/bloque (3.5 Mpx/s;
+  una textura 1024×1024 cuesta ~300 ms); BC6H → ASTC HDR 22.6 µs/bloque (0.7 Mpx/s; 1024×1024 cuesta
+  ~1.5 s). El decode bcdec es 0.3 µs/bloque (BC7) y 2.3–3.3 µs/bloque (BC6H): el encode domina. El alloc
+  del contexto HDR cuesta ~53 ms la primera vez, una sola vez por perfil y por arranque. Son números de
+  host, no del teléfono: el teléfono corre ARM64 NEON y sus números serán distintos; el benchmark en
+  dispositivo real es Fase 4. Mitigación del coste de BC6H: es una sola vez por subida (no por frame) y
+  la caché de la Fase 4 lo amortiza entre arranques; no hay preset más ligero que FASTEST.
 - Números de referencia (no del teléfono): etcpak ETC2 single-thread 356
   Mpx/s (Ryzen 7950X) / 101 Mpx/s (M3 Max); BC7 12.1 / 5.47 Mpx/s. Son
   números de escritorio; en ARM64 no hay números hasta la Fase 4.
@@ -658,10 +681,12 @@ del juego (contador FPS de la app).
   BC2 → ETC2 RGBA8, BC4 UNORM → EAC R11, BC5 UNORM → EAC RG11 (etcpak);
   BC4/BC5 SNORM quedan en CPU decode (el EAC de etcpak es UNORM-only) y
   BC1 RGBA sigue esperando un encoder RGB8A1.
-- **Fase 3** — BC6H/BC7 → ASTC: astcenc vendoreado; BC7 → ASTC 4×4;
-  BC6H → ASTC HDR solo si el host gana un path HDR (hoy LDR-only: lo
-  probable es que BC6H quede en CPU decode — decisión abierta, no
-  prometida). Benchmark obligatorio.
+- **Fase 3** — BC6H/BC7 → ASTC: astcenc 6.0.0 vendoreado; BC7 → ASTC 4×4 LDR (UNORM/SRGB);
+  BC6H → ASTC 4×4 HDR (SFLOAT), con gate que exige `textureCompressionASTC_HDR` para BC6H.
+  Decisión cerrada (la nota la dejaba abierta): BC6H sí va a ASTC HDR. Limitación documentada:
+  ASTC HDR no representa valores negativos (clamp a 0). Benchmark obligatorio hecho (§8):
+  BC7 3.5 Mpx/s, BC6H 0.7 Mpx/s en host; mitigación, la caché de la Fase 4. Tests: roundtrip
+  BC7/BC6H con decodificador independiente (texcomp ASTC/HDR), gating y fallback (25 tests).
 - **Fase 4** — Caché (hash de contenido + formato destino + versión del
   encoder, en la carpeta de caché del paquete, reutilizando el patrón del
   pipeline cache versionado) + benchmark en Mali/Dimensity real.
@@ -697,6 +722,7 @@ del juego (contador FPS de la app).
   `android/app/src/main/cpp/jni_vkprobe.c:377` (sonda ETC2),
   `values-es/strings.xml:1592-1599` (predict + toggle + hint).
 - Licencias: etcpak (BSD-3-Clause, wolfpld/etcpak; GitHub: "Other
-  (NOASSERTION)" — leer `LICENSE.txt` en la Fase 1), astcenc (Apache-2.0,
-  ARM-software/astc-encoder, última estable 3.3/2.5), Basis Universal
-  (Apache-2.0, BinomialLLC/basis_universal, transcoder `.DDS` v2.5).
+  (NOASSERTION)" — leer `LICENSE.txt` en la Fase 1), astcenc 6.0.0
+  (Apache-2.0, ARM-software/astc-encoder, head `a16dfe1`, `LICENSE.txt`
+  leído en la Fase 3), Basis Universal (Apache-2.0,
+  BinomialLLC/basis_universal, transcoder `.DDS` v2.5).
