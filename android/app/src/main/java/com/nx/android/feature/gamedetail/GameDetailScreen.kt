@@ -100,6 +100,7 @@ import com.nx.android.domain.ControlProfileJson
 import com.nx.android.domain.GameAction
 import com.nx.android.domain.GamepadMapping
 import com.nx.android.domain.GamepadSettings
+import com.nx.android.domain.InertControls
 import com.nx.android.domain.PhysicalButton
 import com.nx.android.domain.TextureTranscodePolicy
 import com.nx.android.domain.TouchButton
@@ -224,6 +225,7 @@ import com.nx.android.domain.playback.RunOptionsSnapshot
 import com.nx.android.app.AppActions
 import com.nx.android.core.ui.LocalAppLocale
 import com.nx.android.core.ui.components.CapsuleButton
+import com.nx.android.core.ui.components.ComingSoonChip
 import com.nx.android.core.ui.components.Hint
 import com.nx.android.feature.filepicker.PickerMode
 import com.nx.android.feature.filepicker.PickerRequest
@@ -3948,6 +3950,12 @@ private fun ControlsSection(
     // un mando se conecta o se desconecta (el perfil no se toca).
     var gamepads by remember { mutableStateOf(GamepadProbe.connected(context)) }
     val hasGyro = remember { GamepadProbe.hasGyroscope(context) }
+    // Fase 5 de la misión: el mapeo, la zona muerta, la sensibilidad, la
+    // vibración y el giroscopio se guardan pero el host todavía no los
+    // lee (el propio aviso controls_host_hint lo dice), así que todos
+    // los controles de esta sección se muestran deshabilitados y con el
+    // chip, sin borrar los valores guardados.
+    val gamepadEnabled = InertControls.isEnabled(InertControls.GAMEPAD)
     var selectedButton by remember { mutableStateOf(TouchButton.A) }
     var mappingConflict by remember { mutableStateOf<GameAction?>(null) }
     DisposableEffect(context) {
@@ -4060,8 +4068,12 @@ private fun ControlsSection(
                 modifier = Modifier.weight(1f))
         }
         // ---- El mando Bluetooth ----
-        Text(locale.str(R.string.controls_gamepad_title),
-            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(locale.str(R.string.controls_gamepad_title),
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (!gamepadEnabled) ComingSoonChip()
+        }
         Hint(locale.str(R.string.controls_gamepad_hint), size = 11.sp)
         if (gamepads.isEmpty()) {
             Hint(locale.str(R.string.controls_gamepad_none), size = 11.sp)
@@ -4095,7 +4107,8 @@ private fun ControlsSection(
                         }
                     }
                 },
-                fallback = PhysicalButton.label(GamepadMapping.defaultKeyFor(action)))
+                fallback = PhysicalButton.label(GamepadMapping.defaultKeyFor(action)),
+                enabled = gamepadEnabled)
         }
         QuietButton(locale.str(R.string.controls_gamepad_reset),
             onClick = {
@@ -4103,7 +4116,8 @@ private fun ControlsSection(
                 onUpdateProfile(profile.copy(
                     gamepad = profile.gamepad.copy(mapping = profile.gamepad.mapping.reset())))
             },
-            modifier = Modifier.fillMaxWidth())
+            modifier = Modifier.fillMaxWidth(),
+            enabled = gamepadEnabled)
         PickRow(locale.str(R.string.controls_gamepad_dead_zone),
             DEAD_ZONE_OPTIONS.map { it.toString() to "$it %" },
             profile.gamepad.deadZonePercent.toString(),
@@ -4113,7 +4127,8 @@ private fun ControlsSection(
                         ?: GamepadSettings.DEFAULT_DEAD_ZONE_PERCENT)))
             },
             fallback = "${GamepadSettings.DEFAULT_DEAD_ZONE_PERCENT} %",
-            hint = locale.str(R.string.controls_gamepad_dead_zone_hint))
+            hint = locale.str(R.string.controls_gamepad_dead_zone_hint),
+            enabled = gamepadEnabled)
         PickRow(locale.str(R.string.controls_gamepad_stick_scale),
             SENSITIVITY_OPTIONS.map { it.toString() to "$it %" },
             profile.gamepad.stickScalePercent.toString(),
@@ -4121,7 +4136,8 @@ private fun ControlsSection(
                 onUpdateProfile(profile.copy(gamepad = profile.gamepad.copy(
                     stickScalePercent = v.toIntOrNull() ?: 100)))
             },
-            fallback = "100 %")
+            fallback = "100 %",
+            enabled = gamepadEnabled)
         PickRow(locale.str(R.string.controls_gamepad_vibration),
             VIBRATION_LEVELS.map { it.name to locale.str(vibrationString(it)) },
             profile.gamepad.vibration.name,
@@ -4130,14 +4146,16 @@ private fun ControlsSection(
                     vibration = runCatching { VibrationLevel.valueOf(v) }
                         .getOrDefault(VibrationLevel.MEDIUM))))
             },
-            fallback = locale.str(R.string.controls_gamepad_vibration_medium))
+            fallback = locale.str(R.string.controls_gamepad_vibration_medium),
+            enabled = gamepadEnabled)
         if (hasGyro) {
             SwitchRow(locale.str(R.string.controls_gamepad_gyro), profile.gamepad.gyroEnabled,
                 note = locale.str(R.string.controls_gamepad_gyro_hint),
                 onChange = {
                     onUpdateProfile(profile.copy(
                         gamepad = profile.gamepad.copy(gyroEnabled = it)))
-                })
+                },
+                enabled = gamepadEnabled)
             if (profile.gamepad.gyroEnabled) {
                 PickRow(locale.str(R.string.controls_gamepad_gyro_sensitivity),
                     SENSITIVITY_OPTIONS.map { it.toString() to "$it %" },
@@ -4146,7 +4164,8 @@ private fun ControlsSection(
                         onUpdateProfile(profile.copy(gamepad = profile.gamepad.copy(
                             gyroSensitivityPercent = v.toIntOrNull() ?: 100)))
                     },
-                    fallback = "100 %")
+                    fallback = "100 %",
+                    enabled = gamepadEnabled)
             }
         } else {
             Hint(locale.str(R.string.controls_gamepad_no_gyro), size = 11.sp)
@@ -4220,6 +4239,11 @@ private fun AudioSection(
 ) {
     val locale = LocalAppLocale.current
     val audio = profile.audio
+    // Fase 5 de la misión: el volumen se guarda pero el host no tiene
+    // ninguna fila de volumen por juego (el aplicador no lo escribe en
+    // env.txt), así que el control se muestra deshabilitado y con el
+    // chip, sin borrar el valor guardado.
+    val volumeEnabled = InertControls.isEnabled(InertControls.AUDIO_VOLUME)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(locale.str(R.string.audio_title),
             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -4227,18 +4251,22 @@ private fun AudioSection(
         // ---- El volumen de este juego (pasos de 5, de 0 a 100) ----
         Row(verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(locale.str(R.string.audio_volume), modifier = Modifier.weight(1f))
+            Text(locale.str(R.string.audio_volume),
+                color = if (volumeEnabled) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f))
+            if (!volumeEnabled) ComingSoonChip()
             TextButton(onClick = {
                 onUpdateProfile(profile.copy(audio = audio.copy(
                     volumePercent = (audio.volumePercent - AudioSettings.VOLUME_STEP)
                         .coerceIn(AudioSettings.VOLUME_MIN, AudioSettings.VOLUME_MAX))))
-            }) { Text("−") }
+            }, enabled = volumeEnabled) { Text("−") }
             Text("${audio.volumePercent} %")
             TextButton(onClick = {
                 onUpdateProfile(profile.copy(audio = audio.copy(
                     volumePercent = (audio.volumePercent + AudioSettings.VOLUME_STEP)
                         .coerceIn(AudioSettings.VOLUME_MIN, AudioSettings.VOLUME_MAX))))
-            }) { Text("+") }
+            }, enabled = volumeEnabled) { Text("+") }
         }
         Hint(locale.str(R.string.audio_volume_hint), size = 11.sp)
         // ---- Los fotogramas de recuperación del renderizador ----
