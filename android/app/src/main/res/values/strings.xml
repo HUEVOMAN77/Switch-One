@@ -35,6 +35,7 @@
     <string name="common_hint">Hint</string>
     <string name="common_cancelled">Cancelled</string>
     <string name="common_failed">Failed</string>
+    <string name="common_coming_soon">Coming soon</string>
     <string name="common_done">Done</string>
     <string name="common_porting">Porting</string>
     <string name="common_not_ported">Not ported</string>

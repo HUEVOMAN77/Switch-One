@@ -204,7 +204,7 @@ Esto es lo que cambió este fork respecto al proyecto original. Todo lo demás, 
 
 - **Nombre nuevo: Switch One, con el eslogan NATIVE** en letras pequeñas abajo, en menta. El nombre de la app era `nx2arm`.
 - **Paquete nuevo: `com.huevoman77.switchone`.** La app se instala como una app aparte y no pisa la nx2Arm original. Ojo: arranca vacía, hay que hacer la configuración inicial y descomprimir el entorno de nuevo; los datos de la app vieja no se heredan.
-- **Traducción completa a español latino: 1568 cadenas** de la app, más el lanzador. Nada de vosotros ni de vos: ustedes, neutro. El idioma de la app se cambia en Ajustes; el idioma de cada juego se elige en su página de detalle.
+- **Traducción completa a español latino: 1569 cadenas** de la app, más el lanzador. Nada de vosotros ni de vos: ustedes, neutro. El idioma de la app se cambia en Ajustes; el idioma de cada juego se elige en su página de detalle.
 - **Interfaz propia:** fondo índigo casi negro `#0A0A1E` con aurora animada en cian `#22D3EE` y violeta `#8B5CF6`, paneles en índigo `#181830`, acento principal en menta `#72F1AF` y dorado `#EECB6C` del icono.
 - **Logo visible en la interfaz:** el "1" de Switch One mide 40dp en la cabecera principal y 56dp en la configuración inicial, junto a Switch One + NATIVE.
 - **Link de GitHub en la app:** [https://github.com/HUEVOMAN77](https://github.com/HUEVOMAN77) está en Ajustes > Acerca de, última fila, en la esquina inferior derecha. Al tocarlo se abre el perfil en el navegador.

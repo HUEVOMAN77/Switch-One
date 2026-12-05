@@ -10,7 +10,7 @@
      crash_* (5), pad_* (34) + app_pad_center_connected (1), ui_nav_* (3),
      faq_* (6), agent_* (174),
      lib_* restantes (4), common_edit (1) — 282 cadenas.
-     Total: 1568 cadenas (1568 en inglés y 1568 en español).
+     Total: 1569 cadenas (1569 en inglés y 1569 en español).
      Fuente: android/app/src/main/res/values/strings.xml (rama arm).
      Las claves, los placeholders (%1$s / %1$d) y los escapes se
      conservaron tal como están en el original en inglés. -->
@@ -51,6 +51,7 @@
     <string name="common_hint">Consejo</string>
     <string name="common_cancelled">Cancelado</string>
     <string name="common_failed">Falló</string>
+    <string name="common_coming_soon">Próximamente</string>
     <string name="common_done">Listo</string>
     <string name="common_porting">Portando</string>
     <string name="common_not_ported">Sin portar</string>

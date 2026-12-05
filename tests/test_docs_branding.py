@@ -41,7 +41,7 @@ class StringTotals(unittest.TestCase):
                   if loc in ('en', 'es')}
         self.assertEqual(counts['en'], counts['es'],
                          'inglés y español tienen que llevar las mismas claves')
-        self.assertEqual(list(counts.values())[0], 1568,
+        self.assertEqual(list(counts.values())[0], 1569,
                          'el conteo real cambió: actualizá el encabezado y este test')
         header = STRINGS['es'].read_text(encoding='utf-8')
         m = re.search(r'Total: (\d+) cadenas', header)
@@ -119,8 +119,8 @@ class ReadmeBranchAndVersion(unittest.TestCase):
         readme = README.read_text(encoding='utf-8')
         self.assertIn(f'v{version}{RELEASE_TAG_SUFFIX}', readme,
                       'el README no trae el tag del release actual')
-        self.assertIn('1568 cadenas', readme)
-        self.assertNotIn('1565 cadenas', readme,
+        self.assertIn('1569 cadenas', readme)
+        self.assertNotIn('1568 cadenas', readme,
                          'el README todavía dice el conteo viejo')
 
 

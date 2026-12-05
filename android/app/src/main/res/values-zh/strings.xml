@@ -33,6 +33,7 @@
     <string name="common_hint">提示</string>
     <string name="common_cancelled">已取消</string>
     <string name="common_failed">失败</string>
+    <string name="common_coming_soon">即将推出</string>
     <string name="common_done">已完成</string>
     <string name="common_porting">移植中</string>
     <string name="common_not_ported">未移植</string>
