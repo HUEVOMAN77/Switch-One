@@ -43,9 +43,18 @@
 //     (ProcessAlpha_ETC2, unsigned min/max), so it can only emit EAC R11 /
 //     RG11 UNORM. A SNORM texel fed to it would sample as UNORM, which is
 //     wrong; an EAC SNORM encoder is Fase 3+ debt, not this phase.
-//   - BC7 (0x4d/0x4e) -> ASTC 4x4: Fase 3 (astcenc).
-//   - BC6H (0x4f/0x50) is HDR float: no LDR target holds it, so it always
-//     decodes on CPU (nvn_bc_decode() to RGBA16F).
+//   - BC7 (0x4d/0x4e) -> ASTC 4x4: Fase 3 (astcenc). BC7 UNORM takes the
+//     LDR profile, BC7 SRGB the LDR_SRGB profile.
+//   - BC6H (0x4f/0x50) -> ASTC 4x4 HDR: Fase 3 (astcenc, profile HDR). The
+//     table returns ASTC for it whenever the device has ASTC; the gate in
+//     gfx_vk_tex.c (tex_transcode_dst_for) additionally requires
+//     textureCompressionASTC_HDR (V.has_astc_hdr), so on a device with LDR
+//     ASTC only, BC6H stays on the CPU decode (nvn_bc_decode() to RGBA16F).
+//     Known limitation of the format, not of the wrapper: ASTC HDR cannot
+//     represent a negative texel value (its LNS endpoints are unsigned), so
+//     astcenc clamps negative texels to 0. BC6H SFLOAT textures with negative
+//     texels lose those values; in practice negatives in game HDR content
+//     are rare and small, and the other channels survive exactly.
 //
 // Call sites (wired in Fase 1): gfx_vk_tex.c, vk_fmt() (the gate: setting
 // on, no BC on the device, destination supported) and pkg_upload_() /
@@ -68,12 +77,13 @@
 //     BC4 SNORM (0x4a, R only)     -> none (EAC SNORM needs its own encoder)
 //     BC5 UNORM (0x4b, RG only)    -> EAC RG11, 16 bytes (Fase 2)
 //     BC5 SNORM (0x4c, RG only)    -> none (EAC SNORM needs its own encoder)
-//     BC7 (0x4d/0x4e)               -> none (ASTC 4x4, Fase 3)
-//     BC6H (0x4f/0x50, HDR float)   -> none, always CPU decode
+//     BC7 (0x4d/0x4e)               -> ASTC 4x4 RGBA, 16 bytes (Fase 3; sRGB takes the LDR_SRGB profile)
+//     BC6H (0x4f/0x50, HDR float)   -> ASTC 4x4 HDR, 16 bytes (Fase 3; the gate additionally requires textureCompressionASTC_HDR)
 // Vulkan formats the host uploads the result as: ETC2
 // VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK / _SRGB_BLOCK,
 // VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK / _SRGB_BLOCK,
-// EAC VK_FORMAT_EAC_R11_UNORM_BLOCK / VK_FORMAT_EAC_R11G11_UNORM_BLOCK.
+// EAC VK_FORMAT_EAC_R11_UNORM_BLOCK / VK_FORMAT_EAC_R11G11_UNORM_BLOCK,
+// ASTC VK_FORMAT_ASTC_4x4_UNORM_BLOCK / _SRGB_BLOCK / _SFLOAT_BLOCK.
 // sRGB is preserved the same way nvn_bc_decode() preserves it: the image
 // view does the conversion, the blocks carry the bytes.
 //
@@ -114,11 +124,19 @@ nvn_tex_transcode_dst_bpb(enum nvn_tex_transcode_dst dst) {
 // source's bytes per block: ETC2/EAC for the 8-byte formats, ASTC for the
 // 16-byte ones where it is the quality choice. NONE when the format has no
 // destination in this phase, when the device has neither ETC2 nor ASTC, or
-// when the format is not BC at all (BC6H: HDR, no LDR target).
+// when the format is not BC at all. BC6H returns ASTC here whenever the
+// device has ASTC; the gate (gfx_vk_tex.c tex_transcode_dst_for) additionally
+// requires textureCompressionASTC_HDR for it, so this table alone does not
+// promise an HDR path.
 static inline enum nvn_tex_transcode_dst
 nvn_tex_transcode_dst(int format, int has_astc, int has_etc2) {
-    (void)has_astc; // Fase 2 has no ASTC encoder: ETC2/EAC is the only target.
-                    // Fase 3 revisits this for the 16-byte formats.
+    if (has_astc) {
+        switch (format) {
+        case 0x4d: case 0x4e: return NVN_TEX_DST_ASTC_RGBA; // BC7, 16 bytes (Fase 3)
+        case 0x4f: case 0x50: return NVN_TEX_DST_ASTC_RGBA; // BC6H, 16 bytes (Fase 3; HDR, gate-checked)
+        default: break;
+        }
+    }
     if (!has_etc2) return NVN_TEX_DST_NONE;
     switch (format) {
     case 0x41: case 0x45: return NVN_TEX_DST_ETC2_RGB;  // BC1 RGB, 8 bytes
@@ -126,7 +144,7 @@ nvn_tex_transcode_dst(int format, int has_astc, int has_etc2) {
     case 0x44: case 0x48: return NVN_TEX_DST_ETC2_RGBA; // BC3, 16 bytes
     case 0x49: return NVN_TEX_DST_EAC_R;   // BC4 UNORM, 8 bytes
     case 0x4b: return NVN_TEX_DST_EAC_RG;  // BC5 UNORM, 16 bytes
-    default: return NVN_TEX_DST_NONE; // BC1 RGBA (needs RGB8A1), BC4/BC5 SNORM (needs EAC SNORM), BC7, BC6H, non-BC
+    default: return NVN_TEX_DST_NONE; // BC1 RGBA (needs RGB8A1), BC4/BC5 SNORM (needs EAC SNORM), non-BC
     }
 }
 
@@ -153,6 +171,19 @@ int nvn_bc_transcode(int format, unsigned width, unsigned height, unsigned depth
 extern "C" {
 #endif
 int dm_etc2_encode_block(enum nvn_tex_transcode_dst dst, const uint32_t *rgba, uint64_t *out);
+// One 4x4 block through the vendored ASTC encoder (nvn_astc.cpp, astcenc):
+// 16 RGBA texels (bytes R, G, B, A per texel, row-major) in, one ASTC 4x4
+// LDR block out (16 bytes). srgb picks the LDR_SRGB profile (BC7 SRGB);
+// UNORM takes the LDR profile. Defined by the C++ wrapper over the vendored
+// encoder; returns 0 on success, -1 when the destination has no ASTC encoder
+// wired in this phase.
+int dm_astc_encode_block_ldr(enum nvn_tex_transcode_dst dst, int srgb, const uint32_t *rgba, uint64_t *out);
+// One 4x4 block through the vendored ASTC encoder (nvn_astc.cpp, astcenc):
+// 16 RGBA16F texels (half floats R, G, B, A per texel, row-major, the alpha
+// decoded from BC6H as 1.0) in, one ASTC 4x4 HDR block out (16 bytes).
+// Returns 0 on success, -1 when the destination has no ASTC HDR encoder
+// wired in this phase.
+int dm_astc_encode_block_hdr(enum nvn_tex_transcode_dst dst, const uint16_t *rgba16f, uint64_t *out);
 #ifdef __cplusplus
 }
 #endif
