@@ -403,18 +403,33 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int track
     }
     int linear = (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) != 0;
     unsigned bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1, bpb = f->bpb;
-    if (!bpb) { free(copy); VKRED_ONCE(12, "packaged texture format %#x has no block size", t->d.format); return; }
+    int transcoded = f->transcoded != 0;
+    // Two pitches: the deswizzle reads the guest's BC blocks (source bpb, from nvn_fmt_bpb) and the copy writes the
+    // destination's blocks (f->bpb, the destination bpb for a transcoded format). They coincide in Fase 1 (BC1 8->8,
+    // BC3 16->16) but they are different quantities: never use one for the other.
+    unsigned src_bpb = transcoded ? (unsigned)nvn_fmt_bpb(t->d.format, NULL, NULL) : bpb;
+    if (!bpb || (transcoded && !src_bpb)) { free(copy); VKRED_ONCE(12, "packaged texture format %#x has no block size", t->d.format); return; }
+    enum nvn_tex_transcode_dst tc_dst = transcoded ? tex_transcode_dst_for(t->d.format) : NVN_TEX_DST_NONE;
+    if (transcoded && tc_dst == NVN_TEX_DST_NONE) { free(copy); VKRED_ONCE(18, "packaged texture format %#x resolved as transcoded with no destination: not uploaded", t->d.format); return; }
     for (unsigned lv = 0; lv < im->levels; lv++) {
         uint32_t w = im->w >> lv ? im->w >> lv : 1, h = im->h >> lv ? im->h >> lv : 1, z = im->d >> lv ? im->d >> lv : 1;
         uint32_t bx = (w + bw - 1) / bw, by = (h + bh - 1) / bh; size_t pitch = (size_t)bx * bpb, slab = pitch * by * z;
+        size_t src_pitch = (size_t)bx * src_bpb, src_slab = src_pitch * by * z, row_pitch = transcoded ? src_pitch : pitch;
         for (unsigned ly = 0; ly < im->layers; ly++) {
-            VkBuffer sb; VkDeviceSize so; uint8_t *blocks = f->dec ? malloc(slab) : NULL, *dst = blocks ? blocks : vk_scratch(slab, 16, &sb, &so);
-            if (f->dec && !blocks) { free(copy); return; }
+            VkBuffer sb; VkDeviceSize so; uint8_t *blocks = (f->dec || transcoded) ? malloc(transcoded ? src_slab : slab) : NULL, *dst = blocks ? blocks : vk_scratch(slab, 16, &sb, &so);
+            if ((f->dec || transcoded) && !blocks) { free(copy); return; }
             if (linear) {   // linear storage: rows of the texture's stride, one level, one layer
-                size_t stride = t->d.stride ? t->d.stride : pitch;
-                for (uint32_t y = 0; y < by * z; y++) memcpy(dst + y * pitch, mem + (size_t)y * stride, pitch);
-            } else if (nvn_deswizzle(&t->d, lv, ly, mem, dst, pitch)) { free(blocks); free(copy); VKRED_ONCE(13, "deswizzle refused texture format %#x target %d", t->d.format, t->d.target); return; }
-            if (blocks) { dst = vk_scratch((size_t)w * h * z * f->dbpp, 16, &sb, &so); bc_decode(f, blocks, pitch, w, h, z, dst); free(blocks); }   // (BC the device lacks)
+                size_t stride = t->d.stride ? t->d.stride : row_pitch;
+                for (uint32_t y = 0; y < by * z; y++) memcpy(dst + y * row_pitch, mem + (size_t)y * stride, row_pitch);
+            } else if (nvn_deswizzle(&t->d, lv, ly, mem, dst, row_pitch)) { free(blocks); free(copy); VKRED_ONCE(13, "deswizzle refused texture format %#x target %d", t->d.format, t->d.target); return; }
+            if (transcoded) {   // BC the device lacks, transcoded to ETC2/EAC: the deswizzled BC blocks become destination blocks
+                uint8_t *tc = vk_scratch(slab, 16, &sb, &so);
+                if (nvn_bc_transcode(t->d.format, w, h, z, blocks, src_slab, src_pitch, src_pitch * by, tc, slab, pitch, pitch * by, tc_dst)) {
+                    free(blocks); free(copy);
+                    VKRED_ONCE(19, "texture format %#x: the transcode to ETC2/EAC failed: the rest of the texture is not uploaded", t->d.format);
+                    return; }
+                free(blocks); dst = tc;
+            } else if (blocks) { dst = vk_scratch((size_t)w * h * z * f->dbpp, 16, &sb, &so); bc_decode(f, blocks, pitch, w, h, z, dst); free(blocks); }   // (BC the device lacks)
             VkBufferImageCopy r = {so, 0, 0, {im->aspect & VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, lv, ly, 1}, {0, 0, 0}, {w, h, z}};
             vkCmdCopyBufferToImage(cb, sb, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
         }
