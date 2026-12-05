@@ -138,20 +138,26 @@ fun ChoiceRow(
     }
 }
 
-/** 开 / 关两态的一行：右边写着当前是哪一态，点一下就翻面。 */
+/** 开 / 关两态的一行：右边写着当前是哪一态，点一下就翻面。
+ *
+ * `enabled = false` lo muestra deshabilitado: el título y el estado van
+ * en gris y el toque no cambia nada (la nota sigue leyéndose). */
 @Composable
 fun SwitchRow(
     title: String,
     checked: Boolean,
     note: String? = null,
     onChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
 ) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(title, style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant)
             if (note != null) {
                 Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -160,10 +166,12 @@ fun SwitchRow(
             if (checked) androidx.compose.ui.res.stringResource(R.string.common_on)
             else androidx.compose.ui.res.stringResource(R.string.common_off),
             style = MaterialTheme.typography.titleMedium,
-            color = if (checked) NxPalette.Cream else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (!enabled) MaterialTheme.colorScheme.onSurfaceVariant
+                else if (checked) NxPalette.Cream
+                else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
                 .clip(RoundedCornerShape(50.dp))
-                .clickable { onChange(!checked) }
+                .then(if (enabled) Modifier.clickable { onChange(!checked) } else Modifier)
                 .padding(horizontal = 14.dp, vertical = 6.dp),
         )
     }

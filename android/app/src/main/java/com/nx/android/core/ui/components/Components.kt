@@ -119,6 +119,31 @@ fun StatusDot(color: Color, size: Dp = 10.dp) {
     Box(Modifier.size(size).background(color, CircleShape))
 }
 
+/**
+ * La pastilla "Próximamente" de un control inerte (Fase 5 de la misión):
+ * el ajuste se guarda pero el host todavía no lo lee, así que el control
+ * se muestra deshabilitado y con este chip, sin borrar la preferencia ni
+ * su valor. Cuando el host lo lea, la clave sale de InertControls y el
+ * chip desaparece solo junto con el deshabilitado.
+ */
+@Composable
+fun ComingSoonChip(modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            stringResource(R.string.common_coming_soon),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
 /** A small line of muted text */
 @Composable
 fun Hint(text: String, modifier: Modifier = Modifier, size: TextUnit = 12.sp) {
@@ -161,10 +186,13 @@ fun rememberPageScroll(): ScrollState =
  * pack's file is gone).
  *
  * `hint` is a line the player asks for: a question mark beside the row shows it, and hides it again.
+ *
+ * `enabled = false` shows the row disabled: the label goes muted and the button does not open
+ * (the question mark still works, so the player can read why the option does nothing yet).
  */
 @Composable
 fun PickRow(label: String, options: List<Pair<String, String>>, current: String?, onSelect: (String) -> Unit,
-            fallback: String, hint: String? = null) {
+            fallback: String, hint: String? = null, enabled: Boolean = true) {
     var open by remember { mutableStateOf(false) }
     var hintOpen by remember { mutableStateOf(false) }
     // 现在的值不在选项里（驱动被删了、包里的文件没了）：显示它最后的名字，别把整条路径摊出来
@@ -173,11 +201,15 @@ fun PickRow(label: String, options: List<Pair<String, String>>, current: String?
         ?: fallback
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(90.dp))
+            Text(label, style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(90.dp))
             Box {
                 // 按钮定宽：箭头钉在右端，两个字段的箭头排成一列（值的长度不再影响它的位置）
                 QuietButton(shown, onClick = { open = !open },
                     modifier = Modifier.width(200.dp),
+                    enabled = enabled,
                     trailing = { Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp)) })
                 DropdownMenu(
                     expanded = open,
