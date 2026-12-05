@@ -450,6 +450,16 @@ no romper el dibujo dentro de la textura.
   todo; con esta tabla, la elección es por formato, no global. La Fase 1
   debe reescribir esa función (o sustituirla por una por formato) y
   documentar el cambio en su comentario.
+- **Fase 2 (hecha):** la tabla ya cubre BC2 → ETC2 RGBA8 (mismo path que
+  BC3), BC4 UNORM → EAC R11 y BC5 UNORM → EAC RG11, con el encoder EAC de
+  etcpak (`CompressEacR`/`CompressEacRg`, por bloque, con NEON en
+  `ProcessAlpha_ETC2`). Dos filas de la tabla quedan en CPU decode: BC4/BC5
+  SNORM, porque el EAC de etcpak es UNORM-only (entrada uint8, mínimo de
+  error sin signo) y no hay encoder EAC SNORM en el set vendoreado; BC1
+  RGBA sigue esperando un encoder ETC2 RGB8A1, que tampoco existe en el set
+  vendoreado. `copy_b2t()` deriva el destino del formato de la imagen, así
+  que las copias buffer → textura de BC4/BC5 transcodificadas también
+  funcionan (Fase 1 solo conocía los destinos ETC2).
 
 ## 5. Riesgos abiertos
 
@@ -644,7 +654,10 @@ del juego (contador FPS de la app).
   `nvn_tex_transcode_target()` por formato (§4); encoder vendoreado
   (Basis o etcpak); tests de roundtrip, gating y fallback.
 - **Fase 2** — BC4/BC5 → EAC R/RG11: el mapeo ya está en la tabla (§4); el
-  trabajo es el encoder EAC (etcpak y Basis lo tienen) + tests.
+  trabajo es el encoder EAC (etcpak y Basis lo tienen) + tests. Hecha:
+  BC2 → ETC2 RGBA8, BC4 UNORM → EAC R11, BC5 UNORM → EAC RG11 (etcpak);
+  BC4/BC5 SNORM quedan en CPU decode (el EAC de etcpak es UNORM-only) y
+  BC1 RGBA sigue esperando un encoder RGB8A1.
 - **Fase 3** — BC6H/BC7 → ASTC: astcenc vendoreado; BC7 → ASTC 4×4;
   BC6H → ASTC HDR solo si el host gana un path HDR (hoy LDR-only: lo
   probable es que BC6H quede en CPU decode — decisión abierta, no
