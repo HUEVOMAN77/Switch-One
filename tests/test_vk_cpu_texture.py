@@ -24,7 +24,7 @@ enum { NVN_TEXTURE_FLAGS_IMAGE=1, NVN_TEXTURE_FLAGS_COMPRESSIBLE=2, NVN_TEXTURE_
  NVN_TEXTURE_FLAGS_DISPLAY=32, NVN_TEXTURE_FLAGS_VIDEO_DECODE=64 };
 typedef struct { unsigned flags; } pool_t;
 typedef struct { const pool_t *pool; const uint8_t *mem; int has_layout; int64_t off; struct { unsigned target,samples,flags,width,height,depth,format; } d; struct { uint64_t size; } L; } tex_t;
-typedef struct { int compressed,depth,stencil,dec; } vkfmt_t;
+typedef struct { int compressed,depth,stencil,dec,transcoded; } vkfmt_t;
 typedef struct { int gpu_w; uint64_t pool; int64_t off,size; } vkimg_t;
 static struct { uint32_t cap; void *vals[4]; } g_by_key={.cap=4};
 static int g_img_mu, marked;
@@ -40,9 +40,10 @@ static const char *fixture_getenv(const char *name) {
 #define getenv fixture_getenv
 ''' + next(line for line in text.splitlines() if line.startswith('enum { TEX_CONTENT_NONE'))+'\n'+function('mem_any')+'\n'+function('cpu_storage_gpu_written')+'\n'+function('cpu_content_tex')+r'''
 int main(void) {
- uint8_t pixels[64]={1}; pool_t pool={0}; vkfmt_t rgba={0}, bc={1,0,0}, dec_bc={0,0,0,1};
+ uint8_t pixels[64]={1}; pool_t pool={0}; vkfmt_t rgba={0}, bc={1,0,0}, dec_bc={0,0,0,1}, tc={1,0,0,0,1};
  tex_t t={.pool=&pool,.mem=pixels,.d={.target=1,.samples=1,.width=4,.height=4,.depth=1},.L={64}};
  t.d.flags=NVN_TEXTURE_FLAGS_IMAGE; assert(cpu_content_tex(&t,&bc)==1);
+ assert(cpu_content_tex(&t,&tc)==1);   /* a transcoded BC format (compressed 1, dec 0, transcoded 1): its guest bytes are still blocks */
  t.d.flags=NVN_TEXTURE_FLAGS_COMPRESSIBLE; assert(cpu_content_tex(&t,&bc)==DM_GAME_TEX_CPU_UNCACHED);
  pool.flags=NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS;
  t.d.flags=NVN_TEXTURE_FLAGS_IMAGE; marked=0;
@@ -68,6 +69,7 @@ int main(void) {
  if (!TEX2D_ON) {   /* without the profile switch an uncompressed 2D texture keeps its old path; compressed ones are still uploaded */
   assert(cpu_content_tex(&t,&rgba)==0 && marked==0); assert(cpu_content_tex(&t,&bc)==1);
   assert(cpu_content_tex(&t,&dec_bc)==1);   /* and a CPU-decoded one is uploaded without the 2D switch too */
+  assert(cpu_content_tex(&t,&tc)==1);   /* and a transcoded one, with the 2D switch off too */
   return 0; }
  assert(cpu_content_tex(&t,&rgba)==1 && marked==1);
  vkimg_t alias={.gpu_w=1,.pool=(uint64_t)(uintptr_t)&pool,.off=16,.size=16}; g_by_key.vals[0]=&alias;
@@ -80,6 +82,7 @@ int main(void) {
  memset(pixels,0,sizeof pixels); assert(cpu_content_tex(&t,&rgba)==0);
  pixels[63]=255; assert(cpu_content_tex(&t,&bc)==1);
  assert(cpu_content_tex(&t,&dec_bc)==1);   /* the same for a CPU-decoded BC format, with the 2D switch on */
+ assert(cpu_content_tex(&t,&tc)==1);   /* and for a transcoded BC format */
  return 0;
 }
 '''

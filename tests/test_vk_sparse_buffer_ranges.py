@@ -35,7 +35,9 @@ class SparseBufferRanges(unittest.TestCase):
         self.assertIn('nvn_sparse_address_pool(d->ibuf, 1) ? index_bytes : 1', exec_src)
         self.assertEqual(exec_src.count('uint64_t index_bytes ='), 1)
         self.assertIn('vk_buf_at(d->ibuf, index_lookup, &ib, &io)', exec_src)
-        self.assertIn('copy_buffer_span(&r, f, depth, &span)', exec_src)
+        # (Fase 1: the buffer side holds the guest's BC blocks, so the span is computed with the buffer-side format
+        # &bf, whose bpb is the source bpb from nvn_fmt_bpb -- the image side's f->bpb is the destination's.)
+        self.assertIn('copy_buffer_span(&r, &bf, depth, &span)', exec_src)
         self.assertIn('nvn_sparse_address_pool(c->src, 1) ? span : 1', exec_src)
         self.assertIn('vk_buf_at(c->src, lookup, &b, &o)', exec_src)
         # main's bounds block logs a copy past the pool and still makes it: a regular pool keeps a 1-byte lookup, so only a sparse
