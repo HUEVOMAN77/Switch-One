@@ -26,28 +26,34 @@ static int transcode_on(void) { static int v = -1; if (v < 0) { const char *e = 
 // The transcode destination for one NVN format on this device (setting on, no BC, destination mapped):
 // NVN_TEX_DST_NONE when there is none. Pure except for the setting read and V's feature flags, so the
 // test harness can exercise it with a fixture getenv and a fake V (tests/test_bc_transcode.py).
+// BC6H additionally needs textureCompressionASTC_HDR (V.has_astc_hdr): the table returns ASTC for it
+// whenever the device has ASTC, but an LDR-only device cannot sample an ASTC HDR image, so BC6H stays
+// on the CPU decode there.
 static enum nvn_tex_transcode_dst tex_transcode_dst_for(int f) {
     if (!transcode_on() || V.has_bc) return NVN_TEX_DST_NONE;
-    return nvn_tex_transcode_dst(f, V.has_astc, V.has_etc2);
+    enum nvn_tex_transcode_dst dst = nvn_tex_transcode_dst(f, V.has_astc, V.has_etc2);
+    if (dst == NVN_TEX_DST_ASTC_RGBA && (f == 0x4f || f == 0x50) && !V.has_astc_hdr) return NVN_TEX_DST_NONE;
+    return dst;
 }
 // The ETC2/EAC VkFormat a destination is uploaded as (sRGB sources take the _SRGB_BLOCK twin: the view does
 // the conversion, as bc_decode() preserves sRGB bytes). EAC R11/RG11 have no sRGB variant (and BC4/BC5 have
 // no sRGB NVN format), so srgb is ignored for them; the UNORM/SNORM choice comes from the source format f.
-// VK_FORMAT_UNDEFINED for a destination with no VkFormat wired yet (ASTC: Fase 3, when
-// nvn_tex_transcode_dst() returns it).
+// ASTC 4x4 (Fase 3): UNORM, SRGB, or SFLOAT for BC6H (both 0x4f and 0x50 take the float block; the signedness
+// lives in the endpoints, as in the BC6H source). VK_FORMAT_UNDEFINED for a destination with no VkFormat wired yet.
 static VkFormat tex_dst_format(enum nvn_tex_transcode_dst dst, int f, int srgb) {
     switch (dst) {
     case NVN_TEX_DST_ETC2_RGB: return srgb ? VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK : VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK;
     case NVN_TEX_DST_ETC2_RGBA: return srgb ? VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK : VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK;
     case NVN_TEX_DST_EAC_R: return f == 0x4a ? VK_FORMAT_EAC_R11_SNORM_BLOCK : VK_FORMAT_EAC_R11_UNORM_BLOCK;
     case NVN_TEX_DST_EAC_RG: return f == 0x4c ? VK_FORMAT_EAC_R11G11_SNORM_BLOCK : VK_FORMAT_EAC_R11G11_UNORM_BLOCK;
+    case NVN_TEX_DST_ASTC_RGBA: return (f == 0x4f || f == 0x50) ? VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK : srgb ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
 // Whether the device can sample a format and copy into it (the two usages a transcoded image needs).
 // Asked once per destination format: the answer does not change during a run.
 static int tex_dst_supported(VkFormat vk) {
-    static VkFormat seen[16]; static int ok[16]; static int n;   // 8 destination formats after Fase 2; 16 leaves room for Fase 3 (ASTC)
+    static VkFormat seen[16]; static int ok[16]; static int n;   // 11 destination formats after Fase 3 (8 ETC2/EAC + 3 ASTC); 16 leaves room
     for (int i = 0; i < n; i++) if (seen[i] == vk) return ok[i];
     VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, vk, &fp);
     int good = (fp.optimalTilingFeatures & (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) == (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT);
@@ -61,7 +67,7 @@ static int tex_transcode_resolve(int f, vkfmt_t *o) {
     if (dst == NVN_TEX_DST_NONE) return 0;
     int srgb = o->vk == VK_FORMAT_BC1_RGB_SRGB_BLOCK || o->vk == VK_FORMAT_BC1_RGBA_SRGB_BLOCK || o->vk == VK_FORMAT_BC2_SRGB_BLOCK || o->vk == VK_FORMAT_BC3_SRGB_BLOCK || o->vk == VK_FORMAT_BC7_SRGB_BLOCK;
     VkFormat vk = tex_dst_format(dst, f, srgb);
-    if (vk == VK_FORMAT_UNDEFINED) return 0; // destination with no VkFormat wired yet (Fase 3): CPU decode
+    if (vk == VK_FORMAT_UNDEFINED) return 0; // destination with no VkFormat wired yet: CPU decode
     if (!tex_dst_supported(vk)) { VKLOG("[RED] texture format %#x: the device cannot sample the transcode destination VkFormat %d: decoded on the CPU", f, vk); return 0; }
     o->vk = vk; o->bpb = (uint8_t)nvn_tex_transcode_dst_bpb(dst); o->transcoded = 1;
     return 1; // compressed stays 1, dec stays 0: the image holds destination blocks
@@ -430,7 +436,7 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int track
                 uint8_t *tc = vk_scratch(slab, 16, &sb, &so);
                 if (nvn_bc_transcode(t->d.format, w, h, z, blocks, src_slab, src_pitch, src_pitch * by, tc, slab, pitch, pitch * by, tc_dst)) {
                     free(blocks); free(copy);
-                    VKRED_ONCE(19, "texture format %#x: the transcode to ETC2/EAC failed: the rest of the texture is not uploaded", t->d.format);
+                    VKRED_ONCE(19, "texture format %#x: the transcode to ETC2/EAC/ASTC failed: the rest of the texture is not uploaded", t->d.format);
                     return; }
                 free(blocks); dst = tc;
             } else if (blocks) { dst = vk_scratch((size_t)w * h * z * f->dbpp, 16, &sb, &so); bc_decode(f, blocks, pitch, w, h, z, dst); free(blocks); }   // (BC the device lacks)
