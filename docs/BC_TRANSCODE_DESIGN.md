@@ -31,7 +31,7 @@ distintos para la misma textura y se romperían entre ellos.
 Hallazgo principal de esta fase (ver §5, riesgo R1): la regla "ASTC primero"
 que hoy tienen el stub (`nvn_transcode.h`) y el predictor de la app
 (`TextureTranscodePolicy`) **rompe el path de dibujar dentro de texturas BC
-de 8 bytes por bloque** (BC1/BC4/BC5). El destino debe elegirse por formato
+de 8 bytes por bloque** (BC1/BC4). El destino debe elegirse por formato
 conservando los bytes por bloque, no por una regla global. ETC2/EAC cubre
 todos los BC LDR conservando el tamaño de bloque; ASTC queda para BC7
 (calidad) y para BC2/BC3 (16 bytes, donde también conserva el tamaño).
@@ -182,7 +182,7 @@ transcodificación debe respetar:
   rompe estas dos guardas para los juegos que dibujan en esa textura
   (caso documentado: el ruido BC4 de Breath of the Wild, y los cubos de
   reflejo BC3 de Mario Kart 8 Deluxe — BC3 tiene 16 bytes, a ese no le
-  afecta; los afectados son BC1/BC4/BC5).
+  afecta; los afectados son BC1/BC4).
 - `DM_VK_BC_DRAW` (settings.tsv L273, `profile`, `start`): 0 dibuja en la
   imagen misma, 1 stand-in para 3D, 2 para toda imagen BC. La
   transcodificación no cambia este switch.
@@ -429,8 +429,8 @@ no romper el dibujo dentro de la textura.
 | 0x44, 0x48 | BC3 (+SRGB) | 16 | ETC2 RGBA8 | 16 | ASTC 4×4 RGBA | 16 | Ambos conservan bpb |
 | 0x49 | BC4 UNORM | 8 | EAC R11 (`VK_FORMAT_EAC_R11_UNORM_BLOCK`) | 8 | — (16, rompe bpb) | 16 | R replicado en RGBA si fuera ASTC |
 | 0x4a | BC4 SNORM | 8 | EAC R11 SNORM (`VK_FORMAT_EAC_R11_SNORM_BLOCK`) | 8 | — | 16 | Igual |
-| 0x4b | BC5 UNORM | 8 | EAC RG11 (`VK_FORMAT_EAC_R11G11_UNORM_BLOCK`) | 8 | — | 16 | RG replicado en RGBA si fuera ASTC |
-| 0x4c | BC5 SNORM | 8 | EAC RG11 SNORM (`VK_FORMAT_EAC_R11G11_SNORM_BLOCK`) | 8 | — | 16 | Igual |
+| 0x4b | BC5 UNORM | 16 | EAC RG11 (`VK_FORMAT_EAC_R11G11_UNORM_BLOCK`) | 16 | ASTC 4×4 RGBA | 16 | Ambos conservan bpb |
+| 0x4c | BC5 SNORM | 16 | EAC RG11 SNORM (`VK_FORMAT_EAC_R11G11_SNORM_BLOCK`) | 16 | ASTC 4×4 RGBA | 16 | Igual |
 | 0x4d, 0x4e | BC7 (+SRGB) | 16 | ETC2 RGBA8 (con pérdida de calidad frente a BC7) | 16 | **ASTC 4×4 RGBA (preferido)** | 16 | Fase 3: ASTC es el destino de calidad |
 | 0x4f, 0x50 | BC6H UFLOAT/SFLOAT | 16 | — | — | — | — | **Siempre CPU decode (HDR)** |
 
@@ -468,7 +468,7 @@ primero" del stub y de `TextureTranscodePolicy` queda revisada en la Fase 1
 (y el predictor de la app en la Fase 5: su "destino ASTC" es una predicción
 a nivel de dispositivo, no por formato — hay que reescribirlo o hacerlo por
 formato, no dejarlo mentir).** Si la Fase 1 encuentra un juego que dibuja
-en un BC1/BC4/BC5 y el destino ETC2 no está soportado en ese dispositivo,
+en un BC1/BC4 y el destino ETC2 no está soportado en ese dispositivo,
 ese formato cae a CPU decode (fallback), nunca a ASTC.
 
 ### R2 — Copia textura → buffer de una transcodificada
