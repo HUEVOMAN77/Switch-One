@@ -28,9 +28,13 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     if (!im || !f) return;
     if (c->r.width <= 0 || c->r.height < 0 || c->r.depth < 0) { VKRED_ONCE(72, "buffer ↔ texture copy with an invalid extent: skipped"); return; }
     unsigned bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1;
+    // A transcoded image holds destination blocks, but the buffer side still holds the guest's BC blocks (source bpb,
+    // from nvn_fmt_bpb). They coincide in Fase 1 (BC1 8->8, BC3 16->16); the two quantities are still kept apart.
+    unsigned src_bpb = im->transcoded ? (unsigned)nvn_fmt_bpb(c->tex->d.format, NULL, NULL) : f->bpb;
+    vkfmt_t bf = *f; bf.bpb = (uint8_t)src_bpb;   // the buffer side's format: same blocks, source bpb
     uint32_t w = (uint32_t)c->r.width, h = (uint32_t)(c->r.height ? c->r.height : 1), depth = (uint32_t)(c->r.depth ? c->r.depth : 1);
     uint64_t rowlen64 = 0, imgh64 = 0;
-    if (S.row_stride > 0 && f->bpb) { uint64_t blocks = (uint64_t)S.row_stride / f->bpb; if (blocks > UINT64_MAX / bw) { VKRED_ONCE(73, "buffer ↔ texture copy stride exceeds Vulkan's range: skipped"); return; } rowlen64 = blocks * bw; }
+    if (S.row_stride > 0 && src_bpb) { uint64_t blocks = (uint64_t)S.row_stride / src_bpb; if (blocks > UINT64_MAX / bw) { VKRED_ONCE(73, "buffer ↔ texture copy stride exceeds Vulkan's range: skipped"); return; } rowlen64 = blocks * bw; }
     if (S.image_stride > 0 && S.row_stride > 0) { uint64_t images = (uint64_t)S.image_stride / (uint64_t)S.row_stride; if (images > UINT64_MAX / bh) { VKRED_ONCE(73, "buffer ↔ texture copy stride exceeds Vulkan's range: skipped"); return; } imgh64 = images * bh; }
     if (rowlen64 > UINT32_MAX || imgh64 > UINT32_MAX) { VKRED_ONCE(73, "buffer ↔ texture copy stride exceeds Vulkan's range: skipped"); return; }
     uint32_t rowlen = (uint32_t)rowlen64, imgh = (uint32_t)imgh64;
@@ -40,14 +44,24 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
     if (layered) r.imageSubresource.layerCount = depth;
     VkCommandBuffer cb = vk_cmd(); vk_tex_prepare(cb, im); vk_img_barrier_all(cb);
     uint64_t span;
-    if (!copy_buffer_span(&r, f, depth, &span) || span > UINT64_MAX - c->src) { VKRED_ONCE(74, "buffer ↔ texture copy extent overflows: skipped"); return; }
+    if (!copy_buffer_span(&r, &bf, depth, &span) || span > UINT64_MAX - c->src) { VKRED_ONCE(74, "buffer ↔ texture copy extent overflows: skipped"); return; }
     int decode = f->dec && to_texture;
     if (f->dec && !to_texture) { VKRED_ONCE(71, "copy of a BC texture decoded on the CPU into a buffer: skipped"); return; }
+    if (im->transcoded && !to_texture) { VKRED_ONCE(78, "copy of a transcoded BC texture into a buffer: skipped (the buffer would get ETC2/EAC blocks where the game reads BC)"); return; }
+    int transcode = im->transcoded && to_texture;   // buffer holds BC blocks, image holds the destination blocks
     VkBuffer b = VK_NULL_HANDLE; VkDeviceSize o = 0;
     if (decode) {   // BC formats the device lacks: stage through sparse-aware CPU reads before decoding
         uint64_t cols = ((uint64_t)w + bw - 1) / bw, rows = ((uint64_t)h + bh - 1) / bh;
         if (!f->bpb || cols > UINT64_MAX / f->bpb) { VKRED_ONCE(74, "BC buffer ↔ texture copy extent overflows: skipped"); return; }
         uint64_t tight = cols * f->bpb, pitch = S.row_stride > 0 ? (uint64_t)S.row_stride : tight, slice;
+        if (S.image_stride > 0) slice = (uint64_t)S.image_stride;
+        else { if (rows > UINT64_MAX / pitch) { VKRED_ONCE(74, "BC buffer ↔ texture copy extent overflows: skipped"); return; } slice = pitch * rows; }
+        if (!copy_span_bytes(tight, pitch, slice, rows, depth, &span) || span > UINT64_MAX - c->src) { VKRED_ONCE(74, "BC buffer ↔ texture copy extent overflows: skipped"); return; }
+    }
+    if (transcode) {   // BC formats the device lacks, transcoded: the span covers the source (BC) blocks
+        uint64_t cols = ((uint64_t)w + bw - 1) / bw, rows = ((uint64_t)h + bh - 1) / bh;
+        if (!src_bpb || cols > UINT64_MAX / src_bpb) { VKRED_ONCE(74, "BC buffer ↔ texture copy extent overflows: skipped"); return; }
+        uint64_t tight = cols * src_bpb, pitch = S.row_stride > 0 ? (uint64_t)S.row_stride : tight, slice;
         if (S.image_stride > 0) slice = (uint64_t)S.image_stride;
         else { if (rows > UINT64_MAX / pitch) { VKRED_ONCE(74, "BC buffer ↔ texture copy extent overflows: skipped"); return; } slice = pitch * rows; }
         if (!copy_span_bytes(tight, pitch, slice, rows, depth, &span) || span > UINT64_MAX - c->src) { VKRED_ONCE(74, "BC buffer ↔ texture copy extent overflows: skipped"); return; }
@@ -63,10 +77,10 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
                       (uint32_t)r.imageOffset.y + r.imageExtent.height > lh || (uint32_t)r.imageOffset.z + r.imageExtent.depth > ld ||
                       r.imageSubresource.baseArrayLayer + r.imageSubresource.layerCount > (im->layers ? im->layers : 1);
         uint64_t need = 0; int bad_buf = 0;
-        if (!f->dec && f->bpb) {
-            uint64_t bx = (r.imageExtent.width + bw - 1) / bw, by = (r.imageExtent.height + bh - 1) / bh, row = (uint64_t)((rowlen ? rowlen : r.imageExtent.width) + bw - 1) / bw * f->bpb;
+        if (!f->dec && src_bpb) {
+            uint64_t bx = (r.imageExtent.width + bw - 1) / bw, by = (r.imageExtent.height + bh - 1) / bh, row = (uint64_t)((rowlen ? rowlen : r.imageExtent.width) + bw - 1) / bw * src_bpb;
             uint64_t slice = (uint64_t)(((imgh ? imgh : r.imageExtent.height) + bh - 1) / bh) * row, nz = layered ? r.imageSubresource.layerCount : r.imageExtent.depth;
-            need = (nz ? nz - 1 : 0) * slice + (by ? by - 1 : 0) * row + bx * f->bpb;
+            need = (nz ? nz - 1 : 0) * slice + (by ? by - 1 : 0) * row + bx * src_bpb;
             VkBuffer b2; VkDeviceSize o2; bad_buf = need && !vk_buf_at(c->src, need, &b2, &o2);
         }
         if (bad_img || bad_buf) {
@@ -85,6 +99,24 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
         vk_ubd_read(c->src, span, raw);
         VkBuffer sb; VkDeviceSize so; uint8_t *p = vk_scratch(out * depth, 16, &sb, &so);
         for (uint32_t z = 0; z < depth; z++) vk_bc_decode(f, raw + (size_t)z * slice, pitch, w, h, 1, p + (size_t)z * out);
+        free(raw); b = sb; r.bufferOffset = so; r.bufferRowLength = 0; r.bufferImageHeight = 0;
+    } else if (transcode) {   // BC formats the device lacks, transcoded: stage through sparse-aware CPU reads before transcoding
+        // The destination is the image's own format (ground truth: vk_fmt already resolved it); recomputing from the caps would be wrong if the
+        // setting changed after the image was made.
+        enum nvn_tex_transcode_dst tc_dst = im->fmt == VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK || im->fmt == VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK ? NVN_TEX_DST_ETC2_RGB :
+            im->fmt == VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK || im->fmt == VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK ? NVN_TEX_DST_ETC2_RGBA : NVN_TEX_DST_NONE;
+        uint64_t out_pitch = ((uint64_t)w + bw - 1) / bw * f->bpb;   // destination blocks per row (f->bpb is the destination bpb here)
+        uint64_t out_slice = out_pitch * (((uint64_t)h + bh - 1) / bh), out64 = out_slice * depth;
+        if (tc_dst == NVN_TEX_DST_NONE || !f->bpb || out64 > SIZE_MAX || span > SIZE_MAX) { VKRED_ONCE(79, "buffer → texture copy of a BC texture: no transcode destination: skipped"); return; }
+        size_t out = (size_t)out64, pitch = S.row_stride > 0 ? (size_t)S.row_stride : (size_t)(((uint64_t)w + bw - 1) / bw) * src_bpb;
+        size_t slice = S.image_stride > 0 ? (size_t)S.image_stride : pitch * (((size_t)h + bh - 1) / bh);
+        uint8_t *raw = malloc((size_t)span); if (!raw) { VKRED_ONCE(75, "BC buffer ↔ texture copy could not allocate a CPU snapshot: skipped"); return; }
+        vk_ubd_read(c->src, span, raw);
+        VkBuffer sb; VkDeviceSize so; uint8_t *p = vk_scratch(out, 16, &sb, &so);
+        for (uint32_t z = 0; z < depth; z++)
+            if (nvn_bc_transcode(c->tex->d.format, w, h, 1, raw + (size_t)z * slice, span - (size_t)z * slice, pitch, slice,
+                                 p + (size_t)z * out_slice, out_slice, out_pitch, out_slice, tc_dst)) {
+                free(raw); VKRED_ONCE(79, "buffer → texture copy of a BC texture: the transcode failed: skipped"); return; }
         free(raw); b = sb; r.bufferOffset = so; r.bufferRowLength = 0; r.bufferImageHeight = 0;
     } else r.bufferOffset = o;
     if (g_watch_off >= 0) { char w[96]; snprintf(w, sizeof w, "buffer copy %s (buffer %#llx, %dx%d)", to_texture ? "destination" : "source", (unsigned long long)c->src, c->r.width, c->r.height); vk_watch(im, w); }
@@ -321,6 +353,7 @@ static void copy_t2t(const p_copy_t2t *c) {
 static void clear_tex(const p_clear_tex *c) {
     vk_end_pass();
     vkimg_t *im = vk_tex(c->tex); if (!im) return;
+    if (im->transcoded) { VKRED_ONCE(80, "clear of a transcoded BC texture: skipped (vkCmdClearColorImage forbids compressed formats, VUID-vkCmdClearColorImage-image-00007)"); return; }
     VkCommandBuffer cb = vk_cmd(); vk_tex_prepare(cb, im); vk_img_barrier_all(cb); im->gpu_w = 1;
     VkImageSubresourceLayers l = sub_of(im, &c->view, c->has_view, c->r.zoffset);
     VkImageSubresourceRange rg = {l.aspectMask, l.mipLevel, 1, l.baseArrayLayer, im->layers > 1 ? (uint32_t)(c->r.depth ? c->r.depth : 1) : 1};
