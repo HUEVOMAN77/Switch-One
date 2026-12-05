@@ -106,7 +106,8 @@ static void copy_b2t(const p_copy_b2t *c, int to_texture) {
         enum nvn_tex_transcode_dst tc_dst = im->fmt == VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK || im->fmt == VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK ? NVN_TEX_DST_ETC2_RGB :
             im->fmt == VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK || im->fmt == VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK ? NVN_TEX_DST_ETC2_RGBA :
             im->fmt == VK_FORMAT_EAC_R11_UNORM_BLOCK || im->fmt == VK_FORMAT_EAC_R11_SNORM_BLOCK ? NVN_TEX_DST_EAC_R :
-            im->fmt == VK_FORMAT_EAC_R11G11_UNORM_BLOCK || im->fmt == VK_FORMAT_EAC_R11G11_SNORM_BLOCK ? NVN_TEX_DST_EAC_RG : NVN_TEX_DST_NONE;
+            im->fmt == VK_FORMAT_EAC_R11G11_UNORM_BLOCK || im->fmt == VK_FORMAT_EAC_R11G11_SNORM_BLOCK ? NVN_TEX_DST_EAC_RG :
+            im->fmt == VK_FORMAT_ASTC_4x4_UNORM_BLOCK || im->fmt == VK_FORMAT_ASTC_4x4_SRGB_BLOCK || im->fmt == VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK ? NVN_TEX_DST_ASTC_RGBA : NVN_TEX_DST_NONE;
         uint64_t out_pitch = ((uint64_t)w + bw - 1) / bw * f->bpb;   // destination blocks per row (f->bpb is the destination bpb here)
         uint64_t out_slice = out_pitch * (((uint64_t)h + bh - 1) / bh), out64 = out_slice * depth;
         if (tc_dst == NVN_TEX_DST_NONE || !f->bpb || out64 > SIZE_MAX || span > SIZE_MAX) { VKRED_ONCE(79, "buffer → texture copy of a BC texture: no transcode destination: skipped"); return; }
