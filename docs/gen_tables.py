@@ -3,8 +3,13 @@
   README.md / README.zh.md, the games gallery: the table of games, one cell for each profile whose android.tsv has readme_* rows (readme_image, readme_tag,
                     readme_note; readme_name when the table names the game otherwise than game.tsv), in name order, two to a row. A cell shows the name and
                     its facts; the picture is not shown (the screenshot still decides which games the gallery lists).
+  README.md, the playable table ("Juegos 100% funcionales"): one row per profile with status playable, plus Paper Mario: The Thousand-Year Door (wip
+                    upstream, but it plays through), in name order, with the Spanish headers. The name, the version and the fps come from the profile; the
+                    Spanish note comes from docs/readme_playable_es.tsv (the profiles carry no Spanish); the credit ("por @handle") comes from
+                    docs/PORT_CHECKLIST.md, the same credits the list keeps.
   README.md / README.zh.md, the counts: the numbers in the table at the top of the page (the ports and their states, the games in the gallery). Each one is a slot
                     (<!-- count:ported --> … <!-- /count -->) in the page's own table; the words around it are the page's own, the numbers are made here.
+                    The README.md intro above the playable table slots its own numbers the same way (playable, total, other_ported, unported, playable_rows).
   docs/PORT_CHECKLIST.md: the list of the games the porter knows: a row for every profile in the tree, checked when the profile has an android.tsv, and the count with it.
                     The list was written by hand and drifted from the tree (the profiles grew: upstream's synced in bulk, ports added), so it is made from the profiles now.
     python docs/gen_tables.py           write the files
@@ -19,6 +24,20 @@ import android_profile   # noqa: E402
 
 BEGIN = '<!-- games table: made by docs/gen_tables.py from the readme_* rows of each android.tsv; edit those, not this table -->'
 END = '<!-- end of the games table -->'
+
+PLAYABLE_BEGIN = '<!-- playable table: made by docs/gen_tables.py from the profiles and docs/readme_playable_es.tsv; edit those, not this table -->'
+PLAYABLE_END = '<!-- end of the playable table -->'
+PLAYABLE_NOTES = REPO / 'docs/readme_playable_es.tsv'
+
+# Paper Mario: The Thousand-Year Door is wip upstream (the lighting flickers) but it plays through, so the README lists it with the playable games; the intro above the table says so.
+PLAYABLE_EXTRA = ('0100ECD018EBE000',)
+
+# The readme_note's own version word, and the fps of its fps segment.
+VERSION_WORD = re.compile(r'^(update|base game|version)\s+(\S+)')
+FPS_SEG = re.compile(r'^(\d+)\s+fps\b')
+# A `tested` row starts with the build that was tested (vNNNNN): v0 is the base game, any other build is an update.
+TESTED_BUILD = re.compile(r'^v(\d+)\b')
+VERSION_PREFIX = {'update': 'actualización', 'base game': 'juego base', 'version': 'versión'}
 
 # The counts in the READMEs' own tables: the number is made from the profiles, the words around it are the page's own.
 COUNT_SLOT = re.compile(r'(<!-- count:([a-z_]+) -->)(.*?)(<!-- /count -->)', re.S)
@@ -62,6 +81,79 @@ def readme_table():
     return '\n'.join(rows)
 
 
+# ---- README.md, the playable table ("Juegos 100% funcionales") ----
+
+
+def playable_notes():
+    """The Spanish notes of the README's playable table, by title ID (docs/readme_playable_es.tsv). A row is the title ID and the note, exactly as it
+    stands in the Notas column before " · por @handle"; a game with no note is the bare title ID, with no tab after it. The profiles carry no Spanish,
+    so this file is the Spanish source of truth for the notes (tests/test_docs_tables.py checks it covers exactly the table's rows)."""
+    out = {}
+    for line in PLAYABLE_NOTES.read_text(encoding='utf-8').splitlines():
+        if not line or line.startswith('#'): continue
+        parts = line.split('\t', 1)
+        if len(parts) == 2 and '\t' in parts[1]:
+            raise ValueError(f'{PLAYABLE_NOTES.name}: a tab inside the note of {parts[0]}')
+        tid, note = parts[0], parts[1] if len(parts) == 2 else ''
+        if tid in out: raise ValueError(f'{PLAYABLE_NOTES.name}: {tid} twice')
+        out[tid] = note
+    return out
+
+
+def playable_version(g, p):
+    """The version cell, in Spanish. The readme_note's own version word decides (update/base game/version); when the row has no readme_note, the note
+    is `tested` and its build id says whether the newest build is the base game (v0) or an update. A readme_note without a version word means the
+    version is not shown (—): the game.tsv build is not used there, so a game whose note never names a version shows — even when it has builds."""
+    note = p.get('readme_note') if p else ''
+    if note:
+        m = VERSION_WORD.match(note.strip())
+        return f"{VERSION_PREFIX[m.group(1)]} {m.group(2)}" if m else '—'
+    tested = p.tested if p else ''
+    m = TESTED_BUILD.match(tested.strip())
+    v = version_of(g)
+    if m and v:
+        return f"{'juego base' if m.group(1) == '0' else 'actualización'} {v}"
+    return '—'
+
+
+def playable_fps(note):
+    """The fps cell: the first "NN fps" of the note (readme_note, or `tested` when there is none), or — when the note names no frame rate. Anything
+    after the number (", held", "(30 on Switch)", "in the opening scene") is not the fps: it belongs to the Spanish note, in docs/readme_playable_es.tsv."""
+    for seg in (note or '').split('·'):
+        m = FPS_SEG.match(seg.strip())
+        if m: return f"{m.group(1)} fps"
+    return '—'
+
+
+def playable_selection():
+    """The rows of the README's playable table: every profile with status playable, plus PLAYABLE_EXTRA, in name order. Each row carries what the
+    profiles say (name, version, fps); the Spanish note and the credit come from elsewhere (playable_notes, the checklist's credits)."""
+    out = []
+    for g, p in android_profile.all_profiles():
+        if not p or (p.status != 'playable' and g.id not in PLAYABLE_EXTRA): continue
+        note = (p.get('readme_note') if p else '') or (p.tested if p else '')
+        out.append({
+            'id': g.id,
+            'name': (p.get('readme_name') if p else '') or g.get('name', g.id),
+            'version': playable_version(g, p),
+            'fps': playable_fps(note),
+        })
+    out.sort(key=lambda r: (r['name'].casefold(), r['id']))
+    return out
+
+
+def playable_table(known, notes=None):
+    """The README's playable table, in Spanish: one row per selected profile, the Spanish note from docs/readme_playable_es.tsv, the credit from the
+    checklist ("por @handle"). A row whose credit is unknown yet (a new port, before its commit is resolved) shows no credit rather than a wrong one."""
+    if notes is None: notes = playable_notes()
+    lines = ['| Juego | Title ID | Versión | FPS | Notas |', '|---|---|---|---|---|']
+    for r in playable_selection():
+        note = notes.get(r['id'], '')
+        cell = (note + ' · ' if note else '') + (f"por {known[r['id']]}" if r['id'] in known else '')
+        lines.append(f"| {r['name']} | `{r['id']}` | {r['version']} | {r['fps']} | {cell} |")
+    return '\n'.join(lines)
+
+
 def counts():
     """The numbers the READMEs show: the ports and their states, and the games with a screenshot."""
     rs = rows()
@@ -69,7 +161,11 @@ def counts():
     states = {}
     for r in ported:
         states[r['status']] = states.get(r['status'], 0) + 1
-    out = {'ported': f"{len(ported)} / {len(rs)}", 'gallery': str(len(cells()))}
+    out = {'ported': f"{len(ported)} / {len(rs)}", 'gallery': str(len(cells())),
+           'total': str(len(rs)),
+           'other_ported': str(len(ported) - states.get('playable', 0)),
+           'unported': str(len(rs) - len(ported)),
+           'playable_rows': str(len(playable_selection()))}
     out.update({s: str(n) for s, n in sorted(states.items())})
     return out
 
@@ -88,12 +184,18 @@ def readme_gaps(text, values):
     return gaps
 
 
-def readme(text, resolve=False):
-    """The README's own generated parts: the games gallery and the counts."""
+def readme(text, resolve=False, known=None):
+    """The README's own generated parts: the games gallery, the playable table and the counts. The playable table takes its credits from the checklist
+    (the caller passes them, so both files agree); without them it reads the checklist itself."""
     out = text
     if BEGIN in out and END in out:
         a = out.index(BEGIN) + len(BEGIN); b = out.index(END)
         out = out[:a] + '\n' + readme_table() + '\n' + out[b:]
+    if PLAYABLE_BEGIN in out and PLAYABLE_END in out:
+        if known is None:
+            known = credits((REPO / 'docs/PORT_CHECKLIST.md').read_text(encoding='utf-8'))
+        a = out.index(PLAYABLE_BEGIN) + len(PLAYABLE_BEGIN); b = out.index(PLAYABLE_END)
+        out = out[:a] + '\n' + playable_table(known) + '\n' + out[b:]
     return fill_counts(out, counts())
 
 
@@ -219,9 +321,10 @@ def render(rs, known):
     return '\n'.join(out) + '\n'
 
 
-def checklist(text, resolve=False):
+def checklist(text, resolve=False, known=None):
     """The whole list: the rows are the profiles, and the credits the list carries are kept (a ported game without one gets it from its commit)."""
-    known = credits(text); rs = rows()
+    if known is None: known = credits(text)
+    rs = rows()
     if resolve:
         for r in rs:
             if r['status'] and r['id'] not in known:
@@ -233,8 +336,15 @@ def checklist(text, resolve=False):
 def main(argv):
     check = '--check' in argv; bad = []
     values = counts()
+    known = credits((REPO / 'docs/PORT_CHECKLIST.md').read_text(encoding='utf-8'))
+    if not check:
+        # In write mode the missing credits are resolved once, for both the checklist and the README's playable table.
+        for r in rows():
+            if r['status'] and r['id'] not in known:
+                c = credit_of(r['id'])
+                if c: known[r['id']] = '@' + c
     for path, make in ((REPO / 'README.md', readme), (REPO / 'README.zh.md', readme), (REPO / 'docs/PORT_CHECKLIST.md', checklist)):
-        old = path.read_text(encoding='utf-8'); new = make(old, not check)
+        old = path.read_text(encoding='utf-8'); new = make(old, not check, known)
         if path.name.startswith('README'):
             gaps = readme_gaps(old, values)
             if gaps: bad.append(f"{path.relative_to(REPO)} (missing {', '.join(gaps)})")

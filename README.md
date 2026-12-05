@@ -228,12 +228,13 @@ Y un aviso honesto: `playable` es en el teléfono donde se probó cada juego, qu
 
 Lista verificada el 2026-12-03 en este repositorio, archivo `docs/PORT_CHECKLIST.md` (rama `arm`, commit `046eb422`).
 
-**69 de 205 juegos** están marcados como `playable`: se portaron y se jugaron de principio a fin en el dispositivo de prueba que indica cada fila. Los otros 136 portados están en `wip`, `experimental` o `boots` (arrancan pero no están completos), y 0 perfiles todavía no tienen port para Android. La tabla trae esos 69 más **Paper Mario: The Thousand-Year Door**, que en el original está en `wip` pero sí se puede jugar (la iluminación parpadea); por eso la tabla tiene 70 filas.
+**<!-- count:playable -->69<!-- /count --> de <!-- count:total -->205<!-- /count --> juegos** están marcados como `playable`: se portaron y se jugaron de principio a fin en el dispositivo de prueba que indica cada fila. Los otros <!-- count:other_ported -->136<!-- /count --> portados están en `wip`, `experimental` o `boots` (arrancan pero no están completos), y <!-- count:unported -->0<!-- /count --> perfiles todavía no tienen port para Android. La tabla trae esos 69 más **Paper Mario: The Thousand-Year Door**, que en el original está en `wip` pero sí se puede jugar (la iluminación parpadea); por eso la tabla tiene <!-- count:playable_rows -->70<!-- /count --> filas.
 
 > ⚠️ **Importante:** `playable` es en el dispositivo de prueba de cada fila, casi siempre un teléfono potente con Adreno 740/750/830 y driver Turnip Vulkan 1.3. No es garantía en todos los teléfonos. En un Huawei Nova 10 (Adreno 642L, Vulkan 1.1, 8 GB de RAM) muchos de estos juegos no arrancan o van lentos, aunque estén en esta lista.
 
 > 🍄 **Super Mario Bros. Wonder sí está en la lista:** `010015100B514000`, `playable`, update **1.2.1**, 60 fps con bajadas a 40. Fue probado el 2026-10-29 en un Lenovo Legion Y700 (Snapdragon 8 Elite, Adreno 830, Android 16), con unos 1,1–1,35 GB de uso. Solo vale la **update 1.2.1**; con el juego base solo (v0) solo se probó el mapa del mundo en un Galaxy Z Fold7. En el Nova 10 falla por el hardware, no porque falte el perfil.
 
+<!-- playable table: made by docs/gen_tables.py from the profiles and docs/readme_playable_es.tsv; edit those, not this table -->
 | Juego | Title ID | Versión | FPS | Notas |
 |---|---|---|---|---|
 | 13 Sentinels: Aegis Rim | `01003FC01670C000` | actualización 1.10 | 60 fps | por @shirai91 |
@@ -306,8 +307,9 @@ Lista verificada el 2026-12-03 en este repositorio, archivo `docs/PORT_CHECKLIST
 | Untitled Goose Game | `010082400BCC6000` | actualización 1.1.2 | 60 fps | por @christianoguedes |
 | Viractal: Will You Trust Your Party? | `0100FD501F95A000` | actualización 1.4.5 | — | por @shirai91 |
 | Xenoblade Chronicles: Definitive Edition | `0100FF500E34A000` | actualización 2.0.0 | 30 fps | Probado en el AYN Odin 2 con un driver Turnip · probado hasta Colonia 9, el menú de pausa y el guardado: los mapas siguientes aún no se revisaron · la escena baja a 896x504 en peleas pesadas · rara vez se cierra al arrancar (reiniciar) · por @rospec14 |
+<!-- end of the playable table -->
 
-Fuente: [docs/PORT_CHECKLIST.md](docs/PORT_CHECKLIST.md) — ahí están también los juegos en `wip`, `experimental` y `boots`, y ningún perfil sin portar: los 205 tienen su `android.tsv`. Esta lista se copia a mano de ese archivo; si el original cambia, hay que actualizarla.
+Fuente: [docs/PORT_CHECKLIST.md](docs/PORT_CHECKLIST.md) — ahí están también los juegos en `wip`, `experimental` y `boots`, y ningún perfil sin portar: los 205 tienen su `android.tsv`. Esta tabla la genera `docs/gen_tables.py` a partir de los perfiles y de `docs/readme_playable_es.tsv`; si un juego cambia de estado, corre el script.
 
 ## Para desarrolladores
 
