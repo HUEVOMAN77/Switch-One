@@ -30,6 +30,11 @@ int nvn_bc_transcode(int format, unsigned width, unsigned height, unsigned depth
     if (depth > SIZE_MAX / dst_slice || dst_size < dst_slice * depth) return -1;
     const uint8_t *s = (const uint8_t *)src;
     uint8_t *d = (uint8_t *)dst;
+    // BC1/BC2/BC3 decode 4 bytes per texel, so the decoded block already is the 16 RGBA texels the encoder
+    // wrapper takes. BC4/BC5 decode 1 or 2 bytes per texel (nvn_bc_pixel_size): those bytes land at stride 16
+    // in a 64-byte buffer, not as 16 RGBA texels, so they are decoded into a tight 4x4 scratch and repacked
+    // (R, and G for BC5) into the RGBA texels; B and A are unused by the EAC encoder.
+    unsigned pixel = nvn_bc_pixel_size(format);
     for (unsigned z = 0; z < depth; z++) {
         for (unsigned y = 0; y < rows; y++) {
             for (unsigned x = 0; x < cols; x++) {
@@ -38,7 +43,14 @@ int nvn_bc_transcode(int format, unsigned width, unsigned height, unsigned depth
                 uint32_t rgba[16];
                 // The whole 4x4 block is decoded, edge blocks included: the padding texels are never sampled, so
                 // they are encoded as-is instead of being clipped away.
-                if (nvn_bc_decode(format, 4, 4, 1, src_block, src_bpb, src_bpb, src_bpb, rgba, sizeof rgba, 16, sizeof rgba)) return -1;
+                if (pixel == 4) {
+                    if (nvn_bc_decode(format, 4, 4, 1, src_block, src_bpb, src_bpb, src_bpb, rgba, sizeof rgba, 16, sizeof rgba)) return -1;
+                } else {
+                    uint8_t px[16 * 2];   // 16 texels x at most 2 bytes (BC5); BC4 uses the first byte of each pair
+                    if (nvn_bc_decode(format, 4, 4, 1, src_block, src_bpb, src_bpb, src_bpb, px, sizeof px, 4 * pixel, 16 * pixel)) return -1;
+                    for (unsigned i = 0; i < 16; i++)
+                        rgba[i] = (uint32_t)px[i * pixel] | ((uint32_t)(pixel == 2 ? px[i * pixel + 1] : 0) << 8) | (255u << 24);
+                }
                 uint64_t out[2];   // the largest destination block is 16 bytes; the encoder writes through this, never the caller's buffer
                 if (dm_etc2_encode_block(dst_fmt, rgba, out)) return -1;
                 memcpy(dst_block, out, (size_t)dst_bpb);
