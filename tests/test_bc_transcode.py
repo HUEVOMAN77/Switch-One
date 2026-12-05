@@ -1,9 +1,11 @@
-"""Roundtrip, gating and fallback for the BC -> ETC2 transcode (Fase 1).
+"""Roundtrip, gating and fallback for the BC -> ETC2/EAC transcode (Fases 1 and 2).
 
 Synthetic BC1/BC3 blocks go through the real nvn_bc_transcode() (the real
 nvn_bc_decode() for the reference, the vendored etcpak encoder, and the
 independent texcomp ETC2 decoder from tests/texcomp/), so the test proves the
-whole path, not the encoder against itself. The gate (setting x device caps)
+whole path, not the encoder against itself. Fase 2 adds BC2 (same ETC2 RGBA
+path as BC3) and BC4/BC5 UNORM (etcpak EAC R11/RG11, decoded back by the
+independent texcomp EAC decoder). The gate (setting x device caps)
 is exercised through the real transcode_on() / tex_transcode_dst_for() cut
 from gfx_vk_tex.c, with a fixture getenv and a fake V.
 """
@@ -29,7 +31,7 @@ VK_CORE = ROOT / 'nxnative/dm/third_party/vulkan-headers/include/vulkan/vulkan_c
 
 # NVN BC formats (nvn_bc.h: 0x41..0x50).
 BC1_RGB, BC1_RGBA, BC2, BC3 = 0x41, 0x42, 0x43, 0x44
-BC4, BC5, BC7, BC6H = 0x49, 0x4b, 0x4d, 0x4f
+BC4, BC4_SNORM, BC5, BC5_SNORM, BC7, BC6H = 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4f
 # Destinations (nvn_transcode.h: enum nvn_tex_transcode_dst).
 DST_NONE, DST_ETC2_RGB, DST_ETC2_RGB_A1, DST_ETC2_RGBA = 0, 1, 2, 3
 DST_EAC_R, DST_EAC_RG, DST_ASTC_RGBA = 4, 5, 6
@@ -55,7 +57,9 @@ class BCTranscode(unittest.TestCase):
         gate = csrc.between(source, 'static int transcode_on(void)', '// The ETC2/EAC VkFormat')
         dstfmt = csrc.between(source, 'static VkFormat tex_dst_format(', '// Whether the device can sample')
         vk = {n: vulkan_format(n) for n in ('VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK', 'VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK',
-                                            'VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK', 'VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK')}
+                                            'VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK', 'VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK',
+                                            'VK_FORMAT_EAC_R11_UNORM_BLOCK', 'VK_FORMAT_EAC_R11_SNORM_BLOCK',
+                                            'VK_FORMAT_EAC_R11G11_UNORM_BLOCK', 'VK_FORMAT_EAC_R11G11_SNORM_BLOCK')}
         cls.vk = vk
         wrapper = tmp / 'wrapper.c'
         wrapper.write_text('#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n#include "nvn_transcode.h"\n'
@@ -68,7 +72,7 @@ class BCTranscode(unittest.TestCase):
                            'void set_caps(int bc, int astc, int etc2) { V.has_bc = bc; V.has_astc = astc; V.has_etc2 = etc2; }\n'
                            'int map_dst(int format, int has_astc, int has_etc2) { return (int)nvn_tex_transcode_dst(format, has_astc, has_etc2); }\n'
                            'int map_dst_bpb(int dst) { return nvn_tex_transcode_dst_bpb((enum nvn_tex_transcode_dst)dst); }\n'
-                           'int dst_format(int dst, int srgb) { return (int)tex_dst_format((enum nvn_tex_transcode_dst)dst, srgb); }\n')
+                           'int dst_format(int dst, int fmt, int srgb) { return (int)tex_dst_format((enum nvn_tex_transcode_dst)dst, fmt, srgb); }\n')
         c_srcs = [TEX / 'nvn_transcode.c', TEX / 'nvn_bc.c', TEX / 'nvn_deswizzle.c', TEX / '../nvn/nvn_tex.c',
                   TEXCOMP / 'texcomp_etc2_decode.c', wrapper]
         cpp_srcs = [ETCPAK / 'ProcessRGB.cpp', ETCPAK / 'Tables.cpp', ETCPAK / 'Dither.cpp', ETCPAK / 'nvn_etc2.cpp']
@@ -103,6 +107,9 @@ class BCTranscode(unittest.TestCase):
         lib.tc_etc2_decompress_rgba8.argtypes = [C.c_void_p, C.c_uint, C.c_uint, C.c_int,
                                                  C.c_size_t, C.c_void_p, C.c_size_t]
         lib.tc_etc2_decompress_rgba8.restype = C.c_int
+        lib.tc_eac_decompress_rgba8.argtypes = [C.c_void_p, C.c_uint, C.c_uint, C.c_int,
+                                                C.c_size_t, C.c_void_p, C.c_size_t]
+        lib.tc_eac_decompress_rgba8.restype = C.c_int
         lib.gate_dst_for.argtypes = [C.c_int]
         lib.gate_dst_for.restype = C.c_int
         lib.set_caps.argtypes = [C.c_int, C.c_int, C.c_int]
@@ -111,9 +118,9 @@ class BCTranscode(unittest.TestCase):
         lib.map_dst.restype = C.c_int
         lib.map_dst_bpb.argtypes = [C.c_int]
         lib.map_dst_bpb.restype = C.c_int
-        lib.dst_format.argtypes = [C.c_int, C.c_int]
+        lib.dst_format.argtypes = [C.c_int, C.c_int, C.c_int]
         lib.dst_format.restype = C.c_int
-        lib.set_caps(0, 0, 1)   # no BC, ETC2: the Fase 1 device
+        lib.set_caps(0, 0, 1)   # no BC, ETC2: the Fase 2 device
 
     @classmethod
     def tearDownClass(cls):
@@ -153,6 +160,47 @@ class BCTranscode(unittest.TestCase):
         self.assertEqual(rc, 0, 'texcomp decode failed')
         return out.raw
 
+    def decode_bc_chan(self, fmt, w, h, d, bc):
+        """The CPU reference for BC4/BC5: nvn_bc_decode() to tight 1/2-byte texels; returns (R, G|None)."""
+        pixel = 1 if fmt in (BC4, BC4_SNORM) else 2
+        out = C.create_string_buffer(w * h * d * pixel)
+        cols = (w + 3) // 4
+        bpb = self.lib.nvn_bc_block_size(fmt)
+        rc = self.lib.nvn_bc_decode(fmt, w, h, d, bc, len(bc), cols * bpb, cols * ((h + 3) // 4) * bpb,
+                                    out, len(out), w * pixel, w * h * pixel)
+        self.assertEqual(rc, 0, hex(fmt))
+        raw = out.raw
+        r = bytes(raw[i * pixel] for i in range(w * h * d))
+        g = bytes(raw[i * pixel + 1] for i in range(w * h * d)) if pixel == 2 else None
+        return r, g
+
+    def decode_eac(self, eac, w, h, rg11):
+        """The independent decoder: texcomp EAC R11/RG11 (from the OpenGL ES 3.0 spec) to RGBA8."""
+        out = C.create_string_buffer(w * h * 4)
+        rc = self.lib.tc_eac_decompress_rgba8(eac, w, h, rg11, w * 4, out, len(out))
+        self.assertEqual(rc, 0, 'texcomp EAC decode failed')
+        return out.raw
+
+    def roundtrip_eac(self, fmt, dst_fmt, w, h, bc):
+        """BC4/BC5 -> EAC -> texcomp decode, compared channel by channel with the CPU reference.
+
+        Returns (max per-channel error, mean per-channel error) over R (and G for BC5); B and A
+        carry nothing for these formats (texcomp writes B 0, A 255).
+        """
+        rc, eac = self.transcode(fmt, w, h, 1, bc, dst_fmt)
+        self.assertEqual(rc, 0, hex(fmt))
+        # The acceptance criterion: the transcoded texture occupies what the BC texture did, not 8x RGBA8.
+        self.assertEqual(len(eac), len(bc), 'transcoded size must equal the BC size (bpb preserved)')
+        rg11 = dst_fmt == DST_EAC_RG
+        got = self.decode_eac(eac, w, h, 1 if rg11 else 0)
+        want_r, want_g = self.decode_bc_chan(fmt, w, h, 1, bc)
+        got_r = bytes(got[i * 4] for i in range(w * h))
+        errs = [abs(a - b) for a, b in zip(got_r, want_r)]
+        if rg11:
+            got_g = bytes(got[i * 4 + 1] for i in range(w * h))
+            errs += [abs(a - b) for a, b in zip(got_g, want_g)]
+        return max(errs), sum(errs) / len(errs)
+
     @staticmethod
     def bc1_block(c0, c1, indices):
         """One BC1 block: two RGB565 endpoints and 16 2-bit indices, row-major."""
@@ -164,6 +212,23 @@ class BCTranscode(unittest.TestCase):
         """One BC3 block: 8-byte alpha block then the BC1 colour block."""
         abits = sum(i << (3 * n) for n, i in enumerate(aindices))
         return bytes([a0, a1]) + abits.to_bytes(6, 'little') + BCTranscode.bc1_block(c0, c1, indices)
+
+    @staticmethod
+    def bc2_block(alphas, c0, c1, indices):
+        """One BC2 block: 16 4-bit explicit alpha values, then the BC1 colour block."""
+        abits = sum((a & 0xF) << (4 * n) for n, a in enumerate(alphas))
+        return abits.to_bytes(8, 'little') + BCTranscode.bc1_block(c0, c1, indices)
+
+    @staticmethod
+    def bc4_block(e0, e1, indices):
+        """One BC4 block: two endpoints and 16 3-bit indices, row-major."""
+        bits = sum(i << (3 * n) for n, i in enumerate(indices))
+        return bytes([e0, e1]) + bits.to_bytes(6, 'little')
+
+    @staticmethod
+    def bc5_block(r0, r1, rindices, g0, g1, gindices):
+        """One BC5 block: the R block then the G block."""
+        return BCTranscode.bc4_block(r0, r1, rindices) + BCTranscode.bc4_block(g0, g1, gindices)
 
     @staticmethod
     def errors(a, b):
@@ -182,10 +247,11 @@ class BCTranscode(unittest.TestCase):
 
     # -- the mapping table ----------------------------------------------
     def test_mapping_preserves_bpb(self):
-        # (format, destination): the Fase 1 scope, and the formats that stay on the CPU decode.
+        # (format, destination): the Fase 1 scope plus the Fase 2 rows, and the formats that stay on the CPU decode.
         cases = [(0x41, DST_ETC2_RGB), (0x45, DST_ETC2_RGB), (0x44, DST_ETC2_RGBA), (0x48, DST_ETC2_RGBA),
-                 (0x42, DST_NONE), (0x46, DST_NONE), (0x43, DST_NONE), (0x47, DST_NONE),
-                 (0x49, DST_NONE), (0x4a, DST_NONE), (0x4b, DST_NONE), (0x4c, DST_NONE),
+                 (0x43, DST_ETC2_RGBA), (0x47, DST_ETC2_RGBA),
+                 (0x49, DST_EAC_R), (0x4b, DST_EAC_RG),
+                 (0x42, DST_NONE), (0x46, DST_NONE), (0x4a, DST_NONE), (0x4c, DST_NONE),
                  (0x4d, DST_NONE), (0x4e, DST_NONE), (0x4f, DST_NONE), (0x50, DST_NONE), (0x30, DST_NONE)]
         for fmt, want in cases:
             dst = self.lib.map_dst(fmt, 0, 1)
@@ -200,10 +266,15 @@ class BCTranscode(unittest.TestCase):
     # -- the gate ---------------------------------------------------------
     def test_gate_setting_on_caps(self):
         lib = self.lib
-        lib.set_caps(0, 0, 1)   # no BC, ETC2: the Fase 1 device
+        lib.set_caps(0, 0, 1)   # no BC, ETC2: the Fase 2 device
         self.assertEqual(lib.gate_dst_for(0x41), DST_ETC2_RGB)
         self.assertEqual(lib.gate_dst_for(0x44), DST_ETC2_RGBA)
-        self.assertEqual(lib.gate_dst_for(0x42), DST_NONE)   # BC1 RGBA: no target in Fase 1
+        self.assertEqual(lib.gate_dst_for(0x43), DST_ETC2_RGBA)   # BC2: same ETC2 RGBA path as BC3
+        self.assertEqual(lib.gate_dst_for(0x49), DST_EAC_R)       # BC4 UNORM
+        self.assertEqual(lib.gate_dst_for(0x4b), DST_EAC_RG)      # BC5 UNORM
+        self.assertEqual(lib.gate_dst_for(0x42), DST_NONE)   # BC1 RGBA: no target (needs RGB8A1)
+        self.assertEqual(lib.gate_dst_for(0x4a), DST_NONE)   # BC4 SNORM: no SNORM EAC encoder
+        self.assertEqual(lib.gate_dst_for(0x4c), DST_NONE)   # BC5 SNORM: same
         self.assertEqual(lib.gate_dst_for(0x30), DST_NONE)   # not BC at all
         lib.set_caps(1, 0, 1)   # the device has BC: no transcode, whatever the setting
         self.assertEqual(lib.gate_dst_for(0x41), DST_NONE)
@@ -240,12 +311,18 @@ class BCTranscode(unittest.TestCase):
 
     def test_dst_format_srgb_twins(self):
         lib = self.lib
-        self.assertEqual(lib.dst_format(DST_ETC2_RGB, 0), self.vk['VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK'])
-        self.assertEqual(lib.dst_format(DST_ETC2_RGB, 1), self.vk['VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK'])
-        self.assertEqual(lib.dst_format(DST_ETC2_RGBA, 0), self.vk['VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK'])
-        self.assertEqual(lib.dst_format(DST_ETC2_RGBA, 1), self.vk['VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK'])
-        self.assertEqual(lib.dst_format(DST_NONE, 0), 0)   # VK_FORMAT_UNDEFINED: no VkFormat wired yet
-        self.assertEqual(lib.dst_format(DST_EAC_R, 0), 0)   # Fase 2 destination: not wired in Fase 1
+        self.assertEqual(lib.dst_format(DST_ETC2_RGB, 0x41, 0), self.vk['VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK'])
+        self.assertEqual(lib.dst_format(DST_ETC2_RGB, 0x45, 1), self.vk['VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK'])
+        self.assertEqual(lib.dst_format(DST_ETC2_RGBA, 0x44, 0), self.vk['VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK'])
+        self.assertEqual(lib.dst_format(DST_ETC2_RGBA, 0x48, 1), self.vk['VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK'])
+        self.assertEqual(lib.dst_format(DST_EAC_R, 0x49, 0), self.vk['VK_FORMAT_EAC_R11_UNORM_BLOCK'])
+        self.assertEqual(lib.dst_format(DST_EAC_R, 0x4a, 0), self.vk['VK_FORMAT_EAC_R11_SNORM_BLOCK'])
+        self.assertEqual(lib.dst_format(DST_EAC_RG, 0x4b, 0), self.vk['VK_FORMAT_EAC_R11G11_UNORM_BLOCK'])
+        self.assertEqual(lib.dst_format(DST_EAC_RG, 0x4c, 0), self.vk['VK_FORMAT_EAC_R11G11_SNORM_BLOCK'])
+        # EAC has no sRGB twin (and BC4/BC5 have no sRGB NVN format): srgb is ignored for EAC.
+        self.assertEqual(lib.dst_format(DST_EAC_R, 0x49, 1), self.vk['VK_FORMAT_EAC_R11_UNORM_BLOCK'])
+        self.assertEqual(lib.dst_format(DST_NONE, 0x41, 0), 0)   # VK_FORMAT_UNDEFINED: no VkFormat wired yet
+        self.assertEqual(lib.dst_format(DST_ASTC_RGBA, 0x4d, 0), 0)   # Fase 3 destination: not wired in Fase 2
 
     # -- the roundtrip ----------------------------------------------------
     def test_roundtrip_bc1_solid(self):
@@ -269,6 +346,50 @@ class BCTranscode(unittest.TestCase):
         mx, mean = self.roundtrip(BC3, DST_ETC2_RGBA, 4, 4, bc, 1)
         self.assertLessEqual(mx, 16, f'BC3: max error {mx}')
         self.assertLessEqual(mean, 4, f'BC3: mean error {mean:.2f}')
+
+    def test_roundtrip_bc2_alpha_and_colour(self):
+        # Explicit 4-bit alpha ramp 0..15 across the block (decoded as 0..255 in steps of 17), solid blue colour:
+        # BC2 takes the same ETC2 RGBA path as BC3. The EAC alpha block holds at most 8 distinct values, so a
+        # 16-step ramp quantises in pairs (observed max 18, mean 8.6); the tolerances below are ~2x that.
+        bc = self.bc2_block([i % 16 for i in range(16)], 0x001F, 0x0000, [0] * 16)
+        mx, mean = self.roundtrip(BC2, DST_ETC2_RGBA, 4, 4, bc, 1)
+        self.assertLessEqual(mx, 36, f'BC2: max error {mx}')
+        self.assertLessEqual(mean, 18, f'BC2: mean error {mean:.2f}')
+
+    def test_roundtrip_bc4_solid(self):
+        # Solid R values: the EAC R11 encoder must reproduce a flat channel closely.
+        for e0, e1 in [(200, 100), (0, 255)]:
+            bc = self.bc4_block(e0, e1, [0] * 16)
+            mx, mean = self.roundtrip_eac(BC4, DST_EAC_R, 4, 4, bc)
+            self.assertLessEqual(mx, 8, f'solid BC4 {e0}: max error {mx}')
+            self.assertLessEqual(mean, 2, f'solid BC4 {e0}: mean error {mean:.2f}')
+
+    def test_roundtrip_bc4_gradient(self):
+        # Black -> white with all eight BC4 indices: the interpolation steps must survive the transcode.
+        # Observed max 8, mean 3.0; the tolerances below are ~2x that.
+        bc = self.bc4_block(0, 255, [i % 8 for i in range(16)])
+        mx, mean = self.roundtrip_eac(BC4, DST_EAC_R, 4, 4, bc)
+        self.assertLessEqual(mx, 16, f'BC4 gradient: max error {mx}')
+        self.assertLessEqual(mean, 6, f'BC4 gradient: mean error {mean:.2f}')
+
+    def test_roundtrip_bc5_rg_ramps(self):
+        # R ramps 0..255 while G ramps 255..0: both EAC channels must survive independently.
+        # Observed max 13, mean 4.8; the tolerances below are ~2x that.
+        bc = self.bc5_block(0, 255, [i % 8 for i in range(16)], 255, 0, [(7 - i) % 8 for i in range(16)])
+        mx, mean = self.roundtrip_eac(BC5, DST_EAC_RG, 4, 4, bc)
+        self.assertLessEqual(mx, 26, f'BC5: max error {mx}')
+        self.assertLessEqual(mean, 10, f'BC5: mean error {mean:.2f}')
+
+    def test_roundtrip_bc4_multi_block_and_edge(self):
+        # 8x8, one solid R value per block: a wrong pitch would smear the blocks into each other.
+        blocks = b''.join(self.bc4_block(e0, 100, [0] * 16) for e0 in (0, 85, 170, 255))
+        mx, mean = self.roundtrip_eac(BC4, DST_EAC_R, 8, 8, blocks)
+        self.assertLessEqual(mx, 8, f'8x8 BC4: max error {mx}')
+        # 5x3: an edge texture (2x1 blocks); the padding texels are encoded but never sampled, so only the 5x3
+        # in-bounds texels are compared.
+        bc = self.bc4_block(200, 100, [0] * 16) * 2
+        mx, mean = self.roundtrip_eac(BC4, DST_EAC_R, 5, 3, bc)
+        self.assertLessEqual(mx, 8, f'5x3 BC4: max error {mx}')
 
     def test_roundtrip_multi_block_and_edge(self):
         # 8x8, one solid colour per block: a wrong pitch would smear the blocks into each other.
@@ -309,8 +430,15 @@ class BCTranscode(unittest.TestCase):
         self.assertEqual(lib.nvn_bc_transcode(0x41, 4, 4, 1, bc, 8, 8, 8, out, 4, 8, 8, DST_ETC2_RGB), -1)
         self.assertEqual(lib.nvn_bc_transcode(0x41, 0, 4, 1, bc, 8, 8, 8, out, 8, 8, 8, DST_ETC2_RGB), -1)
         self.assertEqual(lib.nvn_bc_transcode(0x41, 4, 4, 1, None, 8, 8, 8, out, 8, 8, 8, DST_ETC2_RGB), -1)
-        # An unwired destination (EAC R, Fase 2) through the encoder wrapper.
-        self.assertEqual(lib.nvn_bc_transcode(0x41, 4, 4, 1, bc, 8, 8, 8, out, 8, 8, 8, DST_EAC_R), -1)
+        # An unwired destination (ASTC RGBA, Fase 3) through the encoder wrapper.
+        self.assertEqual(lib.nvn_bc_transcode(0x41, 4, 4, 1, bc, 8, 8, 8, out, 8, 8, 8, DST_ASTC_RGBA), -1)
+        # A SNORM format with the UNORM destination: the table gives it NONE, so the transcode refuses.
+        bc4 = self.bc4_block(200, 100, [0] * 16)
+        self.assertEqual(lib.nvn_bc_transcode(0x4a, 4, 4, 1, bc4, 8, 8, 8, out, 8, 8, 8, DST_EAC_R), -1)
+        # Wrong destinations for the format (BC4 -> ETC2 RGB, BC5 -> EAC R instead of RG).
+        self.assertEqual(lib.nvn_bc_transcode(0x49, 4, 4, 1, bc4, 8, 8, 8, out, 8, 8, 8, DST_ETC2_RGB), -1)
+        bc5 = self.bc5_block(0, 255, [0] * 16, 255, 0, [0] * 16)
+        self.assertEqual(lib.nvn_bc_transcode(0x4b, 4, 4, 1, bc5, 16, 16, 16, out, 8, 8, 8, DST_EAC_R), -1)
 
     # -- the transfers (R5) and the clears (R4), structurally ------------
     def test_r4_clear_skips_transcoded(self):
@@ -338,6 +466,13 @@ class BCTranscode(unittest.TestCase):
         # be blitted on most drivers, so a scaled copy of a transcoded texture is skipped, never crashed.
         self.assertIn('VK_FORMAT_FEATURE_BLIT_SRC_BIT', t2t)
         self.assertIn('VK_FORMAT_FEATURE_BLIT_DST_BIT', t2t)
+        # A buffer -> texture copy of a BC4/BC5 texture must transcode through the EAC destination, not skip it:
+        # copy_b2t derives the destination from the image's own (EAC) format.
+        b2t = csrc.function(copies, 'static void copy_b2t(')
+        self.assertIn('VK_FORMAT_EAC_R11_UNORM_BLOCK', b2t)
+        self.assertIn('VK_FORMAT_EAC_R11G11_UNORM_BLOCK', b2t)
+        self.assertIn('NVN_TEX_DST_EAC_R', b2t)
+        self.assertIn('NVN_TEX_DST_EAC_RG', b2t)
 
 
 if __name__ == '__main__':
