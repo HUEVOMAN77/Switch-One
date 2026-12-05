@@ -23,6 +23,7 @@ describes what every one of them is, which version it is and where it is used.
 | `vulkan-headers/` | Apache-2.0 or MIT (your choice) | Vulkan-Headers 1.4.363 | https://github.com/KhronosGroup/Vulkan-Headers | `vulkan-headers/LICENSE.md` |
 | `bcdec/` | MIT or the Unlicense (your choice) | 0.985 | https://github.com/iOrange/bcdec | `bcdec/LICENSE` |
 | `etcpak/` | BSD 3-Clause | v2.1 (upstream commit `3d716e1`) | https://github.com/wolfpld/etcpak | `etcpak/LICENSE.txt` (copied verbatim, including its literal `<organization>` / `<COPYRIGHT HOLDER>` placeholders) |
+| `astcenc/` | Apache 2.0 | v6.0.0 (upstream commit `a16dfe1`) | https://github.com/ARM-software/astc-encoder | `astcenc/LICENSE.txt` |
 | `stb_vorbis/` | MIT or public domain (your choice) | 1.22 | https://github.com/nothings/stb | `stb_vorbis/LICENSE` |
 | `flip/` | BSD 3-Clause | — | https://github.com/NVlabs/flip | `flip/LICENSE` |
 | `macnativegames/` | MIT | — | MacNativeGames contributors | `macnativegames/LICENSE` |
