@@ -1,68 +1,77 @@
-// BC -> ASTC/ETC2 block transcode: the contract and the seam.
+// BC -> ETC2/EAC/ASTC block transcode: the contract and the seam.
 //
 // The host today has no transcoder. When a device has no BC texture
 // compression, nxnative/dm/android/gfx_vk_tex.c decodes every BC texture on
 // the CPU to an uncompressed image ("4 to 8 times the memory", gfx_vk_tex.c
 // :130-131) with nvn_bc_decode() (nvn_bc.h: bcdec, one 4x4 block at a time).
 // That is the path this item replaces: a BC block should be transcoded to
-// an ASTC or ETC2 block and uploaded compressed, never decoded to RGBA.
+// an ETC2/EAC block and uploaded compressed, never decoded to RGBA.
 //
-// What exists here:
-//   - the target choice, as a pure function (nvn_tex_transcode_target):
-//     ASTC when the active driver has it, else ETC2, else off;
-//   - the per-format gate (nvn_tex_transcode_format_ok): which NVN BC
-//     formats a target can hold, so the caller never asks for an
-//     impossible transcode (BC6H is HDR: no LDR target holds it);
-//   - the transcode entry point (nvn_bc_transcode), with the exact
-//     signature of nvn_bc_decode() so the call site is a drop-in.
+// What exists here (Fase 1):
+//   - the destination choice, as a pure function
+//     (nvn_tex_transcode_dst): which ETC2/EAC/ASTC block a BC format goes
+//     to on this device, chosen PER FORMAT so the destination keeps the
+//     source's bytes per block (docs/BC_TRANSCODE_DESIGN.md section 4).
+//     The old "ASTC first for everything" rule is gone: it broke drawing
+//     into 8-byte BC textures (BC1/BC4/BC5), whose stand-in views need the
+//     same block size (gfx_vk_tex.c bc_standin_ok / block_view).
+//   - the transcode entry point (nvn_bc_transcode), with the same shape as
+//     nvn_bc_decode() plus the destination, so the call site is a drop-in.
+//     It is defined in nvn_transcode.c and calls the vendored encoder
+//     through dm_etc2_encode_block() below.
 //
-// What does NOT exist yet: the transcoder itself. nvn_bc_transcode()
-// returns -1 ("not available") and the caller falls back to nvn_bc_decode()
-// exactly as today, so shipping this header changes no behaviour. Filling it
-// in needs a real BC -> ASTC/ETC2 block transcoder (the standard one is
-// Binomial's Basis Universal transcoder, which transcodes BC1/BC3/BC7 to
-// ASTC and ETC2 block by block without a full decode). Hand-writing one
-// here, uncompiled and untested on a phone, would be guessing at block
-// layouts: that is the next step, not this one, and it must land with
-// before/after measurements (frame time, RAM, port time) on a phone
-// without BC, not on an Adreno.
+// Per-block flow (honest note, Fase 1): no candidate encoder transcodes
+// BC endpoints straight to ETC2 endpoints. Each 4x4 block is decoded with
+// bcdec to 16 RGBA texels on the stack and re-encoded by the vendored
+// encoder (etcpak). What the design avoids is a full-image RGBA buffer:
+// the intermediate is 16 pixels per block, never the whole texture.
+// (The Fase 0 stub said "without a full decode"; that meant without a
+// full-image RGBA decode, and this header now says so plainly.)
 //
-// Call site (to wire when the transcoder lands): gfx_vk_tex.c, bc_decode
-// (:82-96), where !V.has_bc takes the CPU path today:
-//     if (getenv("DM_VK_TEX_TRANSCODE") && V.has_bc == 0) {
-//         target = nvn_tex_transcode_target(V.has_astc, V.has_etc2);
-//         if (target != NVN_TEX_OFF &&
-//             nvn_tex_transcode_format_ok(fmt, target) &&
-//             nvn_bc_transcode(fmt, w, h, d, src, ..., target) == 0)
-//             upload the transcoded blocks as ASTC/ETC2;
-//         else decode on CPU as today;
-//     }
-// The porter only records the request (DM_VK_TEX_TRANSCODE=1 in the pack's
-// env.txt, per title ID, only for a game that renders with NVN); the host
-// decides the target at run time from the ACTIVE driver (system or Turnip),
-// which the app-side probe cannot see (it only measures the system driver).
+// Fase 1 scope: BC1 RGB (0x41/0x45) -> ETC2 RGB (8 bytes) and BC3
+// (0x44/0x48) -> ETC2 RGBA8 (16 bytes). Everything else decodes on the
+// CPU for now:
+//   - BC1 RGBA (0x42/0x46, 1-bit alpha) has no bpb-preserving ETC2 target
+//     in etcpak: ETC2 RGBA8 is 16 bytes (breaks the block size) and ETC2
+//     RGB would drop the alpha. It needs an ETC2 RGB8A1 encoder: Fase 2.
+//   - BC2 (0x43/0x47) maps to the same ETC2 RGBA8 as BC3 (one row in
+//     nvn_tex_transcode_dst); left out of Fase 1 on purpose, same encoder
+//     path, to keep this phase to BC1/BC3 as ordered.
+//   - BC4/BC5 (0x49..0x4c) -> EAC R11/RG11: Fase 2 (same encoder).
+//   - BC7 (0x4d/0x4e) -> ASTC 4x4: Fase 3 (astcenc).
+//   - BC6H (0x4f/0x50) is HDR float: no LDR target holds it, so it always
+//     decodes on CPU (nvn_bc_decode() to RGBA16F).
+//
+// Call sites (wired in Fase 1): gfx_vk_tex.c, vk_fmt() (the gate: setting
+// on, no BC on the device, destination supported) and pkg_upload_() /
+// copy_b2t() (the upload and the buffer->texture copy, which call
+// nvn_bc_transcode() after deswizzling). The porter only records the
+// request (DM_VK_TEX_TRANSCODE=1 in the pack's env.txt, per title ID,
+// only for a game that renders with NVN); the host decides the target at
+// run time from the ACTIVE driver (system or Turnip), which the app-side
+// probe cannot see (it only measures the system driver).
 // DM_VK_X_BC_CPU=1 keeps forcing the CPU path, as today.
 //
-// Format mapping (NVN format numbers are nvn_bc.h: 0x41..0x50):
-//     BC1 (0x41/0x42/0x45/0x46) -> ASTC 4x4 RGBA, or ETC2 RGB8 when opaque
-//         (0x41/0x45: nvn_bc_decode() forces alpha 255) / ETC2 RGBA8 with
-//         1-bit alpha (0x42/0x46)
-//     BC2 (0x43/0x47), BC3 (0x44/0x48) -> ASTC 4x4 RGBA, or ETC2 RGBA8
-//     BC4 (0x49/0x4a, R only) -> ASTC 4x4 RGBA (R replicated), or EAC R11
-//     BC5 (0x4b/0x4c, RG only) -> ASTC 4x4 RGBA (RG replicated), or EAC RG11
-//     BC7 (0x4d/0x4e) -> ASTC 4x4 RGBA, or ETC2 RGBA8 (quality loss vs BC7)
-//     BC6H (0x4f/0x50, HDR float) -> NO LDR target: always CPU decode
-//     (ASTC HDR exists in Vulkan but the host path is LDR-only; transcoding
-//     HDR to LDR would clip the range, so it stays out by design)
-// Vulkan formats the host uploads the result as: ASTC 4x4
-// VK_FORMAT_ASTC_4x4_UNORM_BLOCK (or _SRGB_BLOCK for sRGB sources),
-// ETC2 VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK / _SRGB_BLOCK,
+// Format mapping (NVN format numbers are nvn_bc.h: 0x41..0x50; the bytes
+// per block below are nvn_fmt_bpb()'s, not the Fase 0 note's: BC5 is 16
+// bytes per block, not 8, and EAC RG11 is 16, not 8):
+//     BC1 RGB (0x41/0x45)           -> ETC2 RGB8, 8 bytes
+//     BC1 RGBA (0x42/0x46)          -> none in Fase 1 (needs RGB8A1)
+//     BC2 (0x43/0x47)               -> none in Fase 1 (ETC2 RGBA8, Fase 2)
+//     BC3 (0x44/0x48)               -> ETC2 RGBA8, 16 bytes
+//     BC4 (0x49/0x4a, R only)       -> none in Fase 1 (EAC R11, Fase 2)
+//     BC5 (0x4b/0x4c, RG only)      -> none in Fase 1 (EAC RG11, Fase 2)
+//     BC7 (0x4d/0x4e)               -> none in Fase 1 (ASTC 4x4, Fase 3)
+//     BC6H (0x4f/0x50, HDR float)   -> none, always CPU decode
+// Vulkan formats the host uploads the result as: ETC2
+// VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK / _SRGB_BLOCK,
 // VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK / _SRGB_BLOCK,
 // EAC VK_FORMAT_EAC_R11_UNORM_BLOCK / VK_FORMAT_EAC_R11G11_UNORM_BLOCK.
 // sRGB is preserved the same way nvn_bc_decode() preserves it: the image
 // view does the conversion, the blocks carry the bytes.
 //
-// Pure C, no Vulkan headers: the host translates the target to its VkFormat.
+// Pure C, no Vulkan headers: the host translates the destination to its
+// VkFormat.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -72,53 +81,68 @@
 // "1" means on; anything else (or absent) means off.
 #define NVN_TEX_TRANSCODE_ENV "DM_VK_TEX_TRANSCODE"
 
-enum nvn_tex_transcode_target {
-    NVN_TEX_OFF = 0,  // no transcode: CPU decode as today
-    NVN_TEX_ASTC = 1, // BC blocks -> ASTC 4x4 blocks
-    NVN_TEX_ETC2 = 2, // BC blocks -> ETC2/EAC blocks
+enum nvn_tex_transcode_dst {
+    NVN_TEX_DST_NONE = 0,  // no transcode: CPU decode as today
+    NVN_TEX_DST_ETC2_RGB,  // BC blocks -> ETC2 RGB8 blocks, 8 bytes each
+    NVN_TEX_DST_ETC2_RGB_A1, // BC blocks -> ETC2 RGB8A1 blocks, 8 bytes each (Fase 2)
+    NVN_TEX_DST_ETC2_RGBA, // BC blocks -> ETC2 RGBA8 blocks, 16 bytes each
+    NVN_TEX_DST_EAC_R,    // BC blocks -> EAC R11 blocks, 8 bytes each (Fase 2)
+    NVN_TEX_DST_EAC_RG,   // BC blocks -> EAC RG11 blocks, 16 bytes each (Fase 2)
+    NVN_TEX_DST_ASTC_RGBA, // BC blocks -> ASTC 4x4 RGBA blocks, 16 bytes each (Fase 3)
 };
 
-// The target for this device, from the ACTIVE driver's features (the host
-// reads them in gfx_vk_core.c: V.has_bc, V.has_astc; ETC2 is
-// ff.features.textureCompressionETC2). ASTC first: same 4x4 block as BC,
-// with alpha, and the format Mali/PowerVR/Xclipse carry; ETC2 is the
-// fallback. OFF when neither is there: CPU decode stays.
-static inline enum nvn_tex_transcode_target
-nvn_tex_transcode_target(int has_astc, int has_etc2) {
-    if (has_astc) return NVN_TEX_ASTC;
-    if (has_etc2) return NVN_TEX_ETC2;
-    return NVN_TEX_OFF;
+// Bytes per block of a destination (0 when there is none).
+static inline int
+nvn_tex_transcode_dst_bpb(enum nvn_tex_transcode_dst dst) {
+    switch (dst) {
+    case NVN_TEX_DST_ETC2_RGB: case NVN_TEX_DST_ETC2_RGB_A1: case NVN_TEX_DST_EAC_R: return 8;
+    case NVN_TEX_DST_ETC2_RGBA: case NVN_TEX_DST_EAC_RG: case NVN_TEX_DST_ASTC_RGBA: return 16;
+    default: return 0;
+    }
 }
 
-// Whether a BC format can be transcoded to a target at all. BC6H (0x4f /
-// 0x50) is HDR float: no LDR target holds it, so it always decodes on CPU
-// (nvn_bc_decode() to RGBA16F). Every other BC format the host decodes
-// (0x41..0x4e) has an ASTC and an ETC2/EAC target; unknown formats are out.
-static inline int
-nvn_tex_transcode_format_ok(int format, enum nvn_tex_transcode_target target) {
-    if (target == NVN_TEX_OFF) return 0;
-    if (format < 0x41 || format > 0x50) return 0;
-    if (format >= 0x4f) return 0; // BC6H: HDR, no LDR target
-    return 1;
+// The destination for one BC format on this device, from the ACTIVE
+// driver's features (the host reads them in gfx_vk_core.c: V.has_bc,
+// V.has_astc, V.has_etc2). Chosen per format so the destination keeps the
+// source's bytes per block: ETC2/EAC for the 8-byte formats, ASTC for the
+// 16-byte ones where it is the quality choice. NONE when the format has no
+// destination in this phase, when the device has neither ETC2 nor ASTC, or
+// when the format is not BC at all (BC6H: HDR, no LDR target).
+static inline enum nvn_tex_transcode_dst
+nvn_tex_transcode_dst(int format, int has_astc, int has_etc2) {
+    (void)has_astc; // Fase 1 has no ASTC encoder: ETC2 is the only target.
+                    // Fase 3 revisits this for the 16-byte formats.
+    if (!has_etc2) return NVN_TEX_DST_NONE;
+    switch (format) {
+    case 0x41: case 0x45: return NVN_TEX_DST_ETC2_RGB;  // BC1 RGB, 8 bytes
+    case 0x44: case 0x48: return NVN_TEX_DST_ETC2_RGBA; // BC3, 16 bytes
+    default: return NVN_TEX_DST_NONE; // BC1 RGBA (needs RGB8A1), BC2, BC4/BC5, BC7, BC6H, non-BC
+    }
 }
 
 // Transcode one texture from linear BC blocks (after deswizzling, the same
-// layout nvn_bc_decode() takes) to linear ASTC 4x4 or ETC2/EAC blocks.
+// layout nvn_bc_decode() takes) to linear ETC2/EAC/ASTC blocks.
 // Pitches are bytes; slices contain ceil(height/4) block rows. Returns 0 on
-// success, -1 when the transcoder is not available, the format/target pair
-// is impossible, or any argument is invalid: the caller then decodes on CPU
-// as today. NOT IMPLEMENTED yet: this stub only returns -1, so behaviour
-// today is byte-identical to the CPU path. The real implementation replaces
-// this body (same signature, same contract) and must transcode block by
-// block without a full RGBA decode in between.
-static inline int
-nvn_bc_transcode(int format, unsigned width, unsigned height, unsigned depth,
-                 const void *src, size_t src_size, size_t src_row, size_t src_slice,
-                 void *dst, size_t dst_size, size_t dst_row, size_t dst_slice,
-                 enum nvn_tex_transcode_target target) {
-    (void)format; (void)width; (void)height; (void)depth;
-    (void)src; (void)src_size; (void)src_row; (void)src_slice;
-    (void)dst; (void)dst_size; (void)dst_row; (void)dst_slice;
-    (void)target;
-    return -1; // no transcoder in the host yet: the caller decodes on CPU
+// success, -1 when the format/destination pair is impossible, the encoder
+// is not available for it, or any argument is invalid: the caller then
+// decodes on CPU as today (vk_fmt() falls back before the image exists;
+// mid-upload a -1 only skips the rest of that texture, see gfx_vk_tex.c).
+// Per block the BC data is decoded to 16 RGBA texels on the stack and
+// re-encoded; there is no full-image RGBA buffer.
+int nvn_bc_transcode(int format, unsigned width, unsigned height, unsigned depth,
+                     const void *src, size_t src_size, size_t src_row, size_t src_slice,
+                     void *dst, size_t dst_size, size_t dst_row, size_t dst_slice,
+                     enum nvn_tex_transcode_dst dst_fmt);
+
+// One 4x4 block through the vendored encoder: 16 RGBA texels (bytes R, G,
+// B, A per texel, row-major) in, one ETC2/EAC block out (8 or 16 bytes, see
+// nvn_tex_transcode_dst_bpb). Defined by the C++ wrapper over the vendored
+// encoder (nvn_etc2.cpp); returns 0 on success, -1 when the destination
+// has no encoder wired in this phase.
+#ifdef __cplusplus
+extern "C" {
+#endif
+int dm_etc2_encode_block(enum nvn_tex_transcode_dst dst, const uint32_t *rgba, uint64_t *out);
+#ifdef __cplusplus
 }
+#endif
