@@ -1,0 +1,49 @@
+// BC -> ETC2/EAC transcoding. Input is linear BC blocks after deswizzling, not Tegra storage.
+// One BC block is decoded to 16 RGBA texels on the stack and then encoded to one destination block:
+// there is no full-image RGBA decode, and the staging buffer never holds a decoded image.
+#include "nvn_transcode.h"
+#include "nvn_bc.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+int nvn_bc_transcode(int format, unsigned width, unsigned height, unsigned depth,
+                     const void *src, size_t src_size, size_t src_row, size_t src_slice,
+                     void *dst, size_t dst_size, size_t dst_row, size_t dst_slice,
+                     enum nvn_tex_transcode_dst dst_fmt) {
+    // The destination must be the one the table gives for this format on a device with ETC2: a caller that mixes
+    // formats and destinations would write blocks the image's format does not describe. (has_astc is unused in
+    // Fase 1; the table's ETC2 branch is the canonical mapping.)
+    if (nvn_tex_transcode_dst(format, 0, 1) != dst_fmt) return -1;
+    unsigned src_bpb = nvn_bc_block_size(format);
+    int dst_bpb = nvn_tex_transcode_dst_bpb(dst_fmt);
+    if (!src_bpb || !dst_bpb) return -1;
+    if (!width || !height || !depth || !src || !dst) return -1;
+    // Pitches are bytes; slices contain ceil(height/4) block rows. A pitch smaller than one block, a slice smaller
+    // than one block row, or a buffer that cannot hold the blocks is truncated input, as in nvn_bc_decode().
+    unsigned cols = (width + 3) / 4, rows = (height + 3) / 4;
+    if (!cols || !rows) return -1;
+    if (src_row < src_bpb || dst_row < (size_t)dst_bpb) return -1;
+    if (rows > SIZE_MAX / src_row || src_slice < src_row * rows) return -1;
+    if (rows > SIZE_MAX / dst_row || dst_slice < dst_row * rows) return -1;
+    if (depth > SIZE_MAX / src_slice || src_size < src_slice * depth) return -1;
+    if (depth > SIZE_MAX / dst_slice || dst_size < dst_slice * depth) return -1;
+    const uint8_t *s = (const uint8_t *)src;
+    uint8_t *d = (uint8_t *)dst;
+    for (unsigned z = 0; z < depth; z++) {
+        for (unsigned y = 0; y < rows; y++) {
+            for (unsigned x = 0; x < cols; x++) {
+                const uint8_t *src_block = s + (size_t)z * src_slice + (size_t)y * src_row + (size_t)x * src_bpb;
+                uint8_t *dst_block = d + (size_t)z * dst_slice + (size_t)y * dst_row + (size_t)x * dst_bpb;
+                uint32_t rgba[16];
+                // The whole 4x4 block is decoded, edge blocks included: the padding texels are never sampled, so
+                // they are encoded as-is instead of being clipped away.
+                if (nvn_bc_decode(format, 4, 4, 1, src_block, src_bpb, src_bpb, src_bpb, rgba, sizeof rgba, 16, sizeof rgba)) return -1;
+                uint64_t out[2];   // the largest destination block is 16 bytes; the encoder writes through this, never the caller's buffer
+                if (dm_etc2_encode_block(dst_fmt, rgba, out)) return -1;
+                memcpy(dst_block, out, (size_t)dst_bpb);
+            }
+        }
+    }
+    return 0;
+}

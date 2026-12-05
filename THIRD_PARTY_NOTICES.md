@@ -22,6 +22,7 @@ describes what every one of them is, which version it is and where it is used.
 | `libadrenotools/` | BSD 2-Clause | — | https://github.com/bylaws/libadrenotools | `libadrenotools/LICENSE` |
 | `vulkan-headers/` | Apache-2.0 or MIT (your choice) | Vulkan-Headers 1.4.363 | https://github.com/KhronosGroup/Vulkan-Headers | `vulkan-headers/LICENSE.md` |
 | `bcdec/` | MIT or the Unlicense (your choice) | 0.985 | https://github.com/iOrange/bcdec | `bcdec/LICENSE` |
+| `etcpak/` | BSD 3-Clause | v2.1 (upstream commit `3d716e1`) | https://github.com/wolfpld/etcpak | `etcpak/LICENSE.txt` (copied verbatim, including its literal `<organization>` / `<COPYRIGHT HOLDER>` placeholders) |
 | `stb_vorbis/` | MIT or public domain (your choice) | 1.22 | https://github.com/nothings/stb | `stb_vorbis/LICENSE` |
 | `flip/` | BSD 3-Clause | — | https://github.com/NVlabs/flip | `flip/LICENSE` |
 | `macnativegames/` | MIT | — | MacNativeGames contributors | `macnativegames/LICENSE` |

@@ -168,6 +168,7 @@ GFX = srcs('gfx/*.c', 'gfx/nvn/*.c', 'gfx/tex/*.c')
 ASM = srcs('host/entry.S', 'gfx/nvn/nvn_entry.S', 'gfx/nvn/nvn_thunks.S')
 VPX = srcs('third_party/libvpx/**/*.c')
 ZSTD = srcs('third_party/zstd/zstddeclib.c')   # zstd's decompressor: the shader bundle's SPIR-V (gfx_vk_shader.c bundle_spv)
+ETCPAK = srcs('third_party/etcpak/*.cpp')   # the ETC2 encoder (etcpak) + its C wrapper nvn_etc2.cpp: the BC -> ETC2 transcode (gfx/tex/nvn_transcode.c)
 
 # One front (front_android.c: the upstream's, abstracted into a neutral core and an Android shell — a shell's
 FF_LIBS, FF_CFLAGS = [], []   # linux only, filled by port_files() when libavcodec is there: the movie decoder's libraries and headers
@@ -248,9 +249,13 @@ CIMGUI_BASE_FLAGS = TARGET + ['-O2'] + DBG + ['-fPIC', '-std=c++17', '-w',
 # (cimgui.cpp includes imgui.h itself: no CIMGUI_DEFINE_ENUMS_AND_STRUCTS here — the C consumers
 # (menu/dmui.c) define it in their own source before including cimgui.h)
 ZSTD_FLAGS = TARGET + ['-O2'] + DBG + ['-fPIC', '-fvisibility=hidden', '-DZSTDLIB_VISIBLE=', '-DZSTDERRORLIB_VISIBLE=', '-w']   # its API stays inside libdmhost.so
+# The ETC2 encoder (third_party/etcpak) + its C wrapper: C++17 (no C++20 constructs in the vendored files; if a future
+# upstream update needs it, this is the flag to change), -w for the third-party code, the encoder's own dir and gfx/tex
+# for the wrapper's nvn_transcode.h. No core forced includes: the encoder is standalone.
+ETCPAK_FLAGS = TARGET + ['-O2'] + DBG + ['-fPIC', '-std=c++17', '-w', f'-I{DM / "third_party/etcpak"}', f'-I{DM / "gfx/tex"}']
 
 import hashlib, shutil
-_stamp = obj / 'flags.stamp'; _flags = hashlib.sha256(repr((CFLAGS, INC, VPX_FLAGS, ZSTD_FLAGS, CIMGUI_FLAGS, CC)).encode()).hexdigest()
+_stamp = obj / 'flags.stamp'; _flags = hashlib.sha256(repr((CFLAGS, INC, VPX_FLAGS, ZSTD_FLAGS, ETCPAK_FLAGS, CIMGUI_FLAGS, CC)).encode()).hexdigest()
 if not _stamp.exists() or _stamp.read_text() != _flags:   # compiler flags changed: every object is rebuilt
     shutil.rmtree(obj, ignore_errors=True); obj.mkdir(parents=True, exist_ok=True); _stamp.write_text(_flags)
 
@@ -272,7 +277,7 @@ def compile_one(s):
         if not src.exists() or src.stat().st_mtime < s.stat().st_mtime:
             subprocess.run([sys.executable, str(DM / 'android/tools/darwin2elf.py'), str(s), str(src)], check=True)
     if not dep_stale(o, d, src): return s, o, 0, ''
-    flags = VPX_FLAGS if 'third_party/libvpx' in str(rel).replace(os.sep, '/') else ZSTD_FLAGS if 'third_party/zstd' in str(rel).replace(os.sep, '/') else CIMGUI_BASE_FLAGS if str(rel).replace(os.sep, '/') == 'third_party/cimgui/cimgui.cpp' else CIMGUI_FLAGS if 'third_party/cimgui' in str(rel).replace(os.sep, '/') else TARGET + DBG if s.suffix == '.S' else CFLAGS + INC
+    flags = VPX_FLAGS if 'third_party/libvpx' in str(rel).replace(os.sep, '/') else ZSTD_FLAGS if 'third_party/zstd' in str(rel).replace(os.sep, '/') else ETCPAK_FLAGS if 'third_party/etcpak' in str(rel).replace(os.sep, '/') else CIMGUI_BASE_FLAGS if str(rel).replace(os.sep, '/') == 'third_party/cimgui/cimgui.cpp' else CIMGUI_FLAGS if 'third_party/cimgui' in str(rel).replace(os.sep, '/') else TARGET + DBG if s.suffix == '.S' else CFLAGS + INC
     r = subprocess.run([CC] + CC_EXTRA + flags + ['-MMD', '-MF', str(d), '-c', str(src), '-o', str(o)], capture_output=True, text=True, errors='replace')
     return s, o, r.returncode, r.stderr
 
@@ -296,11 +301,11 @@ VENDOR = []   # the menu UI's vendor C++ (third_party/cimgui) stays in the tree,
 objs, failed = build(FILES)
 if not DM_LINUX: pobjs, pfailed = build(PLAYS)   # jni_android.c: the app's adapter, Android only (the Linux link never takes it)
 else: pobjs, pfailed = [], []
-vobjs, vfailed = build(VPX + ZSTD)
+vobjs, vfailed = build(VPX + ZSTD + ETCPAK)
 uobjs, ufailed = build(VENDOR) if VENDOR else ([], [])
 objs += uobjs
 failed += pfailed + vfailed + ufailed
-print(f'compiled {len(FILES) + len(PLAYS) + len(VPX) + len(ZSTD) + len(VENDOR)} sources, {len(failed)} failed' + (': ' + ', '.join(str(f.relative_to(DM)) for f in failed) if failed else ''))
+print(f'compiled {len(FILES) + len(PLAYS) + len(VPX) + len(ZSTD) + len(ETCPAK) + len(VENDOR)} sources, {len(failed)} failed' + (': ' + ', '.join(str(f.relative_to(DM)) for f in failed) if failed else ''))
 if failed and not a.keep_going: sys.exit(1)
 if a.only_compile: sys.exit(1 if failed else 0)
 
@@ -318,6 +323,10 @@ if DM_LINUX:
     # directly — the recorded DT_NEEDED is the same soname as -lstdc++ would give.
     _stdcpp = '/usr/lib/aarch64-linux-gnu/libstdc++.so.6'
     LDFLAGS += [_stdcpp] if Path(_stdcpp).is_file() else ['-lstdc++']
+if not DM_LINUX:
+    # The ETC2 encoder (third_party/etcpak) is C++ (std::sort, std::pair, std::array): its objects need the C++
+    # runtime. The NDK's clang links it statically; the Linux build already links the versioned libstdc++.so.6 above.
+    LDFLAGS += ['-static-libstdc++']
 if DM_LINUX and FF_LIBS: LIBS += FF_LIBS   # the movie decoder (linux/movie_ffmpeg.c)
 def link(args, name):
     # The 192 object paths under a long checkout exceed Windows' command-line limit (WinError 206).
