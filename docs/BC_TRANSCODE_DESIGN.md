@@ -444,7 +444,10 @@ no romper el dibujo dentro de la textura.
 - BC6H ya no queda fuera: la Fase 3 abrió el path ASTC HDR (decisión que esta nota dejaba abierta).
   `nvn_tex_transcode_dst()` devuelve ASTC para BC6H cuando el dispositivo tiene ASTC, y el gate
   (`tex_transcode_dst_for`) exige además `textureCompressionASTC_HDR`; sin él, BC6H sigue en CPU
-  decode a RGBA16F. Limitación del formato, no del wrapper: ASTC HDR no representa valores negativos
+  decode a RGBA16F. El cap se sondea donde realmente vive: en `VkPhysicalDeviceVulkan13Features`
+  en dispositivos Vulkan 1.3, y en el struct de `VK_EXT_texture_compression_astc_hdr` en dispositivos
+  anteriores (`gfx_vk_core.c` sigue el patrón de `has_dynrender`); no es miembro de
+  `VkPhysicalDeviceFeatures` (la Fase 3 lo leyó de ahí por error y el CI lo cazó). Limitación del formato, no del wrapper: ASTC HDR no representa valores negativos
   (sus endpoints LNS son sin signo), así que astcenc los clamp a 0 — un BC6H SFLOAT con texels negativos
   pierde esos valores (los demás canales sobreviven exactos); en la práctica los negativos en contenido
   HDR de juegos son raros y pequeños. `bc_target()` sigue decodificando a RGBA16F cuando no hay transcode.
