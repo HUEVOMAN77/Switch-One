@@ -692,10 +692,11 @@ def _tree_listing(root: Path, skip):
     return out
 
 
-def env_fingerprint(payload: Path, cache: Path) -> str:
+def env_fingerprint(payload: Path, cache: Path, host_objs: Path = None) -> str:
     """Whether the environment's inputs changed: the payload, the scripts, the tool's tree, the C# tools'
     and the loader's sources (all inside the tree), the toolchain, the Python modules, the engine package,
-    the .NET runtime and the driver archive.
+    the .NET runtime and the driver archive -- and the host's precompiled objects, when the build stages
+    them (a build that stages them packs a different environment from one that does not).
     A fingerprint that matches the one the last pack recorded means the parts on disk are still the
     environment this build would pack — so they are reused, not packed again. It is a build-time check,
     not a security one: the parts themselves are checked by SHA-256 on the phone."""
@@ -723,6 +724,11 @@ def env_fingerprint(payload: Path, cache: Path) -> str:
     h.update(b'dotnet|' + (dotnet[0].name.encode() if dotnet else b'missing') + b'\n')
     driver = cache / DRIVER_NAME
     h.update(b'driver|' + (file_sha256(driver).encode('ascii') if driver.is_file() else b'missing') + b'\n')
+    # the host's precompiled objects (jugar-sin-portear, Fase 1): their files'
+    # paths, sizes and mtimes, when the build stages them
+    if host_objs is not None:
+        for line in _tree_listing(Path(host_objs), set()):
+            h.update(f'host-objs|{line}\n'.encode())
     return h.hexdigest()
 
 
@@ -816,6 +822,37 @@ def stage_font(apk: Path) -> None:
         shutil.copyfile(lic, dst)
 
 
+def stage_host_objs(host_objs_dir: Path, tool: Path) -> None:
+    """The host's precompiled objects into the tool tree (jugar-sin-portear,
+    Fase 1): <dir>/<fingerprint>/obj/*.o, host-objs.json and the adrenotools
+    libraries, as build.py --prebuilt-objs wrote them, under
+    tool/host-objs/<fingerprint>/. The directory is validated against its own
+    manifest first: a half-written build stops the pack here, not on the phone."""
+    spec = importlib.util.spec_from_file_location('host_objs', str(REPO / 'nxnative/dm/android/host_objs.py'))
+    host_objs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host_objs)
+    root = Path(host_objs_dir)
+    dirs = [d for d in root.iterdir() if d.is_dir()] if root.is_dir() else []
+    if len(dirs) != 1:
+        raise SystemExit(f'android-apk: --host-objs {root} must hold exactly one <fingerprint> directory (build.py --prebuilt-objs), got {len(dirs)}')
+    src = dirs[0]
+    try:
+        manifest = host_objs.read_manifest(src / host_objs.MANIFEST_NAME)
+    except ValueError as e:
+        raise SystemExit(f'android-apk: {e}') from e
+    if src.name != manifest['fingerprint']:
+        raise SystemExit(f'android-apk: the host objects directory {src.name} is not the fingerprint its manifest says ({manifest["fingerprint"][:16]})')
+    problems = host_objs.check_manifest_files(manifest, src)
+    if problems:
+        raise SystemExit('android-apk: the host objects do not match their manifest:\n' + '\n'.join(problems))
+    dst = tool / 'host-objs' / manifest['fingerprint']
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+    size = sum(p.stat().st_size for p in dst.rglob('*') if p.is_file())
+    print(f'>> the host\'s precompiled objects ({len(manifest["objects"])} objects, {size / 2**20:.1f} MB) at tool/host-objs/{manifest["fingerprint"][:16]}')
+
+
 def refresh_slim_assets(apk: Path, env_out: Path, cache: Path) -> None:
     """The small build's assets, without staging the environment again: the manifest (copied from
     the parts' own folder), the profiles' manifest, the font and the drivers. The parts are
@@ -843,6 +880,7 @@ def main():
     ap.add_argument('--finalize', action='store_true', help='pack the environment again after the runtime tools have been staged')
     ap.add_argument('--env-out', default='', help='pack the environment as three separate parts into this folder (the APK stays small) instead of one archive into the APK')
     ap.add_argument('--force-env', action='store_true', help='pack the environment parts again whatever the fingerprint says')
+    ap.add_argument('--host-objs', default='', help="the host's precompiled objects (build.py --prebuilt-objs): staged under tool/host-objs/<fingerprint>/; pass it on the --finalize run too, so the fingerprint matches")
     ap.add_argument('--payload', default='')
     ap.add_argument('--toolchain', default='')
     ap.add_argument('--cache', default='')
@@ -857,7 +895,7 @@ def main():
             if not (out / 'tool').is_dir():
                 raise SystemExit('android-apk: nothing is staged (run build_assets.py --env-out without --finalize first)')
             environment_parts(out, Path(a.env_out), apk,
-                              env_fingerprint(payload_file(a, cache), cache))
+                              env_fingerprint(payload_file(a, cache), cache, Path(a.host_objs) if a.host_objs else None))
             return 0
         # the C# tools and the driver's hooks joined the tool's tree: the archive is packed again
         size = payload_archive(out, apk)
@@ -866,7 +904,7 @@ def main():
     if a.env_out and not a.force_env:
         # the environment is unchanged since the last pack: the parts are reused, the APK
         # stays small, and nothing is staged (the C# tools and the hooks are already in them)
-        fingerprint = env_fingerprint(payload_file(a, cache), cache)
+        fingerprint = env_fingerprint(payload_file(a, cache), cache, Path(a.host_objs) if a.host_objs else None)
         if env_reusable(Path(a.env_out), fingerprint) is not None:
             refresh_slim_assets(apk, Path(a.env_out), cache)
             (Path(a.env_out) / ENV_REUSED_MARKER).write_text(fingerprint + '\n', encoding='utf-8')
@@ -922,6 +960,10 @@ def main():
     for src, dst in (('LICENSE', 'LICENSE'), ('NOTICE.md', 'NOTICE.md'), ('THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md'), ('android/NOTICE.md', 'android/NOTICE.md'),
                      ('nxnative/dm/android/gfx_vk_lsfg-LICENSE.txt', 'nxnative/dm/android/gfx_vk_lsfg-LICENSE.txt')):
         d = tool / dst; d.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(REPO / src, d)
+    # the host's precompiled objects (jugar-sin-portear, Fase 1): staged under
+    # tool/host-objs/<fingerprint>/, so they travel in the tool part
+    if a.host_objs:
+        stage_host_objs(Path(a.host_objs), tool)
     # the C# tools are built on the phone: the NuGet packages they restore have to be there (no network)
     nuget_packages(tool / 'nxnative' / 'dm' / 'tools' / 'nx_extract', cache / 'nuget')
     # nx_extract itself: built here for linux-arm64, because the phone's .NET SDK cannot build it (its

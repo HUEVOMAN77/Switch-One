@@ -78,6 +78,37 @@ echo ">> the build tools"
 "$py" "$here/fetch_debs.py" --out "$cache/debs" --cache "$cache/.deb-cache" glslc >/dev/null
 "$py" "$here/build_toolchain.py" --out "$cache/toolchain" --cache "$cache" --debs "$cache/debs"
 
+# 2b. the host's precompiled objects (jugar-sin-portear, Fase 1): the generic
+# objects, built with the environment's own NDK (r27c, the cached zip step 2
+# fetched) — on Linux only, and only when the NDK is there; otherwise the phone
+# compiles the whole host itself (Fase 2's fallback), so a missing NDK or a
+# failed build warns and the build goes on without them.
+host_objs_flag=""
+if [[ $(uname -s) == Linux ]]; then
+    ndk_zip="$cache/android-ndk-r27c-linux.zip"
+    if [[ -s $ndk_zip ]]; then
+        if [[ ! -d $cache/android-ndk-r27c ]]; then
+            echo ">> the NDK for the host's precompiled objects (r27c)"
+            "$py" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$ndk_zip" "$cache" \
+                || die "the NDK zip did not extract ($ndk_zip)"
+        fi
+        # the output holds one <fingerprint> directory per build: a stale one
+        # would stop the pack (build_assets.py expects exactly one), so it is
+        # rebuilt from scratch here (build.py only recompiles what changed)
+        rm -rf "$cache/host-objs"
+        if "$py" "$root/nxnative/dm/android/build.py" --prebuilt-objs "$cache/host-objs" \
+                --game 0100F43008C44000 --ndk "$cache/android-ndk-r27c" --adrenotools --jobs 4; then
+            host_objs_flag="--host-objs $cache/host-objs"
+        else
+            echo "   (the host's precompiled objects did not build: the phone compiles the whole host itself)"
+        fi
+    else
+        echo "   (no NDK zip in the cache yet: the host's precompiled objects are skipped, the phone compiles the whole host itself)"
+    fi
+else
+    echo "   (the host's precompiled objects are built on Linux only: the phone compiles the whole host itself)"
+fi
+
 # 3. the payload the app ships (small by default: the environment as separate artifacts)
 echo ">> the app's assets"
 env_reused=""
@@ -85,7 +116,7 @@ if [[ -n $payload_flag ]]; then
     echo "   skipped (--no-payload): the phone must already have the environment"
 elif [[ -n $bundle_flag ]]; then
     "$py" "$here/build_assets.py" --out "$cache/assets" --apk-out "$cache/apk-assets" \
-        --payload "$cache/payload-arm64.tar.gz" --toolchain "$cache/toolchain"
+        --payload "$cache/payload-arm64.tar.gz" --toolchain "$cache/toolchain" $host_objs_flag
     # nx_extract for the phone, built here (the phone's .NET SDK cannot): after the assets, which it joins
     "$py" "$here/build_nx_extract.py" || echo "   (no nx_extract for the phone: the .NET SDK is missing)"
     # The phone runs the C# tools but cannot build them: without them it would try to build the shader
@@ -98,7 +129,7 @@ else
     # (build_assets.py fingerprints the inputs). When it is reused, the C# tools and the
     # loader's hooks are already in the parts, so they are not built again either.
     "$py" "$here/build_assets.py" --out "$cache/assets" --apk-out "$cache/apk-assets" \
-        --env-out "$cache/env-dist" $force_env_flag \
+        --env-out "$cache/env-dist" $force_env_flag $host_objs_flag \
         --payload "$cache/payload-arm64.tar.gz" --toolchain "$cache/toolchain"
     if [[ -f "$cache/env-dist/.env-reused" ]]; then
         env_reused="1"
@@ -135,10 +166,10 @@ fi
 # environment was reused there is nothing to pack.
 if [[ -z $payload_flag ]]; then
     if [[ -n $bundle_flag ]]; then
-        "$py" "$here/build_assets.py" --out "$cache/assets" --apk-out "$cache/apk-assets" --finalize
+        "$py" "$here/build_assets.py" --out "$cache/assets" --apk-out "$cache/apk-assets" --finalize $host_objs_flag
     elif [[ -z $env_reused ]]; then
         "$py" "$here/build_assets.py" --out "$cache/assets" --apk-out "$cache/apk-assets" \
-            --env-out "$cache/env-dist" --finalize
+            --env-out "$cache/env-dist" --finalize $host_objs_flag
     fi
 fi
 
