@@ -13,6 +13,28 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <io.h>   // _commit (MinGW has no fsync; mkdir takes one argument)
+#endif
+
+// Create one directory level. MinGW's mkdir() takes one argument (no
+// mode), so the mode is POSIX-only.
+static int make_dir(const char *path) {
+#ifdef _WIN32
+    return mkdir(path);
+#else
+    return mkdir(path, 0755);
+#endif
+}
+
+// Flush a file's buffers to disk: fsync on POSIX, _commit on Windows.
+static int flush_file(FILE *f) {
+#ifdef _WIN32
+    return _commit(fileno(f));
+#else
+    return fsync(fileno(f));
+#endif
+}
 
 #define NVN_TEX_CACHE_MAX_EVICT_PER_STORE 128
 #define NVN_TEX_CACHE_DIR_NAME "tex_transcode_cache"
@@ -101,7 +123,7 @@ static const char *cache_dir_locked(void) {
     // One process owns DM_ROOT; a missing directory is created once here.
     // mkdir failing for any other reason than "already there" leaves the
     // cache off for this process (the upload still works, uncached).
-    if (mkdir(g_cache_dir, 0755) != 0 && errno != EEXIST) {
+    if (make_dir(g_cache_dir) != 0 && errno != EEXIST) {
         struct stat st;
         if (stat(g_cache_dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
             g_cache_dir[0] = 0;
@@ -346,7 +368,7 @@ void nvn_tex_cache_store(int format, unsigned width, unsigned height, unsigned d
         if (file) {
             int ok = fwrite(&header, 1, sizeof header, file) == sizeof header
                      && fwrite(payload, 1, payload_bytes, file) == payload_bytes;
-            if (ok) ok = fflush(file) == 0 && fsync(fileno(file)) == 0;
+            if (ok) ok = fflush(file) == 0 && flush_file(file) == 0;
             if (fclose(file) != 0) ok = 0;
             if (ok) {
                 // rename() does not replace an existing file on every
