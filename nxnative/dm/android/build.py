@@ -9,10 +9,12 @@
 # Objects are rebuilt when a source or a header it includes changed (clang -MMD dependency files).
 import argparse, concurrent.futures as cf, os, platform, re, subprocess, sys
 from pathlib import Path
+import host_objs   # the precompiled host objects (jugar-sin-portear, Fase 1): the partition, the fingerprint, the manifest
 
 DM = Path(__file__).resolve().parent.parent          # dm/
 ap = argparse.ArgumentParser()
-ap.add_argument('--game', required=True)
+ap.add_argument('--game', default='')
+ap.add_argument('--prebuilt-objs', default='', help='compile only the profile-independent objects (the host the phone links per game) into <dir>/<fingerprint>/obj/*.o with host-objs.json; --game is the stub profile the headers are generated from')
 ap.add_argument('--ndk', default=os.environ.get('ANDROID_NDK_HOME') or str(DM.parent.parent / 'tools/android-ndk-r27c'))
 ap.add_argument('--out')
 ap.add_argument('--api', default='31')
@@ -27,6 +29,15 @@ ap.add_argument('--os', default='android', choices=('android', 'linux'), help='t
 ap.add_argument('--release', action='store_true', help='a build to keep installed: no debug information, stripped, no DM_CTL')
 ap.add_argument('--adrenotools', action='store_true', help='also libadrenotools.so and its hooks (third_party/libadrenotools), which the APK carries with a custom Vulkan driver')
 a = ap.parse_args()
+if a.prebuilt_objs:
+    # the precompiled objects are the Android Vulkan host only: the null form
+    # has its own per-game set (gfx_null.c uses DM_GAME_FPS_TARGET), and the
+    # Linux line is another build entirely
+    if a.gfx != 'vk': sys.exit('--prebuilt-objs covers the Vulkan form only (the null form has its own per-game set)')
+    if a.os != 'android': sys.exit('--prebuilt-objs is the Android host only')
+    a.release = True   # no -g: debug info records the generated header's path, so the objects would differ per game
+    if not a.game: ap.error('--prebuilt-objs needs --game <title ID>: the stub profile the headers are generated from (there is no default game)')
+if not a.game: ap.error('--game <title ID> is required')
 if not (a.exe or a.lib or a.play): a.exe = a.lib = True
 
 import platform as _pf, shutil as _sh, stat as _st0
@@ -259,7 +270,7 @@ ETCPAK_FLAGS = TARGET + ['-O2'] + DBG + ['-fPIC', '-std=c++17', '-w', f'-I{DM / 
 # for the wrapper's nvn_transcode.h. No core forced includes: the encoder is standalone.
 ASTCENC_FLAGS = TARGET + ['-O2'] + DBG + ['-fPIC', '-std=c++20', '-w', f'-I{DM / "third_party/astcenc"}', f'-I{DM / "gfx/tex"}']
 
-import hashlib, shutil
+import hashlib, json, shutil
 _stamp = obj / 'flags.stamp'; _flags = hashlib.sha256(repr((CFLAGS, INC, VPX_FLAGS, ZSTD_FLAGS, ETCPAK_FLAGS, ASTCENC_FLAGS, CIMGUI_FLAGS, CC)).encode()).hexdigest()
 if not _stamp.exists() or _stamp.read_text() != _flags:   # compiler flags changed: every object is rebuilt
     shutil.rmtree(obj, ignore_errors=True); obj.mkdir(parents=True, exist_ok=True); _stamp.write_text(_flags)
@@ -303,6 +314,70 @@ def shape_files():
 FILES = shape_files()
 PLAYS = srcs('android/jni_android.c')   # the app's JNI adapter: compiled always (the errors surface here too), linked only for --play
 VENDOR = []   # the menu UI's vendor C++ (third_party/cimgui) stays in the tree, unused: the Linux front drives the overlay menu now (its Turnip draw bug is unresolved)
+
+def build_adrenotools(out_dir):
+    """libadrenotools.so (gfx_vk_core.c vk_init loads a custom Vulkan driver through it, DM_VK_DRIVER) and the hooks it loads from the APK's library folder,
+    as its CMake files build them: linkernsbypass inside libadrenotools and libhook_impl, the three small hooks over libhook_impl with -z global.
+    The sources are profile-independent (no game_profile.h, no DM_GAME_*), so the same libs serve the prebuilt objects. Returns the library names."""
+    AT = DM / 'third_party/libadrenotools'; LN = AT / 'lib/linkernsbypass'
+    ATF = TARGET + ['-O2'] + DBG + ['-fPIC', '-w', f'-I{AT / "include"}', f'-I{AT}', f'-I{LN}']
+    ATL = ['-fuse-ld=lld', '-shared', '-Wl,-z,max-page-size=16384', '-static-libstdc++', '-landroid', '-llog', '-ldl']
+    CXX = str(bin_ / ('clang++.exe' if os.name == 'nt' else 'clang++'))
+    libs = [('libadrenotools.so', [AT / 'src/driver.cpp', AT / 'src/bcenabler.cpp', LN / 'android_linker_ns.cpp', LN / 'elf_soname_patcher.cpp'], []),
+            ('libhook_impl.so', [AT / 'src/hook/hook_impl.cpp', LN / 'android_linker_ns.cpp', LN / 'elf_soname_patcher.cpp'], ['-fvisibility=hidden'])]
+    libs += [(f'lib{h}.so', [AT / f'src/hook/{h}.c'], ['-Wl,-z,global', f'-L{out_dir}', '-lhook_impl']) for h in ('main_hook', 'file_redirect_hook', 'gsl_alloc_hook')]
+    newest = max(p.stat().st_mtime for p in AT.rglob('*') if p.is_file())
+    for name, files, extra in libs:
+        o = out_dir / name
+        if o.exists() and o.stat().st_mtime >= newest: continue
+        r = subprocess.run([CXX if any(f.suffix == '.cpp' for f in files) else CC] + CC_EXTRA + ATF + [str(f) for f in files] + ['-o', str(o), f'-Wl,-soname,{name}'] + ATL + extra,
+                           capture_output=True, text=True, errors='replace')
+        print(r.stderr.strip() if r.returncode else f'linked {o}', file=sys.stderr if r.returncode else sys.stdout)
+        if r.returncode: sys.exit(1)
+    return [name for name, _, _ in libs]
+
+def _canon_flags(flags):
+    """Flags with the machine's paths replaced, so the fingerprint does not depend on where the checkout or the NDK live."""
+    return [f.replace(str(DM), '$DM').replace(str(gen / a.game), '$GEN').replace(str(Path(a.ndk)), '$NDK') for f in flags]
+
+if a.prebuilt_objs:
+    # the profile-independent objects only: the core minus the 19 per-game
+    # sources, plus the third-party encoders (their own flags, no profile
+    # headers at all). The phone links these with the 18 it compiles per
+    # game (Fase 2); nothing is linked here, and a failure stops the run:
+    # the objects must be complete, --keep-going does not apply.
+    generic_core = [s for s in FILES if s.relative_to(DM).as_posix() not in host_objs.PER_GAME_SOURCES]
+    generic = generic_core + VPX + ZSTD + ETCPAK + ASTCENC
+    objs, failed = build(generic)
+    print(f'compiled {len(generic)} sources, {len(failed)} failed' + (': ' + ', '.join(str(f.relative_to(DM)) for f in failed) if failed else ''))
+    if failed: sys.exit(1)
+    # the fingerprint: the inputs only (sources, flags, NDK, stub headers) --
+    # the objects' own hashes go in the manifest, for integrity, not in it
+    sources = {s.relative_to(DM).as_posix(): hashlib.sha256(s.read_bytes()).hexdigest() for s in generic}
+    flag_groups = {k: _canon_flags(v) for k, v in (('CFLAGS', CFLAGS), ('INC', INC), ('CC_EXTRA', CC_EXTRA),
+                                                  ('VPX_FLAGS', VPX_FLAGS), ('ZSTD_FLAGS', ZSTD_FLAGS),
+                                                  ('ETCPAK_FLAGS', ETCPAK_FLAGS), ('ASTCENC_FLAGS', ASTCENC_FLAGS))}
+    flags_hash = hashlib.sha256(json.dumps(flag_groups, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    ndk_rev = host_objs.ndk_revision(a.ndk)
+    stub_headers = {n: hashlib.sha256((gen / a.game / n).read_bytes()).hexdigest() for n in ('game_profile.h', 'android_profile.h')}
+    fp = host_objs.fingerprint(sources, flag_groups, ndk_rev, a.api, a.game, stub_headers)
+    dest = Path(a.prebuilt_objs) / fp
+    (dest / 'obj').mkdir(parents=True, exist_ok=True)
+    entries = []
+    total = 0
+    for s, o in zip(generic, objs):
+        data = o.read_bytes(); total += len(data)
+        shutil.copy2(o, dest / 'obj' / o.name)
+        entries.append({'source': s.relative_to(DM).as_posix(), 'object': o.name, 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)})
+    manifest = {'format': host_objs.MANIFEST_FORMAT, 'fingerprint': fp, 'stub_game': a.game,
+                'ndk': {'revision': ndk_rev, 'api': str(a.api)}, 'flags': flags_hash, 'stub_headers': stub_headers,
+                'per_game': sorted(host_objs.PER_GAME_SOURCES), 'objects': entries}
+    if a.adrenotools:
+        libs = build_adrenotools(dest)
+        manifest['adrenotools'] = [{'name': name, 'sha256': hashlib.sha256((dest / name).read_bytes()).hexdigest(), 'size': (dest / name).stat().st_size} for name in libs]
+    (dest / host_objs.MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    print(f'prebuilt host objects: {len(entries)} objects, {total / 2**20:.1f} MB in {dest} (fingerprint {fp[:16]})')
+    sys.exit(0)
 objs, failed = build(FILES)
 if not DM_LINUX: pobjs, pfailed = build(PLAYS)   # jni_android.c: the app's adapter, Android only (the Linux link never takes it)
 else: pobjs, pfailed = [], []
@@ -366,21 +441,7 @@ if a.lib:
         subprocess.run([str(_strip), '--strip-unneeded', str(out / 'libdmhost.so')], check=True)
         print(f'stripped {out / "libdmhost.so"}: {(out / "libdmhost.so").stat().st_size // 1024} KB')
 
-# --adrenotools: libadrenotools.so (gfx_vk_core.c vk_init loads a custom Vulkan driver through it, DM_VK_DRIVER) and the hooks it loads from the APK's library folder,
-# as its CMake files build them: linkernsbypass inside libadrenotools and libhook_impl, the three small hooks over libhook_impl with -z global
+# --adrenotools: the driver loader and its hooks, built by build_adrenotools()
+# above (the same build the prebuilt objects use, into their own directory).
 if a.adrenotools:
-    AT = DM / 'third_party/libadrenotools'; LN = AT / 'lib/linkernsbypass'
-    ATF = TARGET + ['-O2'] + DBG + ['-fPIC', '-w', f'-I{AT / "include"}', f'-I{AT}', f'-I{LN}']
-    ATL = ['-fuse-ld=lld', '-shared', '-Wl,-z,max-page-size=16384', '-static-libstdc++', '-landroid', '-llog', '-ldl']
-    CXX = str(bin_ / ('clang++.exe' if os.name == 'nt' else 'clang++'))
-    libs = [('libadrenotools.so', [AT / 'src/driver.cpp', AT / 'src/bcenabler.cpp', LN / 'android_linker_ns.cpp', LN / 'elf_soname_patcher.cpp'], []),
-            ('libhook_impl.so', [AT / 'src/hook/hook_impl.cpp', LN / 'android_linker_ns.cpp', LN / 'elf_soname_patcher.cpp'], ['-fvisibility=hidden'])]
-    libs += [(f'lib{h}.so', [AT / f'src/hook/{h}.c'], ['-Wl,-z,global', f'-L{out}', '-lhook_impl']) for h in ('main_hook', 'file_redirect_hook', 'gsl_alloc_hook')]
-    newest = max(p.stat().st_mtime for p in AT.rglob('*') if p.is_file())
-    for name, files, extra in libs:
-        o = out / name
-        if o.exists() and o.stat().st_mtime >= newest: continue
-        r = subprocess.run([CXX if any(f.suffix == '.cpp' for f in files) else CC] + CC_EXTRA + ATF + [str(f) for f in files] + ['-o', str(o), f'-Wl,-soname,{name}'] + ATL + extra,
-                           capture_output=True, text=True, errors='replace')
-        print(r.stderr.strip() if r.returncode else f'linked {o}', file=sys.stderr if r.returncode else sys.stdout)
-        if r.returncode: sys.exit(1)
+    build_adrenotools(out)
