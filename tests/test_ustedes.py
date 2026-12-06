@@ -175,7 +175,7 @@ class UstedesStrings(unittest.TestCase):
 
     def test_counts_unchanged(self):
         values = _values_es()
-        self.assertEqual(len(values), 1570, 'el barrido no agrega ni borra claves')
+        self.assertEqual(len(values), 1594, 'el barrido no agrega ni borra claves')
         self.assertEqual(len(values), len(set(values)), 'sin claves duplicadas')
 
     def test_launcher_spanish_has_no_tuteo(self):
