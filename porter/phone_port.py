@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from porter import pipeline
-from porter import config, datapack, dumps, fpslocker, install, memory, paths, product_cache, profiles, profiles_layer, romfs_pack, toolchain
+from porter import auto_profile, config, datapack, dumps, fpslocker, install, memory, paths, product_cache, profiles, profiles_layer, romfs_pack, toolchain
 from porter.pipeline import *   # deliberate: pipeline.py stays identical to upstream, so the fork imports it wholesale; the app mode's own constants shadow theirs below
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
@@ -699,6 +699,9 @@ class PhonePort(pipeline.Port):
                 nsp.require_64bit(self.o.folder / f'{tid}_survey/extract/ExeFS', f'{tid}')   # a provisional profile an older porter wrote for a 32-bit game (issue #161)
                 say(f'no game profile for {tid}: reusing the provisional profile from the last run ({d}; delete it to survey again)')
                 graphics = self.survey_graphics_on_disk(tid)
+                # the last run's summary, when it wrote one: the player sees what the survey found without surveying again
+                old = auto_profile.read_survey_summary(auto_profile.survey_dir(self.work, tid))
+                if old is not None: say(auto_profile.summary_lines(old)[0] + ' (last run)')
             else:
                 ups = [p for _, p in sorted(self.fam['updates'], key=lambda u: u[0] or 0)[-1:]]   # the survey reads the base game and the newest update
                 m = self.unpack([self.fam['base'], *ups])
@@ -708,6 +711,16 @@ class PhonePort(pipeline.Port):
                 facts['survey'] = str(self.work / f'{tid}_survey/survey.md')
                 nsp.write_profile(d, self.app, facts)
                 graphics = survey_graphics(facts['F'])
+                # Jugar sin portear (Fase 3): the survey's summary, visible in the progress the app reads and readable by the app
+                # (survey_summary.json next to survey.md). The survey itself already says its notes; these lines only add the compact summary.
+                summary = auto_profile.survey_summary(tid, facts, graphics, profile_guess.guess(facts['F']))
+                auto_profile.write_survey_summary(tid, facts, summary)
+                for line in auto_profile.summary_lines(summary): say(line)
+                if (reason := auto_profile.no_graphics_reason(graphics)) is not None:
+                    # No graphics API the host can drive: stop here, with the survey's reason and its report, instead of building a pack for a
+                    # game that cannot run — a port that builds is not a port that plays. (The survey's own note says the same; the provisional
+                    # profile and the summary stay on disk, so the app can show what the survey found.)
+                    raise BuildError(f"{facts['name'] or tid}: {reason} (survey: {facts['survey']})")
             self.provisional = True
             say('[RED] provisional game profile: values guessed from the survey, the game may not start')
         elif not (d / 'game.tsv').is_file() or (g.dir / 'game.tsv').stat().st_mtime > (d / 'game.tsv').stat().st_mtime:   # the iOS profile as it is now
@@ -1100,14 +1113,13 @@ class PhonePort(pipeline.Port):
                     self.logs / 'linux_host.log', env=self.env)
             self.so = out / 'dmhost'
         else:
-            PROG.stage('host', step=f'NDK {self.tools["ndk"].name}')
-            # Jugar sin portear (Fase 2): the prebuilt host objects the CI
-            # packed in the tool tree (tool/host-objs/<fingerprint>/). When
-            # they are there, build.py compiles only the 19 per-game sources
-            # and links them with the objects; when they are not there -- or
-            # they do not match the current sources/flags/NDK -- it falls
-            # back to today's full compile (the port never breaks over this).
+            # Jugar sin portear (Fase 2): the prebuilt host objects the CI packed in the tool tree (tool/host-objs/<fingerprint>/). When they are
+            # there, build.py compiles only the 19 per-game sources and links them with the objects; when they are not there -- or they do not match
+            # the current sources/flags/NDK -- it falls back to today's full compile (the port never breaks over this). Fase 3: the stage says which
+            # path the port takes; the step uses the same condition as the --use-prebuilt-objs flag, so a fallback build.py prints its reason to
+            # android_host.log (the stage cannot know the fingerprint verdict before the run).
             host_objs = DM.parent.parent / 'host-objs'
+            PROG.stage('host', step='linking the prebuilt objects' if host_objs.is_dir() else f'NDK {self.tools["ndk"].name}')
             nsp.run(self.build_cmd(out, ['--play' if self.o.app else '--lib']
                                    + (['--adrenotools'] if not prebuilt_loader() else [])
                                    + (['--use-prebuilt-objs', str(host_objs)] if host_objs.is_dir() else []))
