@@ -15,6 +15,7 @@ DM = Path(__file__).resolve().parent.parent          # dm/
 ap = argparse.ArgumentParser()
 ap.add_argument('--game', default='')
 ap.add_argument('--prebuilt-objs', default='', help='compile only the profile-independent objects (the host the phone links per game) into <dir>/<fingerprint>/obj/*.o with host-objs.json; --game is the stub profile the headers are generated from')
+ap.add_argument('--use-prebuilt-objs', default='', help='link with the prebuilt objects in <dir> (built by --prebuilt-objs): compile only the 19 per-game sources and link them with the objects; when the objects do not match the current inputs, fall back to the full build instead of failing')
 ap.add_argument('--ndk', default=os.environ.get('ANDROID_NDK_HOME') or str(DM.parent.parent / 'tools/android-ndk-r27c'))
 ap.add_argument('--out')
 ap.add_argument('--api', default='31')
@@ -37,6 +38,12 @@ if a.prebuilt_objs:
     if a.os != 'android': sys.exit('--prebuilt-objs is the Android host only')
     a.release = True   # no -g: debug info records the generated header's path, so the objects would differ per game
     if not a.game: ap.error('--prebuilt-objs needs --game <title ID>: the stub profile the headers are generated from (there is no default game)')
+if a.use_prebuilt_objs:
+    # the consumer of --prebuilt-objs: one builds the objects, the other
+    # links them -- never both in one run
+    if a.prebuilt_objs: ap.error('--use-prebuilt-objs and --prebuilt-objs are exclusive: one builds the objects, the other links them')
+    if a.gfx != 'vk': sys.exit('--use-prebuilt-objs covers the Vulkan form only (the null form has its own per-game set)')
+    if a.os != 'android': sys.exit('--use-prebuilt-objs is the Android host only')
 if not a.game: ap.error('--game <title ID> is required')
 if not (a.exe or a.lib or a.play): a.exe = a.lib = True
 
@@ -358,6 +365,47 @@ def _fingerprint_inputs(generic):
                                                   ('ETCPAK_FLAGS', ETCPAK_FLAGS), ('ASTCENC_FLAGS', ASTCENC_FLAGS))}
     return sources, flag_groups
 
+def _try_use_prebuilt(prebuilt_dir):
+    """The prebuilt objects at <dir> (<fingerprint>/obj/*.o + host-objs.json),
+    checked against the current inputs: ((manifest, dir), '') when they match,
+    (None, reason) when they do not -- the caller then falls back to the full
+    build instead of failing the port. The check recomputes the fingerprint
+    from the local tool tree (sources, portable flags, NDK, API); the stub
+    part of the manifest is metadata, never recomputed (the phone has no stub
+    profile, and the stub never reaches a generic object)."""
+    root = Path(prebuilt_dir)
+    try:
+        dirs = [d for d in root.iterdir() if d.is_dir()] if root.is_dir() else []
+    except OSError as e:
+        return None, f'{root}: cannot list it ({e})'
+    if len(dirs) != 1:
+        return None, f'{root}: expected exactly one <fingerprint> directory, got {len(dirs)}'
+    fp_dir = dirs[0]
+    try:
+        manifest = host_objs.read_manifest(fp_dir / host_objs.MANIFEST_NAME)
+    except ValueError as e:
+        return None, str(e)
+    if fp_dir.name != manifest['fingerprint']:
+        return None, f'the directory {fp_dir.name} is not the fingerprint its manifest says ({manifest["fingerprint"][:16]})'
+    problems = host_objs.check_manifest_files(manifest, fp_dir)
+    if problems:
+        return None, 'the objects do not match their manifest: ' + '; '.join(problems)
+    generic = [s for s in FILES if s.relative_to(DM).as_posix() not in host_objs.PER_GAME_SOURCES] + VPX + ZSTD + ETCPAK + ASTCENC
+    expected = {s.relative_to(DM).as_posix() for s in generic}
+    listed = {o['source'] for o in manifest['objects']}
+    if listed != expected:
+        return None, (f'the manifest lists {len(listed)} generic sources, the build has {len(expected)} '
+                      f'(missing {sorted(expected - listed)[:3]}, extra {sorted(listed - expected)[:3]})')
+    sources, flag_groups = _fingerprint_inputs(generic)
+    try:
+        ndk_rev = host_objs.ndk_revision(a.ndk)
+    except ValueError as e:
+        return None, str(e)
+    fp = host_objs.fingerprint(sources, flag_groups, ndk_rev, a.api)
+    if fp != manifest['fingerprint']:
+        return None, 'the fingerprint does not match the current sources/flags/NDK (the objects are stale: rebuild them)'
+    return (manifest, fp_dir), ''
+
 if a.prebuilt_objs:
     # the profile-independent objects only: the core minus the 19 per-game
     # sources, plus the third-party encoders (their own flags, no profile
@@ -396,16 +444,47 @@ if a.prebuilt_objs:
     (dest / host_objs.MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
     print(f'prebuilt host objects: {len(entries)} objects, {total / 2**20:.1f} MB in {dest} (fingerprint {fp[:16]})')
     sys.exit(0)
-objs, failed = build(FILES)
-if not DM_LINUX: pobjs, pfailed = build(PLAYS)   # jni_android.c: the app's adapter, Android only (the Linux link never takes it)
-else: pobjs, pfailed = [], []
-vobjs, vfailed = build(VPX + ZSTD + ETCPAK + ASTCENC)
-uobjs, ufailed = build(VENDOR) if VENDOR else ([], [])
-objs += uobjs
-failed += pfailed + vfailed + ufailed
-print(f'compiled {len(FILES) + len(PLAYS) + len(VPX) + len(ZSTD) + len(ETCPAK) + len(ASTCENC) + len(VENDOR)} sources, {len(failed)} failed' + (': ' + ', '.join(str(f.relative_to(DM)) for f in failed) if failed else ''))
-if failed and not a.keep_going: sys.exit(1)
-if a.only_compile: sys.exit(1 if failed else 0)
+_use = None
+if a.use_prebuilt_objs:
+    _use, _use_reason = _try_use_prebuilt(Path(a.use_prebuilt_objs))
+    if _use is None:
+        print(f'[build] prebuilt objects not usable ({_use_reason}); compiling the whole host instead')
+    else:
+        print(f'[build] using prebuilt host objects from {_use[1].name[:16]} ({len(_use[0]["objects"])} objects)')
+if _use is None:
+    objs, failed = build(FILES)
+    if not DM_LINUX: pobjs, pfailed = build(PLAYS)   # jni_android.c: the app's adapter, Android only (the Linux link never takes it)
+    else: pobjs, pfailed = [], []
+    vobjs, vfailed = build(VPX + ZSTD + ETCPAK + ASTCENC)
+    uobjs, ufailed = build(VENDOR) if VENDOR else ([], [])
+    objs += uobjs
+    failed += pfailed + vfailed + ufailed
+    print(f'compiled {len(FILES) + len(PLAYS) + len(VPX) + len(ZSTD) + len(ETCPAK) + len(ASTCENC) + len(VENDOR)} sources, {len(failed)} failed' + (': ' + ', '.join(str(f.relative_to(DM)) for f in failed) if failed else ''))
+    if failed and not a.keep_going: sys.exit(1)
+    if a.only_compile: sys.exit(1 if failed else 0)
+else:
+    manifest, fp_dir = _use
+    per_game = [s for s in FILES + PLAYS if s.relative_to(DM).as_posix() in host_objs.PER_GAME_SOURCES]
+    pobjs_all, pfailed = build(per_game)
+    prebuilt_by_source = {o['source']: fp_dir / 'obj' / o['object'] for o in manifest['objects']}
+    per_game_objs = {s.relative_to(DM).as_posix(): o for s, o in zip(per_game, pobjs_all)}
+    # the link order exactly as the full build: FILES in order (prebuilt or
+    # per-game), then jni_android.c, then the vendor objects -- only where
+    # each .o comes from changes, so the link section below runs unchanged.
+    # (a plain .get(rel, prebuilt[rel]) would evaluate the default eagerly
+    # and raise KeyError for the per-game sources, which are not prebuilt)
+    objs = []
+    for s in FILES:
+        rel = s.relative_to(DM).as_posix()
+        objs.append(per_game_objs[rel] if rel in per_game_objs else prebuilt_by_source[rel])
+    pobjs = [per_game_objs['android/jni_android.c']] if not DM_LINUX else []
+    vendor_sources = {s.relative_to(DM).as_posix() for s in VPX + ZSTD + ETCPAK + ASTCENC}
+    vobjs = [fp_dir / 'obj' / o['object'] for o in manifest['objects'] if o['source'] in vendor_sources]
+    uobjs = []
+    failed = pfailed
+    print(f'compiled {len(per_game)} per-game sources, {len(failed)} failed' + (': ' + ', '.join(str(f.relative_to(DM)) for f in pfailed) if failed else ''))
+    if failed and not a.keep_going: sys.exit(1)
+    if a.only_compile: sys.exit(1 if failed else 0)
 
 LIBS = (['-lz', '-lm', '-ldl', '-lpthread'] + (['-lvulkan'] if a.gfx == 'vk' else []) + (['-lSDL3'] if DM_LINUX else []) if DM_LINUX else
         ['-landroid', '-llog', '-lvulkan', '-laaudio', '-lnativewindow', '-lmediandk', '-lz', '-lm', '-ldl'])   # -lz: the gamepad theme's PNGs (overlay_theme.c)
@@ -461,5 +540,13 @@ if a.lib:
 
 # --adrenotools: the driver loader and its hooks, built by build_adrenotools()
 # above (the same build the prebuilt objects use, into their own directory).
+# In --use-prebuilt-objs mode the manifest's own libs are copied instead,
+# when the objects were built with them (their SHA-256 was already checked);
+# otherwise they are built as today.
 if a.adrenotools:
-    build_adrenotools(out)
+    if _use is not None and _use[0].get('adrenotools'):
+        for lib in _use[0]['adrenotools']:
+            shutil.copy2(_use[1] / lib['name'], out / lib['name'])
+            print(f'prebuilt {out / lib["name"]}')
+    else:
+        build_adrenotools(out)
