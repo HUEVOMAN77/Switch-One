@@ -99,9 +99,17 @@ class BCTranscode(unittest.TestCase):
         objs = []
         for i, s in enumerate(c_srcs):
             o = tmp / f'c{i}.o'
-            subprocess.run(['cc', '-c', '-fPIC', '-O2', '-w', '-I', str(TEX), '-I', str(TEXCOMP),
-                            '-I', str(COMPAT_INC), str(s), '-o', str(o)],
-                           check=True, capture_output=True)
+            try:
+                subprocess.run(['cc', '-c', '-fPIC', '-O2', '-w', '-I', str(TEX), '-I', str(TEXCOMP),
+                                '-I', str(COMPAT_INC), str(s), '-o', str(o)],
+                               check=True, capture_output=True)
+            except subprocess.CalledProcessError as e:
+                # The compiler's message is the diagnosis: print it instead
+                # of failing with only the command line (this bit the
+                # Windows CI, whose log hid the real error twice).
+                sys.stderr.write(e.stdout.decode(errors='replace'))
+                sys.stderr.write(e.stderr.decode(errors='replace'))
+                raise
             objs.append(o)
         for i, s in enumerate(cpp_srcs):
             o = tmp / f'cpp{i}.o'
