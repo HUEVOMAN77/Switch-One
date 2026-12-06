@@ -6,9 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Los controles inertes (Fase 5 de la misión): se guardan pero el host
- * todavía no los lee, así que la UI los muestra deshabilitados y con el
- * chip "Próximamente" ([InertControls]).
+ * Los controles inertes (Fase 5 de la misión del transcodificador): se
+ * guardan pero el host todavía no los lee, así que la UI los muestra
+ * deshabilitados y con el chip "Próximamente" ([InertControls]).
+ *
+ * La transcodificación de texturas BC YA NO es inerte: salió de
+ * [InertControls.ALL] en la Fase 5 (el host transcodifica BC a ASTC/ETC2
+ * desde las Fases 1–4), así que su interruptor está vivo y el test de
+ * abajo lo fija como control vivo.
  *
  * Este test fija la decisión, no el dibujo: sin Robolectric ni Compose
  * Test en el proyecto no se puede verificar aquí que el composable se
@@ -32,17 +37,18 @@ class InertControlsTest {
     }
 
     @Test
-    fun `la transcodificacion de texturas es inerte`() {
-        assertFalse(InertControls.isEnabled(InertControls.TEX_TRANSCODE))
+    fun `la transcodificacion de texturas ya no es inerte`() {
+        // Fase 5 de la misión del transcodificador: el host transcodifica
+        // y el interruptor está vivo (Builds, opciones de portado).
+        assertTrue(InertControls.isEnabled("tex_transcode_allow"))
     }
 
     @Test
-    fun `solo los tres controles de la mision son inertes`() {
+    fun `solo los dos controles que quedan son inertes`() {
         assertEquals(
             setOf(
                 InertControls.AUDIO_VOLUME,
                 InertControls.GAMEPAD,
-                InertControls.TEX_TRANSCODE,
             ),
             InertControls.ALL,
         )

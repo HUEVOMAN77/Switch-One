@@ -476,14 +476,12 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
                 ConfigRow(stringResource(R.string.builds_experimental), cfg.experimental) { cfg = cfg.copy(experimental = it); lib.setConfig(f, cfg) }
                 ConfigRow(stringResource(R.string.damaged_allow), cfg.allowDamaged) { cfg = cfg.copy(allowDamaged = it); lib.setConfig(f, cfg) }
                 Hint(stringResource(R.string.damaged_allow_hint), size = 11.sp)
-                // Fase 5 de la misión: la transcodificación se pide en
-                // el port pero el host todavía no tiene transcodificador
-                // (nvn_bc_transcode devuelve -1), así que el interruptor
-                // se muestra deshabilitado y con el chip, sin borrar el
-                // valor guardado.
-                val texTranscodeEnabled = InertControls.isEnabled(InertControls.TEX_TRANSCODE)
-                ConfigRow(stringResource(R.string.tex_transcode_allow), cfg.textureTranscode,
-                    enabled = texTranscodeEnabled, showComingSoon = !texTranscodeEnabled) { cfg = cfg.copy(textureTranscode = it); lib.setConfig(f, cfg) }
+                // La transcodificación de texturas BC (Fase 5 de la misión
+                // del transcodificador): el host ya transcodifica
+                // (nvn_bc_transcode, Fases 1–4), así que el interruptor
+                // está vivo y el pedido llega al port como cualquier otro
+                // ajuste; el valor guardado de antes se respeta.
+                ConfigRow(stringResource(R.string.tex_transcode_allow), cfg.textureTranscode) { cfg = cfg.copy(textureTranscode = it); lib.setConfig(f, cfg) }
                 Hint(stringResource(R.string.tex_transcode_allow_hint), size = 11.sp)
                 AliasRow(cfg.aliasHeadroom) { cfg = cfg.copy(aliasHeadroom = it); lib.setConfig(f, cfg) }
                 Hint(stringResource(R.string.builds_alias_hint), size = 11.sp)

@@ -85,7 +85,7 @@ data class GameConfig(
     val lowMem: Boolean = false,
     /** 允许损坏的文件：NSP 里某个文件没通过 NCA 的哈希检查时，移植器把它照原样写下来而不是停下（不修补它；游戏可能在玩的时候失败） */
     val allowDamaged: Boolean = false,
-    /** Transcodificar texturas BC a ASTC o ETC2 en vez de decodificarlas por CPU: el paquete le pide al host (DM_VK_TEX_TRANSCODE=1 en env.txt) que las transcodifique al jugar, con el formato que el controlador activo soporte (ASTC primero, ETC2 si no hay ASTC). Solo sirve para un juego que dibuja con NVN y solo en una GPU sin compresión BC; apagado por defecto (opt-in). Todavía no cambia nada al jugar: el host no tiene transcodificador (nxnative/dm/gfx/tex/nvn_transcode.h es el punto de inserción), así que BC se sigue decodificando por CPU hasta que llegue */
+    /** Transcodificar texturas BC en vez de decodificarlas por CPU: el paquete le pide al host (DM_VK_TEX_TRANSCODE=1 en env.txt) que las transcodifique al jugar, con el destino que toque por formato y por lo que el controlador activo soporte (BC7 y BC6H a ASTC, BC1–BC5 a ETC2 o EAC; BC1 con alfa y BC4/BC5 con signo se siguen decodificando por CPU). Solo sirve para un juego que dibuja con NVN y solo en una GPU sin compresión BC; apagado por defecto (opt-in). El host transcodifica desde las Fases 1–4 de la misión (nxnative/dm/gfx/tex/nvn_transcode.h), con caché en disco desde la Fase 4: la primera vez cada textura tarda más y la segunda sale de la caché. */
     val textureTranscode: Boolean = false,
     /**
      * El controlador Vulkan que se empaqueta en el port (ítem 3 de

@@ -24,7 +24,7 @@ ROWS = REPO / 'android/app/src/main/java/com/nx/android/core/ui/components/Setti
 PROFILE = REPO / 'android/app/src/main/java/com/nx/android/domain/GameTechnicalProfile.kt'
 BRANDING_TEST = REPO / 'tests/test_docs_branding.py'
 
-EXPECTED_COUNTS = {'en': 1569, 'es': 1569, 'zh': 1567}
+EXPECTED_COUNTS = {'en': 1570, 'es': 1570, 'zh': 1568}
 
 
 def _keys(path):
@@ -70,22 +70,28 @@ class ComingSoonString(unittest.TestCase):
         self.assertIsNotNone(m, 'el encabezado de values-es perdió el Total')
         self.assertEqual(int(m.group(1)), EXPECTED_COUNTS['es'])
         readme = README.read_text(encoding='utf-8')
-        self.assertIn('1569 cadenas', readme)
-        self.assertNotIn('1568 cadenas', readme)
+        self.assertIn('1570 cadenas', readme)
+        self.assertNotIn('1569 cadenas', readme)
         branding = BRANDING_TEST.read_text(encoding='utf-8')
-        self.assertIn('1569,', branding,
-                      'test_docs_branding.py todavía espera 1568')
+        self.assertIn('1570,', branding,
+                      'test_docs_branding.py todavía espera 1569')
 
 
 class InertDecision(unittest.TestCase):
-    """InertControls lista los tres controles y solo esos."""
+    """InertControls lista los dos controles que quedan, y solo esos.
 
-    def test_all_three_keys_listed(self):
+    La transcodificación de texturas salió de la lista en la Fase 5 de la
+    misión del transcodificador (el host ya transcodifica): su clave no
+    está en InertControls y su interruptor está vivo.
+    """
+
+    def test_all_two_keys_listed(self):
         text = INERT.read_text(encoding='utf-8')
         for key in ('AUDIO_VOLUME = "audio_volume"',
-                    'GAMEPAD = "controls_gamepad"',
-                    'TEX_TRANSCODE = "tex_transcode_allow"'):
+                    'GAMEPAD = "controls_gamepad"'):
             self.assertIn(key, text, f'InertControls perdió {key}')
+        self.assertNotIn('const val TEX_TRANSCODE', text,
+                         'la transcodificación ya no es inerte (Fase 5)')
         self.assertIn('fun isEnabled(control: String): Boolean = control !in ALL',
                       text)
 
@@ -95,7 +101,7 @@ class InertDecision(unittest.TestCase):
         self.assertIsNotNone(m, 'InertControls perdió el conjunto ALL')
         self.assertEqual(
             sorted(n.strip() for n in m.group(1).split(',') if n.strip()),
-            ['AUDIO_VOLUME', 'GAMEPAD', 'TEX_TRANSCODE'])
+            ['AUDIO_VOLUME', 'GAMEPAD'])
 
 
 class DetailWiring(unittest.TestCase):
@@ -129,16 +135,19 @@ class DetailWiring(unittest.TestCase):
 
 
 class BuildsWiring(unittest.TestCase):
-    """Builds: la transcodificación deshabilitada, con chip."""
+    """Builds: la transcodificación es un interruptor vivo (Fase 5)."""
 
-    def test_tex_transcode_disabled_with_chip(self):
+    def test_tex_transcode_live_without_chip(self):
         text = BUILDS.read_text(encoding='utf-8')
-        self.assertIn('val texTranscodeEnabled = InertControls.isEnabled(InertControls.TEX_TRANSCODE)',
-                      text)
-        self.assertIn('enabled = texTranscodeEnabled, showComingSoon = !texTranscodeEnabled',
-                      text)
-        # La casilla sigue guardando cuando está habilitada: el onChange
-        # no se tocó (lib.setConfig sigue ahí).
+        # Sin puerta de InertControls y sin chip: un ConfigRow normal.
+        self.assertNotIn('InertControls.TEX_TRANSCODE', text,
+                         'el interruptor ya no pasa por InertControls')
+        self.assertNotIn('texTranscodeEnabled', text)
+        self.assertIn(
+            'ConfigRow(stringResource(R.string.tex_transcode_allow), cfg.textureTranscode)',
+            text)
+        # La casilla sigue guardando: el onChange no se tocó
+        # (lib.setConfig sigue ahí).
         self.assertIn('lib.setConfig(f, cfg)', text)
 
     def test_config_row_supports_disabled_and_chip(self):
