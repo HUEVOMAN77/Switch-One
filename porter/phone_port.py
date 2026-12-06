@@ -1101,8 +1101,16 @@ class PhonePort(pipeline.Port):
             self.so = out / 'dmhost'
         else:
             PROG.stage('host', step=f'NDK {self.tools["ndk"].name}')
+            # Jugar sin portear (Fase 2): the prebuilt host objects the CI
+            # packed in the tool tree (tool/host-objs/<fingerprint>/). When
+            # they are there, build.py compiles only the 19 per-game sources
+            # and links them with the objects; when they are not there -- or
+            # they do not match the current sources/flags/NDK -- it falls
+            # back to today's full compile (the port never breaks over this).
+            host_objs = DM.parent.parent / 'host-objs'
             nsp.run(self.build_cmd(out, ['--play' if self.o.app else '--lib']
-                                   + (['--adrenotools'] if not prebuilt_loader() else []))
+                                   + (['--adrenotools'] if not prebuilt_loader() else [])
+                                   + (['--use-prebuilt-objs', str(host_objs)] if host_objs.is_dir() else []))
                     + ([] if self.o.debug else ['--release']), self.logs / 'android_host.log', env=self.env)
             self.so = out / 'libdmhost.so'   # --play (the app's :play runtime, with the app's JNI entry) and --lib (the APK's front) both produce this name
         if not self.so.is_file(): raise BuildError(f'build.py made no {self.so}')
