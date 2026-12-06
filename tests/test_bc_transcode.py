@@ -119,7 +119,32 @@ class BCTranscode(unittest.TestCase):
             # its dependencies"). Link the runtime statically, test-only: the production host links it its own way.
             link[1:1] = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lwinpthread', '-Wl,-Bdynamic']
         subprocess.run(link, check=True, capture_output=True)
-        cls.lib = C.CDLL(str(cls.lib_path))
+        if os.name == 'nt':
+            # The static link above did not stop the load failing (run #194: same WinError 126), so the
+            # missing DLL is not libstdc++ / libgcc / libwinpthread. Point the loader at the compiler's
+            # own bin dir, where its runtime DLLs live: the loader that resolves this library's imports
+            # does not search PATH for them.
+            _gxx = shutil.which('g++')
+            if _gxx:
+                _bindir = str(Path(_gxx).resolve().parent)
+                try:
+                    os.add_dll_directory(_bindir)
+                except (AttributeError, OSError):
+                    os.environ['PATH'] = _bindir + os.pathsep + os.environ.get('PATH', '')
+        try:
+            cls.lib = C.CDLL(str(cls.lib_path))
+        except OSError:
+            if os.name == 'nt':
+                # Name the missing DLL instead of guessing again: dump this library's imports.
+                _od = shutil.which('objdump')
+                if _od:
+                    try:
+                        _r = subprocess.run([_od, '-p', str(cls.lib_path)], capture_output=True, text=True, timeout=60)
+                        print('transcode.so imports:', file=sys.stderr)
+                        print('\n'.join(l for l in _r.stdout.splitlines() if 'DLL Name' in l), file=sys.stderr)
+                    except Exception:
+                        pass
+            raise
         lib = cls.lib
         lib.nvn_bc_transcode.argtypes = [C.c_int, C.c_uint, C.c_uint, C.c_uint, C.c_void_p,
                                          C.c_size_t, C.c_size_t, C.c_size_t, C.c_void_p,
