@@ -2,6 +2,7 @@
 // One BC block is decoded to 16 RGBA texels on the stack and then encoded to one destination block:
 // there is no full-image RGBA decode, and the staging buffer never holds a decoded image.
 #include "nvn_transcode.h"
+#include "nvn_transcode_cache.h"
 #include "nvn_bc.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -28,6 +29,14 @@ int nvn_bc_transcode(int format, unsigned width, unsigned height, unsigned depth
     if (rows > SIZE_MAX / dst_row || dst_slice < dst_row * rows) return -1;
     if (depth > SIZE_MAX / src_slice || src_size < src_slice * depth) return -1;
     if (depth > SIZE_MAX / dst_slice || dst_size < dst_slice * depth) return -1;
+    // Fase 4: the whole-texture cache. A hit fills dst from disk and the
+    // encode below never runs; a miss encodes as before and the result is
+    // stored (best-effort) once the whole texture succeeded. With the cache
+    // off, corrupt or full, this is a no-op and the bytes are byte-identical
+    // to an uncached encode (the cache never changes the fallback: a -1
+    // still means CPU decode, as before).
+    if (nvn_tex_cache_lookup(format, width, height, depth, src, src_size, src_row, src_slice,
+                             dst, dst_size, dst_row, dst_slice, dst_fmt)) return 0;
     const uint8_t *s = (const uint8_t *)src;
     uint8_t *d = (uint8_t *)dst;
     // BC1/BC2/BC3 decode 4 bytes per texel, so the decoded block already is the 16 RGBA texels the encoder
@@ -66,5 +75,9 @@ int nvn_bc_transcode(int format, unsigned width, unsigned height, unsigned depth
             }
         }
     }
+    // The whole texture encoded: store it (best-effort; a store failure
+    // never fails the upload, the bytes are already in dst).
+    nvn_tex_cache_store(format, width, height, depth, src, src_size, src_row, src_slice,
+                        dst, dst_size, dst_row, dst_slice, dst_fmt);
     return 0;
 }

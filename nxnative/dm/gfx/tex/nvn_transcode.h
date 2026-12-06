@@ -157,6 +157,11 @@ nvn_tex_transcode_dst(int format, int has_astc, int has_etc2) {
 // mid-upload a -1 only skips the rest of that texture, see gfx_vk_tex.c).
 // Per block the BC data is decoded to 16 RGBA texels on the stack and
 // re-encoded; there is no full-image RGBA buffer.
+// Fase 4: before encoding, the whole-texture cache (nvn_transcode_cache.h)
+// is consulted (key: content + format + destination + dimensions); a hit
+// fills dst from disk, a miss encodes and stores the result. The cached
+// bytes are identical to a fresh encode, so a hit is indistinguishable
+// from one except in time.
 int nvn_bc_transcode(int format, unsigned width, unsigned height, unsigned depth,
                      const void *src, size_t src_size, size_t src_row, size_t src_slice,
                      void *dst, size_t dst_size, size_t dst_row, size_t dst_slice,
