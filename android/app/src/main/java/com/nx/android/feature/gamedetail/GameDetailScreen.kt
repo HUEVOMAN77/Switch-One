@@ -3061,6 +3061,7 @@ private fun textureTranscodeLine(caps: DeviceCapabilities, gameGraphics: String)
     val res = when (decision.reason) {
         TextureTranscodePolicy.Reason.ASTC -> R.string.tex_predict_astc
         TextureTranscodePolicy.Reason.ETC2 -> R.string.tex_predict_etc2
+        TextureTranscodePolicy.Reason.MIXED -> R.string.tex_predict_mixed
         TextureTranscodePolicy.Reason.BC_NATIVE -> R.string.tex_predict_off_bc
         TextureTranscodePolicy.Reason.UNKNOWN -> R.string.tex_predict_off_unknown
         TextureTranscodePolicy.Reason.NO_TARGET -> R.string.tex_predict_off_none

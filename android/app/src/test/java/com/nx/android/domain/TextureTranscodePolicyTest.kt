@@ -9,8 +9,9 @@ import org.junit.Test
  *
  * Los casos cubren el teléfono de Edward (Adreno 642L: BC nativo, no hay
  * nada que transcodificar), las GPUs sin BC (Mali, PowerVR, Xclipse), el
- * destino de reserva (ETC2), lo sin medir (nunca se adivina) y la puerta
- * por interfaz gráfica (solo NVN pasa por el host Vulkan).
+ * destino por familia de formatos (Fase 5: BC7/BC6H a ASTC, BC1–BC5 a
+ * ETC2 o EAC, cada familia a su destino), lo sin medir (nunca se adivina)
+ * y la puerta por interfaz gráfica (solo NVN pasa por el host Vulkan).
  */
 class TextureTranscodePolicyTest {
 
@@ -45,8 +46,21 @@ class TextureTranscodePolicyTest {
     }
 
     @Test
-    fun `una mali sin bc transcodifica a astc`() {
+    fun `una mali sin bc transcodifica cada familia a su destino`() {
+        // Mali-G710: sin BC, con ASTC y ETC2. La decisión ya no es "ASTC
+        // primero para todo" (Fase 5, R1): BC7/BC6H van a ASTC y BC1–BC5
+        // van a ETC2 o EAC, cada familia a su destino.
         val d = decide(bc = false, astc = true, etc2 = true, renderer = "Mali-G710 MC10")
+
+        assertEquals(TextureTranscodePolicy.Target.MIXED, d.target)
+        assertEquals(TextureTranscodePolicy.Reason.MIXED, d.reason)
+    }
+
+    @Test
+    fun `solo astc transcodifica solo bc7 y bc6h`() {
+        // ASTC medido, ETC2 medido como ausente: solo la familia BC7/BC6H
+        // transcodifica; BC1–BC5 sigue por CPU.
+        val d = decide(bc = false, astc = true, etc2 = false, renderer = "Mali-G57 MC2")
 
         assertEquals(TextureTranscodePolicy.Target.ASTC, d.target)
         assertEquals(TextureTranscodePolicy.Reason.ASTC, d.reason)
@@ -126,11 +140,11 @@ class TextureTranscodePolicyTest {
 
     @Test
     fun `sin grafica conocida la decision sale solo de las capacidades`() {
-        val astc = decide(bc = false, astc = true, etc2 = true, graphics = null)
-        assertEquals(TextureTranscodePolicy.Target.ASTC, astc.target)
+        val mixed = decide(bc = false, astc = true, etc2 = true, graphics = null)
+        assertEquals(TextureTranscodePolicy.Target.MIXED, mixed.target)
 
         val vacia = decide(bc = false, astc = true, etc2 = true, graphics = "")
-        assertEquals(TextureTranscodePolicy.Target.ASTC, vacia.target)
+        assertEquals(TextureTranscodePolicy.Target.MIXED, vacia.target)
 
         val nativo = decide(bc = true, astc = true, etc2 = true, graphics = null)
         assertEquals(TextureTranscodePolicy.Target.OFF, nativo.target)
@@ -141,6 +155,6 @@ class TextureTranscodePolicyTest {
     fun `la grafica se lee sin importar mayusculas ni espacios`() {
         val d = decide(bc = false, astc = true, etc2 = true, graphics = " NVN ")
 
-        assertEquals(TextureTranscodePolicy.Target.ASTC, d.target)
+        assertEquals(TextureTranscodePolicy.Target.MIXED, d.target)
     }
 }
