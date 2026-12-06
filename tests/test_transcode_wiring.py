@@ -47,9 +47,10 @@ class ToggleToCli(unittest.TestCase):
         text = BUILDS.read_text(encoding='utf-8')
         self.assertNotIn('InertControls.TEX_TRANSCODE', text,
                          'el interruptor volvió a ser inerte')
-        self.assertIn(
-            'ConfigRow(stringResource(R.string.tex_transcode_allow), cfg.textureTranscode)',
-            text)
+        self.assertRegex(
+            text,
+            r'ConfigRow\(stringResource\(R\.string\.tex_transcode_allow\),\s*'
+            r'cfg\.textureTranscode,\s*onChange\s*=')
         self.assertIn('lib.setConfig(f, cfg)', text)
 
     def test_main_activity_passes_the_flag(self):

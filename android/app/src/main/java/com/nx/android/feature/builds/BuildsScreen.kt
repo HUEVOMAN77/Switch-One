@@ -471,17 +471,22 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
         // 构建选项：选项（可收起）与开始按钮
         OptionsCard(open = configOpen, onToggle = { configOpen = !configOpen }) {
             if (configOpen) {
-                ConfigRow(stringResource(R.string.builds_touch_game), cfg.touch) { cfg = cfg.copy(touch = it); lib.setConfig(f, cfg) }
-                ConfigRow(stringResource(R.string.builds_60fps), cfg.fps60) { cfg = cfg.copy(fps60 = it); lib.setConfig(f, cfg) }
-                ConfigRow(stringResource(R.string.builds_experimental), cfg.experimental) { cfg = cfg.copy(experimental = it); lib.setConfig(f, cfg) }
-                ConfigRow(stringResource(R.string.damaged_allow), cfg.allowDamaged) { cfg = cfg.copy(allowDamaged = it); lib.setConfig(f, cfg) }
+                ConfigRow(stringResource(R.string.builds_touch_game), cfg.touch,
+                    onChange = { cfg = cfg.copy(touch = it); lib.setConfig(f, cfg) })
+                ConfigRow(stringResource(R.string.builds_60fps), cfg.fps60,
+                    onChange = { cfg = cfg.copy(fps60 = it); lib.setConfig(f, cfg) })
+                ConfigRow(stringResource(R.string.builds_experimental), cfg.experimental,
+                    onChange = { cfg = cfg.copy(experimental = it); lib.setConfig(f, cfg) })
+                ConfigRow(stringResource(R.string.damaged_allow), cfg.allowDamaged,
+                    onChange = { cfg = cfg.copy(allowDamaged = it); lib.setConfig(f, cfg) })
                 Hint(stringResource(R.string.damaged_allow_hint), size = 11.sp)
                 // La transcodificación de texturas BC (Fase 5 de la misión
                 // del transcodificador): el host ya transcodifica
                 // (nvn_bc_transcode, Fases 1–4), así que el interruptor
                 // está vivo y el pedido llega al port como cualquier otro
                 // ajuste; el valor guardado de antes se respeta.
-                ConfigRow(stringResource(R.string.tex_transcode_allow), cfg.textureTranscode) { cfg = cfg.copy(textureTranscode = it); lib.setConfig(f, cfg) }
+                ConfigRow(stringResource(R.string.tex_transcode_allow), cfg.textureTranscode,
+                    onChange = { cfg = cfg.copy(textureTranscode = it); lib.setConfig(f, cfg) })
                 Hint(stringResource(R.string.tex_transcode_allow_hint), size = 11.sp)
                 AliasRow(cfg.aliasHeadroom) { cfg = cfg.copy(aliasHeadroom = it); lib.setConfig(f, cfg) }
                 Hint(stringResource(R.string.builds_alias_hint), size = 11.sp)
@@ -495,7 +500,8 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
                 // no tenía interruptor en esta tarjeta: solo existía el texto).
                 // El auto-perfil la preselecciona; en el detalle del juego se
                 // puede cambiar por lanzamiento sin volver a portar.
-                ConfigRow(stringResource(R.string.builds_mt_replay), cfg.mtReplay) { cfg = cfg.copy(mtReplay = it); lib.setConfig(f, cfg) }
+                ConfigRow(stringResource(R.string.builds_mt_replay), cfg.mtReplay,
+                    onChange = { cfg = cfg.copy(mtReplay = it); lib.setConfig(f, cfg) })
                 Hint(stringResource(R.string.builds_mt_replay_hint), size = 11.sp)
                 // 玩家自己的覆盖：系统字体、固件 dump、多线程回放
                 PathOptionRow(
@@ -513,7 +519,8 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
                 Hint(stringResource(R.string.builds_shared_font_hint), size = 11.sp)
                 // 固件是整机级的一份，设置页管：这里只管这一轮游戏的事
                 // 内存紧张的机器：着色器翻译少开几个进程，慢一些，但不被系统杀
-                ConfigRow(stringResource(R.string.builds_low_mem), cfg.lowMem) { cfg = cfg.copy(lowMem = it); lib.setConfig(f, cfg) }
+                ConfigRow(stringResource(R.string.builds_low_mem), cfg.lowMem,
+                    onChange = { cfg = cfg.copy(lowMem = it); lib.setConfig(f, cfg) })
                 Hint(stringResource(R.string.builds_low_mem_hint), size = 11.sp)
             }
 
