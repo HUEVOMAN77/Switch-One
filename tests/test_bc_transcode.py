@@ -110,8 +110,15 @@ class BCTranscode(unittest.TestCase):
                            check=True, capture_output=True)
             objs.append(o)
         cls.lib_path = tmp / 'transcode.so'
-        subprocess.run(['g++', '-shared', *[str(o) for o in objs], '-o', str(cls.lib_path)],
-                       check=True, capture_output=True)
+        link = ['g++', '-shared', *[str(o) for o in objs], '-o', str(cls.lib_path)]
+        if os.name == 'nt':
+            # Windows (MinGW): the Python process that loads this library does not have the MinGW runtime DLLs
+            # on its search path, and astcenc's std::mutex / std::condition_variable pulls libwinpthread in
+            # addition to libstdc++ / libgcc (nm -D: pthread_mutex_lock/unlock and pthread_once undefined,
+            # where the etcpak-only library had none), so the load failed with FileNotFoundError ("or one of
+            # its dependencies"). Link the runtime statically, test-only: the production host links it its own way.
+            link[1:1] = ['-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lwinpthread', '-Wl,-Bdynamic']
+        subprocess.run(link, check=True, capture_output=True)
         cls.lib = C.CDLL(str(cls.lib_path))
         lib = cls.lib
         lib.nvn_bc_transcode.argtypes = [C.c_int, C.c_uint, C.c_uint, C.c_uint, C.c_void_p,
