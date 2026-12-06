@@ -10,8 +10,14 @@ def _parser():
     sub = ap.add_subparsers(dest='cmd', required=True)
     d = sub.add_parser('doctor', help='check the tools a port needs'); d.add_argument('--json', action='store_true'); d.add_argument('-k', '--keys')
     p = sub.add_parser('profiles', help='list the games the tool can port'); p.add_argument('--all', action='store_true', help='also the iOS profiles not ported to Android'); p.add_argument('--json', action='store_true')
-    p.add_argument('action', nargs='?', choices=('list', 'import'), default='list', help='list the profiles, or import a package of them')
+    p.add_argument('action', nargs='?', choices=('list', 'import', 'attempt', 'retry', 'export'), default='list',
+                   help='list the profiles, import a package of them, record a first-boot report (attempt), plan the next retry (retry), or export a profile (export)')
     p.add_argument('package', nargs='?', help='the profiles package to import (a zip of the game profile folders), with "import"')
+    p.add_argument('--profile-dir', help='the provisional profile folder (<work>/profile/<title ID>/), with "attempt", "retry" and "export"')
+    p.add_argument('--result', choices=('started', 'black', 'closed'), help='the first boot: it started, black screen, or it closed (with "attempt")')
+    p.add_argument('--log', help='the run log to match against the failure table (with "attempt" and "retry")')
+    p.add_argument('--alias-headroom', type=int, default=None, help='the alias headroom (GB) the failed port used (with "attempt" and "retry")')
+    p.add_argument('--out', help='the zip to write (with "export")')
     i = sub.add_parser('inspect', help='what a game holds and whether it can be ported'); i.add_argument('folder', help="the game's folder, or one dump file (a merged NSP / XCI carries the base game, update and DLC)"); i.add_argument('--json', action='store_true')
     i.add_argument('-k', '--keys', help='prod.keys (default: the configured one): reads the title ID of a dump with no [title ID] in its name')
     po = sub.add_parser('port', help='make the data pack (the phone app runs the game)')
@@ -163,6 +169,32 @@ def cmd_profiles(a):
             print(f'[RED] {e}', file=sys.stderr); return 2
         print(f'imported {rec["count"]} game profile(s) (r{rec["revision"]}, {str(rec["commit"])[:8]}) into {profiles_layer.layer_dir()}')
         return 0
+    if a.action in ('attempt', 'retry', 'export'):
+        from porter import auto_profile
+        if not a.profile_dir:
+            print(f'porter profiles {a.action} --profile-dir <work>/profile/<title ID>/', file=sys.stderr); return 2
+        pdir = Path(a.profile_dir)
+        log_text = Path(a.log).read_text(encoding='utf-8', errors='replace') if a.log else None
+        try:
+            if a.action == 'attempt':
+                if not a.result:
+                    print('porter profiles attempt --result started|black|closed', file=sys.stderr); return 2
+                rec = auto_profile.record_attempt(pdir, a.result, log_text, a.alias_headroom)
+                print(f'recorded first boot ({a.result}): {rec}')
+                return 0
+            if a.action == 'retry':
+                plan = auto_profile.apply_retry(pdir, log_text=log_text, previous_headroom_gb=a.alias_headroom)
+                if a.json: _print_json(plan); return 0
+                print(plan['reason'] + (f" (step: {plan['step']})" if plan['step'] else ''))
+                return 0
+            sdir = auto_profile.survey_dir(pdir.parent.parent, pdir.name)
+            if not a.out:
+                print('porter profiles export --out <file.zip>', file=sys.stderr); return 2
+            out = auto_profile.export_profile(pdir, a.out, sdir if sdir.is_dir() else None)
+            print(f'exported the profile: {out}')
+            return 0
+        except ValueError as e:
+            print(f'[RED] {e}', file=sys.stderr); return 2
     rows = all_entries(android_only=not a.all)
     if a.json: _print_json([r.as_dict() for r in rows]); return 0
     for r in rows: print(f'{r.id}  {r.status:12} {r.name}' + (f'  ({r.tested})' if r.tested else ''))
