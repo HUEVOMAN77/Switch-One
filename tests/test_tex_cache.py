@@ -182,7 +182,10 @@ class TexCache(unittest.TestCase):
             outs = []
             for r, g, b in ((255, 0, 0), (0, 255, 0), (0, 0, 255)):
                 outs.append(self.transcode(T.BC7, 4, 4, self.bc7_solid(r, g, b), T.DST_ASTC_RGBA))
-                time.sleep(0.02)   # distinct mtimes, so "oldest" is well defined
+                # Distinct mtimes, so "oldest" is well defined. Windows
+                # mtime is second-granular (no st_mtim in MinGW), so the
+                # stores are spaced out there.
+                time.sleep(1.1 if os.name == 'nt' else 0.02)
             self.assertEqual(len(self.files(own.name)), 2, 'cap did not evict')
             before = self.stats()
             again_first = self.transcode(T.BC7, 4, 4, self.bc7_solid(255, 0, 0), T.DST_ASTC_RGBA)
