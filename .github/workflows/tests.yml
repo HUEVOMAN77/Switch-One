@@ -81,6 +81,10 @@ jobs:
       # profiles and compares them byte for byte; HOST_OBJS_OUT keeps the
       # first game's objects as the job's artifact
       - run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" HOST_OBJS_OUT="$RUNNER_TEMP/host-objs" python -m unittest tests.test_host_objs_partition.PartitionObjectsTests -v
+      # the link test (Fase 2): the phone's link from the prebuilt objects,
+      # byte-identical to the full build, and the fallback when they do not
+      # match -- about 3 minutes, it builds the host four times
+      - run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" python -m unittest tests.test_host_link_prebuilt -v
       - uses: actions/upload-artifact@v7
         with:
           name: host-objs
