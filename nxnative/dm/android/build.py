@@ -337,13 +337,31 @@ def build_adrenotools(out_dir):
     return [name for name, _, _ in libs]
 
 def _canon_flags(flags):
-    """Flags with the machine's paths replaced, so the fingerprint does not depend on where the checkout or the NDK live."""
-    return [f.replace(str(DM), '$DM').replace(str(gen / a.game), '$GEN').replace(str(Path(a.ndk)), '$NDK') for f in flags]
+    """Flags with the machine's paths replaced, so the fingerprint does not depend on where the checkout or the NDK live. The most specific path
+    goes first: the generated headers' dir contains the game, and replacing
+    DM first would hide it (the -I flag would keep the game in it and the
+    fingerprint would move with the stub -- that is how Fase 1's fingerprints
+    differed across stubs, and the phone could never reproduce them)."""
+    return [f.replace(str(gen / a.game), '$GEN').replace(str(DM), '$DM').replace(str(Path(a.ndk)), '$NDK') for f in flags]
+
+def _fingerprint_inputs(generic):
+    """The fingerprint's inputs for a generic source list: the sources' hashes
+    and the portable flag groups. CC_EXTRA is deliberately NOT among them:
+    it is the machine's sysroot wiring (empty on the producer, the phone's
+    --sysroot/-resource-dir/-rtlib on the device), while the NDK revision
+    already pins its content -- carrying it would make the phone's check fail
+    every time. The stub game and its headers are not inputs either: the stub
+    never reaches a generic object (the partition test proves it)."""
+    sources = {s.relative_to(DM).as_posix(): hashlib.sha256(s.read_bytes()).hexdigest() for s in generic}
+    flag_groups = {k: _canon_flags(v) for k, v in (('CFLAGS', CFLAGS), ('INC', INC),
+                                                  ('VPX_FLAGS', VPX_FLAGS), ('ZSTD_FLAGS', ZSTD_FLAGS),
+                                                  ('ETCPAK_FLAGS', ETCPAK_FLAGS), ('ASTCENC_FLAGS', ASTCENC_FLAGS))}
+    return sources, flag_groups
 
 if a.prebuilt_objs:
     # the profile-independent objects only: the core minus the 19 per-game
     # sources, plus the third-party encoders (their own flags, no profile
-    # headers at all). The phone links these with the 18 it compiles per
+    # headers at all). The phone links these with the 19 it compiles per
     # game (Fase 2); nothing is linked here, and a failure stops the run:
     # the objects must be complete, --keep-going does not apply.
     generic_core = [s for s in FILES if s.relative_to(DM).as_posix() not in host_objs.PER_GAME_SOURCES]
@@ -351,16 +369,16 @@ if a.prebuilt_objs:
     objs, failed = build(generic)
     print(f'compiled {len(generic)} sources, {len(failed)} failed' + (': ' + ', '.join(str(f.relative_to(DM)) for f in failed) if failed else ''))
     if failed: sys.exit(1)
-    # the fingerprint: the inputs only (sources, flags, NDK, stub headers) --
-    # the objects' own hashes go in the manifest, for integrity, not in it
-    sources = {s.relative_to(DM).as_posix(): hashlib.sha256(s.read_bytes()).hexdigest() for s in generic}
-    flag_groups = {k: _canon_flags(v) for k, v in (('CFLAGS', CFLAGS), ('INC', INC), ('CC_EXTRA', CC_EXTRA),
-                                                  ('VPX_FLAGS', VPX_FLAGS), ('ZSTD_FLAGS', ZSTD_FLAGS),
-                                                  ('ETCPAK_FLAGS', ETCPAK_FLAGS), ('ASTCENC_FLAGS', ASTCENC_FLAGS))}
+    # the fingerprint: the portable inputs only (sources, flags, NDK, API) --
+    # the objects' own hashes go in the manifest, for integrity, not in it.
+    # The stub headers are recorded in the manifest as metadata (which stub
+    # the objects were built with), not as fingerprint inputs: they never
+    # reach a generic object, and the phone cannot regenerate them.
+    sources, flag_groups = _fingerprint_inputs(generic)
     flags_hash = hashlib.sha256(json.dumps(flag_groups, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     ndk_rev = host_objs.ndk_revision(a.ndk)
     stub_headers = {n: hashlib.sha256((gen / a.game / n).read_bytes()).hexdigest() for n in ('game_profile.h', 'android_profile.h')}
-    fp = host_objs.fingerprint(sources, flag_groups, ndk_rev, a.api, a.game, stub_headers)
+    fp = host_objs.fingerprint(sources, flag_groups, ndk_rev, a.api)
     dest = Path(a.prebuilt_objs) / fp
     (dest / 'obj').mkdir(parents=True, exist_ok=True)
     entries = []

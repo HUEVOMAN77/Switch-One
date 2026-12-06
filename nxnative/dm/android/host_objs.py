@@ -70,20 +70,25 @@ def ndk_revision(ndk_dir):
     raise ValueError(f'{props}: no Pkg.Revision')
 
 
-def fingerprint(sources, flag_groups, ndk_rev, api, stub_game, stub_headers):
+def fingerprint(sources, flag_groups, ndk_rev, api):
     """The inputs' fingerprint: the generic sources (relative path -> SHA-256
     of content), the flag groups (already canonicalised: no machine paths),
-    the NDK revision, the API level, the stub game and the stub headers'
-    hashes. The objects' own hashes are NOT in it: the fingerprint says
-    whether these objects match the current inputs, and the manifest lists
-    the objects' hashes separately, for integrity."""
+    the NDK revision and the API level. The objects' own hashes are NOT in
+    it: the fingerprint says whether these objects match the current inputs,
+    and the manifest lists the objects' hashes separately, for integrity.
+    Two inputs are deliberately NOT in it (jugar-sin-portear, Fase 2): the
+    stub game and its headers -- the stub never reaches a generic object
+    (the partition test proves the objects are identical across stubs), and
+    the phone cannot regenerate the stub headers (its profile is not in the
+    tool tree); and CC_EXTRA -- the machine's sysroot wiring, empty on the
+    producer and non-empty on the phone, while the NDK revision already pins
+    its content. A fingerprint that carried either would fail on the phone
+    every time, and the link would fall back to the full compile for good."""
     body = {
         'sources': dict(sorted(sources.items())),
         'flags': dict(sorted(flag_groups.items())),
         'ndk': ndk_rev,
         'api': str(api),
-        'stub_game': stub_game,
-        'stub_headers': dict(sorted(stub_headers.items())),
     }
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
 

@@ -245,6 +245,27 @@ class PartitionAnalysisTests(unittest.TestCase):
         self.assertGreater(diff, 0)
         print(f'\nstub headers differ in {diff} lines (Z-A vs Wonder)')
 
+    def test_fingerprint_is_the_portable_inputs_only(self):
+        """The fingerprint identifies the generic objects' inputs and nothing
+        else (Fase 2): the same sources/flags/NDK/API give the same
+        fingerprint whatever stub the objects were built with, and a changed
+        source or NDK moves it. The stub game and its headers are manifest
+        metadata, not fingerprint inputs -- the phone cannot regenerate them,
+        and the objects do not depend on them (the two-profile object
+        comparison proves it). CC_EXTRA is not an input either: it is the
+        machine's sysroot wiring, empty on the producer and non-empty on the
+        phone, while the NDK revision already pins its content."""
+        flags = {'CFLAGS': ['--target=aarch64-linux-android31', '-O2'], 'INC': ['-I$GEN']}
+        sources = {'host/hle_svc.c': 'a' * 64, 'gfx/gfx_common.c': 'b' * 64}
+        base = host_objs.fingerprint(sources, flags, host_objs.NDK_REVISION, '31')
+        self.assertEqual(base, host_objs.fingerprint(dict(sources), dict(flags), host_objs.NDK_REVISION, '31'))
+        changed = dict(sources)
+        changed['host/hle_svc.c'] = 'c' * 64
+        self.assertNotEqual(base, host_objs.fingerprint(changed, flags, host_objs.NDK_REVISION, '31'),
+                            'a changed source must move the fingerprint, or stale objects would pass the check')
+        self.assertNotEqual(base, host_objs.fingerprint(sources, flags, '27.1.12297006', '31'),
+                            'a changed NDK must move the fingerprint')
+
 
 def find_ndk():
     """NDK r27c, the pinned revision of the prebuilt job: ANDROID_NDK_HOME,
@@ -292,8 +313,8 @@ class PartitionObjectsTests(unittest.TestCase):
         for g, m in manifests.items():
             self.assertEqual(host_objs.check_manifest_files(m, dirs[g]), [],
                              f'{g}: the manifest must cover exactly the files on disk')
-        self.assertNotEqual(manifests[GAME_A]['fingerprint'], manifests[GAME_B]['fingerprint'],
-                            'the fingerprints must differ (the stub headers differ)')
+        self.assertEqual(manifests[GAME_A]['fingerprint'], manifests[GAME_B]['fingerprint'],
+                            'the fingerprints must be the same across stubs: the stub never reaches a generic object, and the phone cannot regenerate the stub headers (Fase 2)')
         a = {o['source']: o['sha256'] for o in manifests[GAME_A]['objects']}
         b = {o['source']: o['sha256'] for o in manifests[GAME_B]['objects']}
         self.assertEqual(set(a), set(b))
