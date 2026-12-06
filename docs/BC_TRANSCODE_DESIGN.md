@@ -653,23 +653,29 @@ del juego (contador FPS de la app).
   (opciones: el decodificador del propio encoder vendoreado — no
   independiente —, o KTX-Software/libktx; decidir en la Fase 1 y
   documentarlo).
-- **Fase 4** (rendimiento, en Mali/Dimensity real): comparar (a) path RGBA8
-  CPU actual vs (b) transcode ETC2/ASTC, en un juego BC-pesado (a elegir en
-  la Fase 1, con su perfil). Medir: tiempo de subida, memoria de texturas,
-  framerate en una escena cargada. Gate: la transcodificación no debe
-  empeorar el framerate de forma inaceptable; si el encode en frío es lento,
-  la caché debe amortizarlo en el segundo arranque.
+- **Fase 4** (caché, medido en host, `tests/bench_bc_cache.py`, mismo host
+  que la Fase 3): por textura 1024×1024, decode CPU vs transcode en frío
+  (encode + guardado) vs transcode en caliente (carga de la caché):
+  BC1→ETC2 8.5 ms / 20.7 ms / 7.9 ms; BC3→ETC2 9.4 ms / 359.5 ms / 15.1 ms;
+  BC7→ASTC 19.1 ms / 332.8 ms / 15.0 ms; BC6H→ASTC HDR 204.9 ms / 1526 ms /
+  15.1 ms. La caché amortiza el encode en frío en el segundo arranque:
+  3× (BC1), 24× (BC3), 22× (BC7), 101× (BC6H); y la textura transcodificada
+  ocupa 4×–8× menos memoria que el decode RGBA8/RGBA16F. Gate cumplido en
+  host. El benchmark de framerate en Mali/Dimensity real sigue pendiente:
+  no hay tal dispositivo en este entorno (el Nova 10 es Adreno con BC
+  nativo); el procedimiento exacto está en `transcode-bc/fase4/NOTAS.md`.
 - **Fase 3** (medido en host, `tests/bench_bc_astc.py`, AMD EPYC 9D25 x86_64 AVX2, vCPU compartido):
   end-to-end `nvn_bc_transcode()` con `ASTCENC_PRE_FASTEST`: BC7 → ASTC LDR 4.5 µs/bloque (3.5 Mpx/s;
   una textura 1024×1024 cuesta ~300 ms); BC6H → ASTC HDR 22.6 µs/bloque (0.7 Mpx/s; 1024×1024 cuesta
   ~1.5 s). El decode bcdec es 0.3 µs/bloque (BC7) y 2.3–3.3 µs/bloque (BC6H): el encode domina. El alloc
   del contexto HDR cuesta ~53 ms la primera vez, una sola vez por perfil y por arranque. Son números de
   host, no del teléfono: el teléfono corre ARM64 NEON y sus números serán distintos; el benchmark en
-  dispositivo real es Fase 4. Mitigación del coste de BC6H: es una sola vez por subida (no por frame) y
-  la caché de la Fase 4 lo amortiza entre arranques; no hay preset más ligero que FASTEST.
+  dispositivo real sigue pendiente tras la Fase 4. Mitigación del coste de BC6H: es una sola vez por subida (no por frame) y
+  la caché de la Fase 4 lo amortiza entre arranques (medido en host: BC6H 1526 ms en frío, 15.1 ms en caliente); no hay preset más ligero que FASTEST.
 - Números de referencia (no del teléfono): etcpak ETC2 single-thread 356
   Mpx/s (Ryzen 7950X) / 101 Mpx/s (M3 Max); BC7 12.1 / 5.47 Mpx/s. Son
-  números de escritorio; en ARM64 no hay números hasta la Fase 4.
+  números de escritorio; en ARM64 sigue sin haber números (el benchmark de
+  dispositivo real está pendiente tras la Fase 4).
 
 ## 9. Qué cambia en cada fase (resumen)
 
@@ -690,9 +696,13 @@ del juego (contador FPS de la app).
   ASTC HDR no representa valores negativos (clamp a 0). Benchmark obligatorio hecho (§8):
   BC7 3.5 Mpx/s, BC6H 0.7 Mpx/s en host; mitigación, la caché de la Fase 4. Tests: roundtrip
   BC7/BC6H con decodificador independiente (texcomp ASTC/HDR), gating y fallback (25 tests).
-- **Fase 4** — Caché (hash de contenido + formato destino + versión del
-  encoder, en la carpeta de caché del paquete, reutilizando el patrón del
-  pipeline cache versionado) + benchmark en Mali/Dimensity real.
+- **Fase 4** — Caché hecha: `nvn_transcode_cache.{h,c}` (hash SHA-256 de
+  contenido + formato destino + versión del encoder, un archivo por entrada
+  en `$DM_ROOT/tex_transcode_cache/`, escritura atómica, tope 256 MB con
+  desalojo por mtime, kill-switch `DM_VK_NOPCACHE`), enganchada dentro de
+  `nvn_bc_transcode()`; benchmark de host hecho (§8): la caché amortiza el
+  encode en frío 3×–101× en el segundo arranque. El benchmark de framerate
+  en Mali/Dimensity real sigue pendiente (sin dispositivo aquí).
 - **Fase 5** — App y docs: el hint del toggle deja de decir que "todavía no
   cambia nada"; el predictor refleja el estado real (y su "ASTC primero"
   se revisa por formato, R1); README y `CONTRIBUTING.md` Path B dejan de
