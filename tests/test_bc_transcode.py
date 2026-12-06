@@ -33,6 +33,8 @@ TEX = ROOT / 'nxnative/dm/gfx/tex'
 ETCPAK = ROOT / 'nxnative/dm/third_party/etcpak'
 ASTCENC = ROOT / 'nxnative/dm/third_party/astcenc'
 TEXCOMP = ROOT / 'tests/texcomp'
+COMPAT = ROOT / 'nxnative/dm/android/compat'
+COMPAT_INC = COMPAT / 'include'   # CommonCrypto/CommonDigest.h (SHA-256) for the Fase 4 cache
 VK_CORE = ROOT / 'nxnative/dm/third_party/vulkan-headers/include/vulkan/vulkan_core.h'
 
 # NVN BC formats (nvn_bc.h: 0x41..0x50).
@@ -86,7 +88,8 @@ class BCTranscode(unittest.TestCase):
                            'int map_dst(int format, int has_astc, int has_etc2) { return (int)nvn_tex_transcode_dst(format, has_astc, has_etc2); }\n'
                            'int map_dst_bpb(int dst) { return nvn_tex_transcode_dst_bpb((enum nvn_tex_transcode_dst)dst); }\n'
                            'int dst_format(int dst, int fmt, int srgb) { return (int)tex_dst_format((enum nvn_tex_transcode_dst)dst, fmt, srgb); }\n')
-        c_srcs = [TEX / 'nvn_transcode.c', TEX / 'nvn_bc.c', TEX / 'nvn_deswizzle.c', TEX / '../nvn/nvn_tex.c',
+        c_srcs = [TEX / 'nvn_transcode.c', TEX / 'nvn_transcode_cache.c', COMPAT / 'sha256.c',
+                  TEX / 'nvn_bc.c', TEX / 'nvn_deswizzle.c', TEX / '../nvn/nvn_tex.c',
                   TEXCOMP / 'texcomp_etc2_decode.c', TEXCOMP / 'texcomp_astc_decode.c',
                   TEXCOMP / 'texcomp_astc_hdr.c', TEXCOMP / 'texcomp_astc.c',
                   TEXCOMP / 'texcomp_bc7.c', TEXCOMP / 'texcomp_bc6h.c', TEXCOMP / 'texcomp.c',
@@ -96,7 +99,8 @@ class BCTranscode(unittest.TestCase):
         objs = []
         for i, s in enumerate(c_srcs):
             o = tmp / f'c{i}.o'
-            subprocess.run(['cc', '-c', '-fPIC', '-O2', '-w', '-I', str(TEX), '-I', str(TEXCOMP), str(s), '-o', str(o)],
+            subprocess.run(['cc', '-c', '-fPIC', '-O2', '-w', '-I', str(TEX), '-I', str(TEXCOMP),
+                            '-I', str(COMPAT_INC), str(s), '-o', str(o)],
                            check=True, capture_output=True)
             objs.append(o)
         for i, s in enumerate(cpp_srcs):
