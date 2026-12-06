@@ -36,6 +36,9 @@ REPO = Path(__file__).resolve().parent.parent.parent
 # What the app needs from the repository: the pipeline and the engine. The desktop app's GUI (PySide6), the probes,
 # the tests and the documentation are not on the phone.
 KEEP = ['porter', 'nxnative']
+# The names are directories, not files: copy_tree skips a directory with one of these names (and everything under
+# it) but still copies a file with the same name. The 'ios' entry is for the upstream iOS directory
+# (nxnative/dm/ios/); the libc++ header `ios` (sysroot/usr/include/c++/v1/ios) shares the name and must travel.
 SKIP_DIRS = {'__pycache__', '.git', '.github', '.githooks', '.claude', '.idea', '.vscode', 'probes', 'tests', 'devtools',
              'packaging', 'docs', 'gui', 'ios', 'out', 'build', '.pytest_cache'}
 # The tool's own tree holds what a local build left behind (nx_extract's bin/ and obj/): the phone does not need it.
@@ -54,11 +57,23 @@ NUGET = [('LibHac', '0.19.0')]
 PROFILE_DIR = re.compile(r'^[0-9A-F]{16}$')
 
 
+def _skipped(rel: Path, skip, is_dir: bool) -> bool:
+    """Whether the path is inside a skipped directory, or is one itself.
+
+    The skip names are directories: only a directory's own name (and the
+    directories above it) counts. A file with a skipped name is still copied —
+    the libc++ header `ios` (sysroot/usr/include/c++/v1/ios) was lost because
+    the name was meant for the upstream iOS directory (nxnative/dm/ios/) and
+    the old rule skipped any path with that component."""
+    parts = rel.parts if is_dir else rel.parts[:-1]
+    return any(part in skip for part in parts)
+
+
 def copy_tree(src: Path, dst: Path, skip=SKIP_DIRS):
     """Copies a tree, leaving out what the phone does not need"""
     for p in sorted(src.rglob('*')):
         rel = p.relative_to(src)
-        if any(part in skip for part in rel.parts): continue
+        if _skipped(rel, skip, p.is_dir()): continue
         if in_profile_dir(rel): continue   # the game profiles: the player imports them (porter profiles import), the app does not carry them
         if p.name in SKIP_FILES or p.name in SKIP_SOURCES or p.name.endswith(('.pyc', '.apk', '.dmsv', '.spv', '.pdb')): continue   # the debug symbols carry the build machine's paths
         target = dst / rel
@@ -667,7 +682,7 @@ def _tree_listing(root: Path, skip):
         return out
     for p in sorted(root.rglob('*')):
         rel = p.relative_to(root)
-        if any(part in skip for part in rel.parts):
+        if _skipped(rel, skip, p.is_dir()):
             continue
         if in_profile_dir(rel):
             continue
