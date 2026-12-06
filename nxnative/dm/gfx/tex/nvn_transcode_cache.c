@@ -167,6 +167,12 @@ static void file_mtime(const struct stat *st, time_t *sec, long *nsec) {
 #if defined(__APPLE__)
     *sec = st->st_mtimespec.tv_sec;
     *nsec = (long)st->st_mtimespec.tv_nsec;
+#elif defined(_WIN32)
+    // MinGW's struct stat has no st_mtim (seconds only), so on Windows
+    // the eviction order is second-granular; the eviction test spaces its
+    // stores out on Windows for that reason.
+    *sec = st->st_mtime;
+    *nsec = 0;
 #else
     *sec = st->st_mtim.tv_sec;
     *nsec = (long)st->st_mtim.tv_nsec;
