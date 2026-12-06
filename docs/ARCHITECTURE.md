@@ -42,6 +42,60 @@ image view keeps the texture's format and alpha mapping.
 Texture transfers use the logical texture format: equal-format copies preserve
 bytes, sRGB MSAA resolves use a matching-format temporary image before copying
 into shared backing, and blits use logical-format temporaries where needed.
+
+### BC texture transcode
+
+On a GPU without BC texture compression (Mali, PowerVR, Xclipse without BC),
+a BC texture would decode on the CPU to an uncompressed image (4 to 8 times
+the memory). With the per-game port option **Transcode BC textures**, the host
+transcodes the BC blocks to a compressed destination at upload instead, and
+the image stays compressed. The design, the per-format mapping and the
+benchmarks live in [BC_TRANSCODE_DESIGN.md](BC_TRANSCODE_DESIGN.md); this
+section is the map of the code.
+
+- **The request.** The port records it, per title ID, as
+  `DM_VK_TEX_TRANSCODE=1` in the pack's `env.txt` (`porter/phone_port.py`,
+  `texture_env()`; only for a game that renders with NVN, only when the
+  player asked for it). The host reads `env.txt` at launch
+  (`front_android.c`, `env_file()`); the row is a normal `porter`/`start`
+  row in `nxnative/dm/settings.tsv`. The app's per-game switch is
+  `GameConfig.textureTranscode`; the detail page predicts the destination
+  from the system driver's probe (`TextureTranscodePolicy`), but the host
+  decides again at run time from the ACTIVE driver (system or Turnip).
+- **The mapping, per format** (`nxnative/dm/gfx/tex/nvn_transcode.h`,
+  `nvn_tex_transcode_dst()`): BC7 and BC6H go to ASTC 4x4, BC1 RGB, BC2,
+  BC3, BC4 UNORM and BC5 UNORM go to ETC2 or EAC, and BC1 with alpha
+  (RGBA) and BC4/BC5 signed (SNORM) have no destination and still decode
+  on the CPU. The destination keeps the source's bytes per block, so a
+  transcoded texture can still be drawn into (the old "ASTC first for
+  everything" rule is gone: it broke 8-byte BC textures).
+- **The gate** (`nxnative/dm/android/gfx_vk_tex.c`, `tex_transcode_dst_for()`):
+  the setting on, no BC on the device, the destination supported by the
+  driver (sampled + transfer-destination, checked once per format), and
+  BC6H additionally needs `textureCompressionASTC_HDR`. A format with no
+  destination, or a destination the driver cannot sample, falls back to
+  the CPU decode: the fallback is never removed, and `DM_VK_X_BC_CPU=1`
+  still forces it. The transcode happens in `vk_fmt()` (the image is
+  created with the destination format) and in `pkg_upload_()` /
+  `copy_b2t()` (the deswizzled BC blocks become destination blocks through
+  `nvn_bc_transcode()`); per block the BC data is decoded to 16 RGBA
+  texels on the stack and re-encoded, with no full-image RGBA buffer.
+- **The encoders** (`nxnative/dm/third_party/`): etcpak for ETC2/EAC,
+  astcenc 6.0.0 for ASTC (LDR, LDR_SRGB and HDR profiles), both permissive
+  license, recorded in `THIRD_PARTY_NOTICES.md`. ASTC HDR cannot represent
+  negative texel values (astcenc clamps them to 0).
+- **The cache** (`nxnative/dm/gfx/tex/nvn_transcode_cache.{h,c}`): one file
+  per whole texture under `$DM_ROOT/tex_transcode_cache/`, keyed by a
+  SHA-256 over the format, the destination, the dimensions and the source
+  blocks, with a 104-byte header that validates everything on load
+  (magic, schema, encoder version, digests). Stores are atomic
+  (temporary file + fsync + rename); the cache is capped at 256 MB with
+  eviction of the oldest entries, and `DM_VK_NOPCACHE=1` turns it off.
+  The first boot of a texture pays the encode; the second loads it from
+  disk (host benchmark: 3x–101x faster per texture, 4x–8x less memory
+  than the CPU decode). No framerate benchmark on a real Mali/Dimensity
+  device exists yet.
+
 Temporaries use the image memory pool (or its dedicated allocation path) and retire
 after submission completion. Unavailable temporary storage diagnoses and skips
 the transfer; device loss reported by image creation or binding remains fatal. Full clears of shared backing use the format override

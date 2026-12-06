@@ -73,7 +73,10 @@ The step-by-step guide, with the commands, the failure catalogue and what a fini
 What you need:
 
 - An Android 8.0+ phone whose GPU reads BC-compressed textures: **Adreno** (Snapdragon) or **Xclipse**
-  (Exynos 2200 and later). Mali and PowerVR do not.
+  (Exynos 2200 and later). Mali and PowerVR do not read BC natively: on those, turn on **Transcode BC
+  textures** when you port (Builds, port options) and the host transcodes BC textures to ASTC or ETC2
+  while playing instead of decoding them on the CPU; without it they still decode on the CPU, slower
+  and with more memory.
 - About 1.5 GB free, plus the game's own files.
 - The game's own files and your own `prod.keys`, dumped from your own Switch. Keep them out of the
   repository (`.gamedump/<App>/` inside the checkout is git-ignored and is the convention here, or any

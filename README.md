@@ -86,7 +86,7 @@ El driver con el que corre un juego se elige en las opciones de ejecución de su
 - **Android 8.0 (API 26) o más nuevo.**
 - **1,5 GB libres para empezar:** la APK pesa unos 272 MB, el entorno descomprimido en el primer arranque unos 700 MB, más tus archivos de juego y los paquetes de datos.
 - **Una GPU que lea texturas comprimidas BC:** la app se desarrolla y se prueba en Qualcomm **Adreno** (Snapdragon); el dispositivo de prueba es un Lenovo Legion Y700 (Snapdragon 8 Elite, Adreno 830). Xclipse (Exynos 2200 en adelante) también debería leer texturas BC, pero no se probó ningún dispositivo Xclipse.
-- **Otras GPU (Mali/Immortalis en Dimensity, PowerVR):** sin probar. No leen texturas BC, así que el runtime las decodifica en el CPU: más lento y con más memoria. La herramienta de escritorio todavía las rechaza por nombre al instalar; la ruta del teléfono no. Probalo vos: si un juego corre, contanos en qué dispositivo.
+- **Otras GPU (Mali/Immortalis en Dimensity, PowerVR):** sin probar. No leen texturas BC, así que sin la opción de transcodificación el runtime las decodifica en el CPU: más lento y con más memoria. Con la opción **Transcodificar texturas BC** prendida al portar, el host transcodifica las texturas BC a ASTC o ETC2 al jugar (BC7 y BC6H a ASTC, BC1–BC5 a ETC2 o EAC) en vez de decodificarlas por CPU; BC1 con alfa y BC4/BC5 con signo se siguen decodificando por CPU. La herramienta de escritorio todavía las rechaza por nombre al instalar; la ruta del teléfono no. Probalo vos: si un juego corre, contanos en qué dispositivo.
 
 ### ARM Linux
 
@@ -204,7 +204,7 @@ Esto es lo que cambió este fork respecto al proyecto original. Todo lo demás, 
 
 - **Nombre nuevo: Switch One, con el eslogan NATIVE** en letras pequeñas abajo, en menta. El nombre de la app era `nx2arm`.
 - **Paquete nuevo: `com.huevoman77.switchone`.** La app se instala como una app aparte y no pisa la nx2Arm original. Ojo: arranca vacía, hay que hacer la configuración inicial y descomprimir el entorno de nuevo; los datos de la app vieja no se heredan.
-- **Traducción completa a español latino: 1569 cadenas** de la app, más el lanzador. Nada de vosotros ni de vos: ustedes, neutro. El idioma de la app se cambia en Ajustes; el idioma de cada juego se elige en su página de detalle.
+- **Traducción completa a español latino: 1570 cadenas** de la app, más el lanzador. Nada de vosotros ni de vos: ustedes, neutro. El idioma de la app se cambia en Ajustes; el idioma de cada juego se elige en su página de detalle.
 - **Interfaz propia:** fondo índigo casi negro `#0A0A1E` con aurora animada en cian `#22D3EE` y violeta `#8B5CF6`, paneles en índigo `#181830`, acento principal en menta `#72F1AF` y dorado `#EECB6C` del icono.
 - **Logo visible en la interfaz:** el "1" de Switch One mide 40dp en la cabecera principal y 56dp en la configuración inicial, junto a Switch One + NATIVE.
 - **Link de GitHub en la app:** [https://github.com/HUEVOMAN77](https://github.com/HUEVOMAN77) está en Ajustes > Acerca de, última fila, en la esquina inferior derecha. Al tocarlo se abre el perfil en el navegador.

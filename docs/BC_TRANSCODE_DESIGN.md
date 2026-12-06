@@ -238,16 +238,20 @@ puede probar en un Adreno sin un Mali (R9, §8).
 ### 1.8 El lado de la app (ya existe, no se toca en la Fase 0)
 
 - Predictor: `TextureTranscodePolicy.decide()` (`android/app/src/main/java/
-  com/nx/android/domain/TextureTranscodePolicy.kt`): ASTC primero, ETC2 de
-  reserva; sin medir no decide (`null` = "no comprobado"). El documento
-  advierte: es la decisión del host la que vale (con el controlador ACTIVO,
-  sistema o Turnip); la sonda solo mide el del sistema.
-- Strings (`values-es/strings.xml:1592-1599`, `values/strings.xml:1556-1563`):
-  `tex_predict_astc`, `tex_predict_etc2`, `tex_predict_off_bc`,
-  `tex_predict_off_gl`, `tex_predict_off_none`, `tex_predict_off_unknown`,
-  `tex_transcode_allow` y `tex_transcode_allow_hint` ("Todavía no cambia
-  nada: el host no tiene transcodificador, así que las texturas se siguen
-  decodificando por CPU hasta que llegue"). La Fase 5 actualiza el hint.
+  com/nx/android/domain/TextureTranscodePolicy.kt`): el destino se decide
+  POR FAMILIA DE FORMATOS (Fase 5, R1): BC7/BC6H a ASTC, BC1–BC5 a ETC2 o
+  EAC, MIXED cuando el controlador tiene ASTC y ETC2; sin medir no decide
+  (`null` = "no comprobado"). BC6H exige ASTC HDR, que la sonda de la app
+  no mide: el host lo comprueba al arrancar. El documento advierte: es la
+  decisión del host la que vale (con el controlador ACTIVO, sistema o
+  Turnip); la sonda solo mide el del sistema.
+- Strings (`values-es/strings.xml:1592-1600`, `values/strings.xml:1556-1564`,
+  `values-zh/strings.xml:1532-1540`): `tex_predict_astc`,
+  `tex_predict_etc2`, `tex_predict_mixed` (nueva, Fase 5),
+  `tex_predict_off_bc`, `tex_predict_off_gl`, `tex_predict_off_none`,
+  `tex_predict_off_unknown`, `tex_transcode_allow` y
+  `tex_transcode_allow_hint` (dice el mapeo por formato, la primera vez
+  más lenta y la caché en disco desde la Fase 5).
 - El portador escribe `DM_VK_TEX_TRANSCODE=1` en `env.txt` solo con el
   toggle activo y solo para juegos NVN (`porter/phone_port.py:488-499`
   `texture_env()`; `:516`). El chequeo fail-fast de porteo lo valida
@@ -703,13 +707,20 @@ del juego (contador FPS de la app).
   `nvn_bc_transcode()`; benchmark de host hecho (§8): la caché amortiza el
   encode en frío 3×–101× en el segundo arranque. El benchmark de framerate
   en Mali/Dimensity real sigue pendiente (sin dispositivo aquí).
-- **Fase 5** — App y docs: el hint del toggle deja de decir que "todavía no
-  cambia nada"; el predictor refleja el estado real (y su "ASTC primero"
-  se revisa por formato, R1); README y `CONTRIBUTING.md` Path B dejan de
-  decir "Mali/PowerVR no" como limitación absoluta (el Path B también lo
-  dice hoy: "Mali and PowerVR do not"); `docs/ARCHITECTURE.md` documenta el
+- **Fase 5** — App y docs. Hecha: el interruptor de Builds deja de ser
+  inerte (sale de `InertControls.ALL`: el host transcodifica desde las
+  Fases 1–4) y su hint dice lo que el host hace hoy (mapeo por formato,
+  primera vez más lenta, caché en disco); el predictor refleja el estado
+  real y su "ASTC primero" se revisa por formato (R1): la decisión es por
+  familia — BC7/BC6H a ASTC, BC1–BC5 a ETC2 o EAC, MIXED cuando el
+  controlador tiene los dos — y documenta que BC6H exige ASTC HDR, que la
+  sonda de la app no mide; README y `CONTRIBUTING.md` Path B dejan de
+  decir "Mali/PowerVR no" como limitación absoluta (con el toggle, el host
+  transcodifica en Mali/PowerVR); `docs/ARCHITECTURE.md` documenta el
   transcoder, el mapeo, el gating, la caché y el fallback; tests del
-  cableado toggle→env.txt→host→transcode.
+  cableado toggle→env.txt→host→transcode (`tests/test_transcode_wiring.py`).
+  Sin medir en teléfono real: el benchmark de framerate en Mali/Dimensity
+  sigue pendiente.
 
 ## 10. Fuentes leídas para esta nota
 

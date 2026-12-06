@@ -1,13 +1,16 @@
 // BC -> ETC2/EAC/ASTC block transcode: the contract and the seam.
 //
-// The host today has no transcoder. When a device has no BC texture
-// compression, nxnative/dm/android/gfx_vk_tex.c decodes every BC texture on
-// the CPU to an uncompressed image ("4 to 8 times the memory", gfx_vk_tex.c
-// :130-131) with nvn_bc_decode() (nvn_bc.h: bcdec, one 4x4 block at a time).
-// That is the path this item replaces: a BC block should be transcoded to
-// an ETC2/EAC block and uploaded compressed, never decoded to RGBA.
+// The host transcodes BC textures on devices without BC texture
+// compression (Fases 1-4 of the transcode mission): when the pack asks for
+// it (DM_VK_TEX_TRANSCODE=1 in env.txt) and the device has no BC,
+// nxnative/dm/android/gfx_vk_tex.c transcodes every BC texture to its
+// destination format at upload instead of decoding it on the CPU to an
+// uncompressed image ("4 to 8 times the memory", gfx_vk_tex.c :130-131).
+// The CPU decode (nvn_bc_decode(), nvn_bc.h: bcdec, one 4x4 block at a
+// time) stays as the fallback for formats with no destination and when the
+// setting is off, and DM_VK_X_BC_CPU=1 still forces it.
 //
-// What exists here (Fase 1):
+// What exists here (Fases 1-4):
 //   - the destination choice, as a pure function
 //     (nvn_tex_transcode_dst): which ETC2/EAC/ASTC block a BC format goes
 //     to on this device, chosen PER FORMAT so the destination keeps the
@@ -17,8 +20,10 @@
 //     same block size (gfx_vk_tex.c bc_standin_ok / block_view).
 //   - the transcode entry point (nvn_bc_transcode), with the same shape as
 //     nvn_bc_decode() plus the destination, so the call site is a drop-in.
-//     It is defined in nvn_transcode.c and calls the vendored encoder
-//     through dm_etc2_encode_block() below.
+//     It is defined in nvn_transcode.c and calls the vendored encoders
+//     through dm_etc2_encode_block() and dm_astc_encode_block_*() below.
+//     Since Fase 4 it consults the whole-texture disk cache first
+//     (nvn_transcode_cache.h).
 //
 // Per-block flow (honest note, Fase 1): no candidate encoder transcodes
 // BC endpoints straight to ETC2 endpoints. Each 4x4 block is decoded with
