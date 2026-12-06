@@ -248,7 +248,7 @@ class Options(pipeline.Options):
     app: bool = False                  # the nx2android app's mode: no APK and no install — the pack carries the host, the drivers and the icon; the app runs the game itself
     low_mem: bool = False               # a phone with little memory free: the shader translation runs with at most two workers (the number follows the memory the device has free anyway; this caps it): slower, but a phone with little memory free survives the build
     allow_damaged: bool = False         # a damaged NSP (files failing the NCA's hash check): nx_extract writes those files as read instead of stopping (it does not repair them; the game may fail when played)
-    texture_transcode: bool = False    # transcode BC textures to ASTC or ETC2 instead of decoding them on the CPU: the pack asks the host (DM_VK_TEX_TRANSCODE=1 in env.txt) and the host picks the format from the ACTIVE driver's features at run time (ASTC first, ETC2 if there is no ASTC). Only a game that renders with NVN can use it; an OpenGL game uses the device's own driver for its textures. It changes nothing yet: the host has no transcoder (nxnative/dm/gfx/tex/nvn_transcode.h is the seam), so BC still decodes on the CPU until one lands
+    texture_transcode: bool = False    # transcode BC textures instead of decoding them on the CPU: the pack asks the host (DM_VK_TEX_TRANSCODE=1 in env.txt) and the host picks the destination per format from the ACTIVE driver's features at run time (BC7 and BC6H to ASTC, BC1-BC5 to ETC2 or EAC; BC1 with alpha and signed BC4/BC5 still decode on the CPU). Only a game that renders with NVN can use it; an OpenGL game uses the device's own driver for its textures. The host transcodes since the transcode mission (Fases 1-4), with an on-disk cache since Fase 4
     vulkan_driver_dir: Path = None     # a folder of arm64 Vulkan drivers: the pack carries them all and the game's configuration panel lets the player pick one
 
 
@@ -488,14 +488,15 @@ class PhonePort(pipeline.Port):
         """The BC texture request for the pack's env.txt (DM_VK_TEX_TRANSCODE=1): only when the player asked for it, and only for a game that
         renders with NVN. The porter does NOT transcode here: the game's textures live inside its own RomFS archives (BNTX, GFPAK, Unreal
         paks, ...), which no generic step of the porter opens, so there is nothing to transcode at port time. What the pack records is the
-        request, per title ID: the host reads it at run time and, once its transcoder lands (nxnative/dm/gfx/tex/nvn_transcode.h), transcodes
-        BC blocks to ASTC or ETC2 blocks at upload instead of decoding them on the CPU. A game that renders with OpenGL uses the device's own
-        driver for its textures, so the request does not apply there. Returns the env.txt rows (one or none)."""
+        request, per title ID: the host reads it at run time and transcodes BC blocks to ASTC or ETC2/EAC blocks at upload instead of
+        decoding them on the CPU (nxnative/dm/gfx/tex/nvn_transcode.h; the destination is per format: BC7 and BC6H to ASTC, BC1-BC5 to
+        ETC2 or EAC). A game that renders with OpenGL uses the device's own driver for its textures, so the request does not apply there.
+        Returns the env.txt rows (one or none)."""
         if not self.o.texture_transcode: return []
         if getattr(self, 'gl', False):
             say(f"{self.app_name} renders with OpenGL: the BC texture request does not apply (the device's own driver handles the textures)")
             return []
-        say(f'{self.app_name} renders with NVN: the pack asks the host to transcode BC textures (DM_VK_TEX_TRANSCODE=1 in env.txt); the host applies it once its transcoder lands, until then BC still decodes on the CPU')
+        say(f'{self.app_name} renders with NVN: the pack asks the host to transcode BC textures (DM_VK_TEX_TRANSCODE=1 in env.txt); the host transcodes them at upload (BC7/BC6H to ASTC, BC1-BC5 to ETC2 or EAC), with an on-disk cache from the second boot')
         return ['DM_VK_TEX_TRANSCODE=1']
 
     def check_env_early(self):
