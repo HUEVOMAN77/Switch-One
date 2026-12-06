@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Traducción a español latino neutro (ustedes, sin vosotros, sin vos).
-     Total: 1569 cadenas (1569 en inglés y 1569 en español).
+     Total: 1570 cadenas (1570 en inglés y 1570 en español).
      Fuente: android/app/src/main/res/values/strings.xml (rama arm).
      Las claves, los placeholders (%1$s / %1$d) y los escapes se
      conservaron tal como están en el original en inglés. -->
@@ -1589,14 +1589,15 @@
     <!-- Rendimiento: 5 items (arm @ b0d7e6fe + 46 claves nuevas). -->
     <!-- Item 1 (texturas BC): 9 claves nuevas. -->
     <string name="devcap_probe_feat_etc2">Compresión de texturas ETC2</string>
-    <string name="tex_predict_astc">Texturas BC: sin compresión nativa, el destino es ASTC</string>
-    <string name="tex_predict_etc2">Texturas BC: sin compresión nativa, el destino es ETC2</string>
+    <string name="tex_predict_astc">Texturas BC: BC7 a ASTC (BC6H solo si hay ASTC HDR); BC1-BC5 por CPU</string>
+    <string name="tex_predict_etc2">Texturas BC: BC1-BC5 a ETC2 o EAC; BC7 y BC6H por CPU</string>
+    <string name="tex_predict_mixed">Texturas BC: BC7 a ASTC (BC6H solo si hay ASTC HDR) y BC1-BC5 a ETC2 o EAC</string>
     <string name="tex_predict_off_bc">Texturas BC: compresión nativa, no hace falta transcodificar</string>
     <string name="tex_predict_off_gl">Texturas: este juego dibuja con OpenGL, el controlador del teléfono las maneja</string>
     <string name="tex_predict_off_none">Texturas BC: sin BC, ASTC ni ETC2, se sigue decodificando por CPU</string>
     <string name="tex_predict_off_unknown">Texturas BC: sin medir, no hay destino decidido</string>
     <string name="tex_transcode_allow">Transcodificar texturas BC (GPUs sin BC)</string>
-    <string name="tex_transcode_allow_hint">Solo para juegos que dibujan con NVN y solo en GPUs sin compresión BC (Mali, PowerVR, Xclipse): el paquete guarda el pedido y el host transcodifica las texturas BC a ASTC o ETC2 al jugar, en vez de decodificarlas por CPU. Todavía no cambia nada: el host no tiene transcodificador, así que las texturas se siguen decodificando por CPU hasta que llegue. Al apagarlo, o al volver a portar sin él, el pedido se quita.</string>
+    <string name="tex_transcode_allow_hint">Solo para juegos que dibujan con NVN y solo en GPUs sin compresión BC (Mali, PowerVR, Xclipse): el paquete guarda el pedido y el host transcodifica las texturas BC al jugar, en vez de decodificarlas por CPU: BC7 y BC6H van a ASTC (BC6H solo si el controlador tiene ASTC HDR), BC1-BC5 van a ETC2 o EAC, y BC1 con alfa y BC4/BC5 con signo se siguen decodificando por CPU. La primera vez cada textura tarda más y la segunda sale de la caché en disco. Al apagarlo, o al volver a portar sin él, el pedido se quita.</string>
     <!-- Item 2 (precache shaders): 2 claves nuevas. -->
     <string name="set_precache_note">Al terminar un porteo, el juego queda en precalentar sus sombreadores al inicio, para que la segunda vez vaya con menos tirones. Apagarlo deja los porteos nuevos como antes; por juego es el ajuste de Sombreadores en el detalle.</string>
     <string name="set_precache_title">Precalentar sombreadores al portar</string>

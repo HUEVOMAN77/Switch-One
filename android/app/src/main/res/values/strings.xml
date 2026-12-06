@@ -1553,14 +1553,15 @@
     <!-- Rendimiento: 5 items (arm @ b0d7e6fe + 46 claves nuevas). -->
     <!-- Item 1 (texturas BC): 9 claves nuevas. -->
     <string name="devcap_probe_feat_etc2">ETC2 texture compression</string>
-    <string name="tex_predict_astc">BC textures: no native compression, the target is ASTC</string>
-    <string name="tex_predict_etc2">BC textures: no native compression, the target is ETC2</string>
+    <string name="tex_predict_astc">BC textures: BC7 to ASTC (BC6H only with ASTC HDR); BC1-BC5 still on the CPU</string>
+    <string name="tex_predict_etc2">BC textures: BC1-BC5 to ETC2 or EAC; BC7 and BC6H still on the CPU</string>
+    <string name="tex_predict_mixed">BC textures: BC7 to ASTC (BC6H only with ASTC HDR) and BC1-BC5 to ETC2 or EAC</string>
     <string name="tex_predict_off_bc">BC textures: native compression, no transcoding needed</string>
     <string name="tex_predict_off_gl">Textures: this game renders with OpenGL, the phone driver handles them</string>
     <string name="tex_predict_off_none">BC textures: no BC, ASTC or ETC2, still decoded on the CPU</string>
     <string name="tex_predict_off_unknown">BC textures: not measured yet, no target decided</string>
     <string name="tex_transcode_allow">Transcode BC textures (GPUs without BC)</string>
-    <string name="tex_transcode_allow_hint">Only for games that render with NVN, and only on GPUs without BC compression (Mali, PowerVR, Xclipse): the pack records the request and the host transcodes BC textures to ASTC or ETC2 while playing, instead of decoding them on the CPU. It changes nothing yet: the host has no transcoder, so textures still decode on the CPU until one lands. Turning it off, or porting again without it, removes the request.</string>
+    <string name="tex_transcode_allow_hint">Only for games that render with NVN, and only on GPUs without BC compression (Mali, PowerVR, Xclipse): the pack records the request and the host transcodes BC textures while playing, instead of decoding them on the CPU: BC7 and BC6H go to ASTC (BC6H only when the driver has ASTC HDR), BC1-BC5 go to ETC2 or EAC, and BC1 with alpha and signed BC4/BC5 still decode on the CPU. The first time each texture takes longer and the second time it comes from the on-disk cache. Turning it off, or porting again without it, removes the request.</string>
     <!-- Item 2 (precache shaders): 2 claves nuevas. -->
     <string name="set_precache_note">After a port finishes, the game is set to warm up its shaders at launch, so the second run stutters less. Turning it off leaves new ports as they were; per game it is the Shaders setting in the game detail.</string>
     <string name="set_precache_title">Warm up shaders after porting</string>
