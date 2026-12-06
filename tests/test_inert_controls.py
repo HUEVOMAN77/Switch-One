@@ -143,10 +143,11 @@ class BuildsWiring(unittest.TestCase):
         self.assertNotIn('InertControls.TEX_TRANSCODE', text,
                          'el interruptor ya no pasa por InertControls')
         self.assertNotIn('texTranscodeEnabled', text)
-        self.assertIn(
-            'ConfigRow(stringResource(R.string.tex_transcode_allow), cfg.textureTranscode)',
-            text)
-        # La casilla sigue guardando: el onChange no se tocó
+        self.assertRegex(
+            text,
+            r'ConfigRow\(stringResource\(R\.string\.tex_transcode_allow\),\s*'
+            r'cfg\.textureTranscode,\s*onChange\s*=')
+        # La casilla sigue guardando: el onChange guarda
         # (lib.setConfig sigue ahí).
         self.assertIn('lib.setConfig(f, cfg)', text)
 
