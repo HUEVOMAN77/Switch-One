@@ -9,6 +9,8 @@ import androidx.lifecycle.viewModelScope
 
 import dagger.hilt.android.lifecycle.HiltViewModel
 
+import com.nx.android.R
+import com.nx.android.data.AppLocale
 import com.nx.android.data.FpsPinSettings
 
 import com.nx.android.data.Gamespec
@@ -23,6 +25,7 @@ import com.nx.android.data.ModSearchNotifier
 
 import com.nx.android.data.ModStore
 
+import com.nx.android.data.PortRunner
 import com.nx.android.data.ProfileUpdateHttpClient
 
 import com.nx.android.data.playback.GameTechnicalProfileApplier
@@ -40,6 +43,8 @@ import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.GameProfilePreset
 
 import com.nx.android.domain.GameTechnicalProfile
+import com.nx.android.domain.environment.EnvironmentSetup
+import com.nx.android.domain.environment.GuestProcessLauncher
 
 import com.nx.android.domain.MemoryCheck
 
@@ -148,9 +153,20 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 
 /** Only the small, restorable identity of the open detail panel belongs in its ViewModel. */
+
+/** Jugar sin portear (Fase 3): el plan del siguiente reintento de un juego con perfil automático (porter profiles retry --json): qué fila de la
+ *  tabla de fallos coincidió, qué dice, y el paso (espacio extra para el próximo port, o nada que cambiar en el perfil). */
+data class AutoProfilePlan(
+    val matched: String?,
+    val reason: String,
+    val aliasHeadroomGb: Int?,
+    val rePort: Boolean,
+    val gameKey: String?,
+)
 
 data class GameDetailUiState(
 
@@ -213,6 +229,16 @@ data class GameDetailUiState(
     /** Los informes guardados de las pruebas de este juego (Fase 5 de
      *  "Fases 1 a 10"): los últimos primero, como mucho 3 por preajuste. */
     val compatTestReports: List<CompatTestReport> = emptyList(),
+
+    /** Jugar sin portear (Fase 3): el plan del siguiente reintento (null
+     *  hasta que el jugador lo pide), el último primer arranque
+     *  registrado ('started' | 'black' | 'closed', null hasta que el
+     *  jugador contesta), y el perfil exportado para compartir (null
+     *  hasta que la exportación termina; exportFailed cuando falló). */
+    val autoProfilePlan: AutoProfilePlan? = null,
+    val autoProfileLastAttempt: String? = null,
+    val autoProfileExportPath: String? = null,
+    val autoProfileExportFailed: Boolean = false,
 
     /** La actualización de perfiles de este juego (Fase 7 de "Fases 1 a
      *  10", Parte A): la versión actual y la anterior, el estado, cuándo
@@ -387,6 +413,14 @@ class GameDetailViewModel @Inject constructor(
 
     private val audioErrorRepository: AudioErrorRepository =
         AudioErrorRepository.inMemory(),
+
+    /** Jugar sin portear (Fase 3): el perfil automático corre el porter en
+     *  el teléfono (intento, reintento, exportar) con el mismo PortRunner
+     *  que los chequeos del entorno; Hilt ya provee los tres (EnvCheckState
+     *  los recibe igual). */
+    private val environmentSetup: EnvironmentSetup,
+    private val guestLauncher: GuestProcessLauncher,
+    private val locale: AppLocale,
 
 ) : ViewModel() {
 
@@ -1053,6 +1087,56 @@ menuButton, movieFast, value)
         val titleId = mutableUiState.value.titleId ?: return
         compatTestRepository.clearReports(titleId)
         mutableUiState.value = mutableUiState.value.copy(compatTestReports = emptyList())
+    }
+
+    // ---- Perfil automático (Jugar sin portear, Fase 3) ----
+
+    /** Registra el primer arranque de este juego (arrancó / negro / se cerró) en attempts/ del dir del perfil. */
+    fun recordAttempt(profileDir: String, result: String, logFile: String?, aliasHeadroom: Int) {
+        PortRunner(environmentSetup, guestLauncher, locale::str) { _ -> }
+            .recordAttempt(profileDir, result, logFile, aliasHeadroom) { code ->
+                // Un intento nuevo deja sin efecto el plan anterior: el reintento se pide otra vez, con este intento.
+                if (code == 0) mutableUiState.value = mutableUiState.value.copy(
+                    autoProfileLastAttempt = result, autoProfilePlan = null)
+            }
+    }
+
+    /** Pide el plan del siguiente reintento (porter profiles retry --json): la tabla de fallos ya aplicó el paso del
+     *  perfil en el disco (una clave de textura) o dice el espacio extra para el próximo port; el plan queda en el
+     *  estado para que la pantalla lo enseñe y ofrezca portar de nuevo. */
+    fun retryProfile(profileDir: String, logFile: String?, aliasHeadroom: Int) {
+        val buf = StringBuilder()
+        PortRunner(environmentSetup, guestLauncher, locale::str) { line -> buf.appendLine(line) }
+            .retryProfile(profileDir, logFile, aliasHeadroom) { code ->
+                val plan = if (code == 0) runCatching { JSONObject(buf.toString()) }.getOrNull()?.let { json ->
+                    val step = json.optJSONObject("step")
+                    AutoProfilePlan(
+                        matched = json.optString("matched").takeIf { it.isNotEmpty() },
+                        reason = json.optString("reason"),
+                        aliasHeadroomGb = step?.optInt("alias_headroom_gb", -1)?.takeIf { it >= 0 },
+                        rePort = step?.optBoolean("re-port", false) ?: false,
+                        gameKey = step?.optJSONArray("game_key")?.let { arr ->
+                            if (arr.length() >= 1) arr.optString(0) else null
+                        },
+                    )
+                } else AutoProfilePlan(null, locale.str(R.string.autoprofile_retry_failed), null, false, null)
+                mutableUiState.value = mutableUiState.value.copy(autoProfilePlan = plan)
+            }
+    }
+
+    /** Exporta el perfil de este juego (game.tsv, encuesta, intentos) como un zip que profiles import lee de vuelta. */
+    fun exportProfile(profileDir: String, outZip: String) {
+        PortRunner(environmentSetup, guestLauncher, locale::str) { _ -> }
+            .exportProfile(profileDir, outZip) { code ->
+                mutableUiState.value = mutableUiState.value.copy(
+                    autoProfileExportPath = if (code == 0) outZip else null,
+                    autoProfileExportFailed = code != 0,
+                )
+            }
+    }
+
+    fun dismissAutoProfileExport() {
+        mutableUiState.value = mutableUiState.value.copy(autoProfileExportPath = null, autoProfileExportFailed = false)
     }
 
     // ---- Actualización de perfiles (Fase 7 de "Fases 1 a 10", Parte A) ----

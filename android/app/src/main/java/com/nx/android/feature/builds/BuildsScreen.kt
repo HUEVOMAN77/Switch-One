@@ -475,8 +475,17 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
                     onChange = { cfg = cfg.copy(touch = it); lib.setConfig(f, cfg) })
                 ConfigRow(stringResource(R.string.builds_60fps), cfg.fps60,
                     onChange = { cfg = cfg.copy(fps60 = it); lib.setConfig(f, cfg) })
-                ConfigRow(stringResource(R.string.builds_experimental), cfg.experimental,
-                    onChange = { cfg = cfg.copy(experimental = it); lib.setConfig(f, cfg) })
+                // Jugar sin portear (Fase 3): para un juego sin perfil el port experimental no es una opción que el jugador
+                // elija — el porter lo hace así siempre (BuildOptions.withExperimental lo marca solo) — así que la casilla se
+                // sustituye por la etiqueta «Perfil automático (experimental)» y lo que la encuesta adivinó.
+                if (info?.experimental == true) {
+                    Text(stringResource(R.string.autoprofile_label),
+                        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Hint(stringResource(R.string.autoprofile_game_hint), size = 11.sp)
+                } else {
+                    ConfigRow(stringResource(R.string.builds_experimental), cfg.experimental,
+                        onChange = { cfg = cfg.copy(experimental = it); lib.setConfig(f, cfg) })
+                }
                 ConfigRow(stringResource(R.string.damaged_allow), cfg.allowDamaged,
                     onChange = { cfg = cfg.copy(allowDamaged = it); lib.setConfig(f, cfg) })
                 Hint(stringResource(R.string.damaged_allow_hint), size = 11.sp)

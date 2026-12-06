@@ -134,6 +134,44 @@ class PortRunner(
     }
 
     /**
+     * Records a first boot of an automatic-profile game (porter profiles attempt): whether it started, showed a black
+     * screen, or closed. The report lands in the profile folder's attempts/; the run log (when given) is matched against
+     * the failure table and its signature stored with the report. The exit code says whether it was recorded.
+     */
+    fun recordAttempt(profileDir: String, result: String, logFile: String? = null,
+                      aliasHeadroom: Int = -1, onEnd: (Int) -> Unit): Thread {
+        val args = mutableListOf("-m", "porter.phone_cli", "profiles", "attempt",
+            "--profile-dir", profileDir, "--result", result)
+        if (!logFile.isNullOrBlank()) args += listOf("--log", logFile)
+        if (aliasHeadroom >= 0) args += listOf("--alias-headroom", aliasHeadroom.toString())
+        return start(args, onEnd)
+    }
+
+    /**
+     * Plans the next retry of an automatic-profile game (porter profiles retry --json): the failure table's next step for
+     * the last first-boot report (a profile key the porter already set, a larger alias headroom for the next port, or a
+     * plain re-port). The plan comes back as one JSON document on [onLine]; [onEnd] carries the exit code.
+     */
+    fun retryProfile(profileDir: String, logFile: String? = null,
+                     aliasHeadroom: Int = -1, onEnd: (Int) -> Unit): Thread {
+        val args = mutableListOf("-m", "porter.phone_cli", "profiles", "retry",
+            "--profile-dir", profileDir, "--json")
+        if (!logFile.isNullOrBlank()) args += listOf("--log", logFile)
+        if (aliasHeadroom >= 0) args += listOf("--alias-headroom", aliasHeadroom.toString())
+        return start(args, onEnd)
+    }
+
+    /**
+     * Exports an automatic-profile game (porter profiles export): the profile folder as a zip the app's profiles import
+     * reads back (game.tsv, the survey report and summary, the first-boot reports). The exit code says whether it worked.
+     */
+    fun exportProfile(profileDir: String, outZip: String, onEnd: (Int) -> Unit): Thread {
+        val args = mutableListOf("-m", "porter.phone_cli", "profiles", "export",
+            "--profile-dir", profileDir, "--out", outZip)
+        return start(args, onEnd)
+    }
+
+    /**
      * One run of a guest program.
      *
      * The caller hears about the end exactly once: [onEnd] is called with the exit code (the program's own

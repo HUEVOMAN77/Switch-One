@@ -245,6 +245,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -263,6 +264,33 @@ private fun experimentalTag(ported: Ported?): String? =
 
 private fun versionTag(ported: Ported?): String? =
     ported?.display?.trim()?.takeIf { it.isNotEmpty() }
+
+/** Lo que la encuesta adivinó, leído de survey_summary.json (porter/auto_profile.py): lo que la pantalla lista. */
+data class AutoProfileSummary(
+    val modules: List<String>,
+    val sdk: String,
+    val graphics: String?,
+    val guessedMemory: Map<String, String>,
+)
+
+private fun parseAutoProfileSummary(json: JSONObject): AutoProfileSummary? {
+    val modules = json.optJSONArray("modules")?.let { arr ->
+        (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.takeIf { it.optBoolean("loaded") }?.optString("name")?.takeIf { it.isNotEmpty() }
+        }
+    } ?: return null
+    val guessed = json.optJSONObject("guessed_memory")
+    val memory = mutableMapOf<String, String>()
+    guessed?.keys()?.forEach { key -> memory[key] = guessed.optString(key) }
+    return AutoProfileSummary(
+        modules = modules,
+        sdk = json.optJSONArray("sdk_versions")?.let { arr ->
+            (0 until arr.length()).joinToString(", ") { arr.optString(it) }
+        }.orEmpty(),
+        graphics = json.optString("graphics").takeIf { it.isNotEmpty() },
+        guessedMemory = memory,
+    )
+}
 
 private enum class Removal { CACHE, DELETE, FORGET }
 
@@ -371,6 +399,8 @@ fun GameDetailRoute(lib: LibraryState, port: PortState,
         viewModel::refreshCompatDb, viewModel::toggleGraphicsIssue, viewModel::clearCompatDb,
         viewModel::startCompatTest, viewModel::observeCompatTest, viewModel::finishCompatTest,
         viewModel::cancelCompatTest, viewModel::clearCompatTestReports,
+        viewModel::recordAttempt, viewModel::retryProfile, viewModel::exportProfile,
+        viewModel::dismissAutoProfileExport,
         viewModel::checkProfileUpdate, viewModel::rollbackProfileIndex,
         viewModel::acceptModSearchResult, viewModel::dismissModSearchNotice,
         { result, file -> viewModel.installModSearchResult(result, file) }, viewModel::uninstallModSearchResult,
@@ -416,6 +446,10 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                         onFinishCompatTest: (String, Long, Long, Boolean, Long) -> Unit,
                         onCancelCompatTest: () -> Unit,
                         onClearCompatTestReports: () -> Unit,
+                        onRecordAttempt: (String, String, String?, Int) -> Unit,
+                        onRetryProfile: (String, String?, Int) -> Unit,
+                        onExportProfile: (String, String) -> Unit,
+                        onDismissAutoProfileExport: () -> Unit,
                         onCheckProfileUpdate: () -> Unit, onRollbackProfileIndex: () -> Unit,
                         onAcceptModSearchResult: (ModSearchResult) -> Unit,
                         onDismissModSearchNotice: () -> Unit,
@@ -628,6 +662,15 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
     fun testCacheBytes(): Long = testPack
         ?.let { File(it, BootFailureAnalyzer.PIPELINE_CACHE_FILE) }
         ?.takeIf { it.isFile }?.length() ?: 0L
+    // Jugar sin portear (Fase 3): el perfil automático vive en el trabajo de este juego (<tid>_build/profile/<tid>/); la
+    // encuesta dejó su resumen en <tid>_survey/survey_summary.json. Sin trabajo no hay perfil que reportar ni exportar.
+    val profileDirPath: String? = e.work?.let { File(it, "profile/$titleId").absolutePath }
+    val runLogPath: String? = testPack?.let { File(it, GameLog.FILE) }?.takeIf { it.isFile }?.absolutePath
+    val autoProfileSummary = remember(titleId, e.work) {
+        e.work?.let { work -> File(work, "${titleId}_survey/survey_summary.json") }
+            ?.takeIf { it.isFile }
+            ?.let { runCatching { parseAutoProfileSummary(JSONObject(it.readText())) }.getOrNull() }
+    }
     fun testLiveMemory() = runCatching { MemoryReader.read(context) }.getOrNull()
     // El proceso terminó: el libro trae el final de este arranque y la
     // prueba se cierra con su informe (o sin informe, si el jugador salió
@@ -1416,6 +1459,23 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
         }
     }
 
+    /** Comparte el perfil exportado (el zip que profiles export escribió) y olvida su ruta. */
+    fun shareAutoProfileExport(path: String) {
+        val file = File(path)
+        if (!file.isFile) {
+            actions.onToast(locale.str(R.string.autoprofile_export_failed))
+            return
+        }
+        runCatching {
+            context.startActivity(
+                Intent.createChooser(SaveShare.intent(context, file), locale.str(R.string.autoprofile_share_title)))
+        }.onFailure { e ->
+            actions.onToast(if (e is ActivityNotFoundException) locale.str(R.string.lib_no_receiver)
+            else locale.str(R.string.lib_share_failed, failureText(locale, e)))
+        }
+        onDismissAutoProfileExport()
+    }
+
     Box(
         Modifier.fillMaxSize()
             // 遮罩：左边留出游戏自己的画面，往右渐渐暗下去接到面板（不是一块死黑）
@@ -1827,6 +1887,32 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                 },
                                 onCancel = onCancelCompatTest,
                                 onClear = onClearCompatTestReports)
+                            // Jugar sin portear (Fase 3): el perfil automático — lo que la encuesta adivinó, el primer
+                            // arranque que el jugador reporta, el reintento con otro ajuste y exportar el perfil. Solo
+                            // para un juego con perfil provisional (status experimental); un juego con perfil no lo necesita.
+                            if (ported?.status == "experimental" && profileDirPath != null) {
+                                AutoProfileSection(
+                                    summary = autoProfileSummary,
+                                    lastAttempt = detailState.autoProfileLastAttempt,
+                                    plan = detailState.autoProfilePlan,
+                                    exportPath = detailState.autoProfileExportPath,
+                                    exportFailed = detailState.autoProfileExportFailed,
+                                    onRecordAttempt = { result ->
+                                        onRecordAttempt(profileDirPath, result, runLogPath, lib.configOf(e).aliasHeadroom)
+                                    },
+                                    onRetry = { onRetryProfile(profileDirPath, runLogPath, lib.configOf(e).aliasHeadroom) },
+                                    onExport = {
+                                        onExportProfile(profileDirPath,
+                                            File(SaveShare.packagesDir(context), "$titleId-profile.zip").absolutePath)
+                                    },
+                                    onPortAgain = { headroomGb ->
+                                        if (headroomGb != null) lib.setConfig(e, lib.configOf(e).copy(aliasHeadroom = headroomGb))
+                                        actions.onToast(locale.str(R.string.autoprofile_port_again_hint))
+                                        onGoBuilds()
+                                    },
+                                    onShareExport = { path -> shareAutoProfileExport(path) },
+                                )
+                            }
                             // Fase 8 de "Fases 1 a 10": el informe de
                             // compatibilidad: el último resultado
                             // registrado de este juego (arranque, base
@@ -3584,6 +3670,88 @@ private fun CompatTestSection(
         if (reports.isNotEmpty()) {
             QuietButton(locale.str(R.string.comptest_clear),
                 onClick = onClear,
+                modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/**
+ * Jugar sin portear (Fase 3): el perfil automático de un juego sin perfil — lo que la encuesta adivinó, el primer
+ * arranque que el jugador reporta, el reintento con otro ajuste de la tabla de fallos y exportar el perfil.
+ * El plan aparece solo después de pedir el reintento; «Portar de nuevo» lleva a Compilaciones con el espacio extra
+ * ya puesto en la configuración del juego (cuando el plan lo pide), porque el resto de pasos ya están en el perfil.
+ */
+@Composable
+private fun AutoProfileSection(
+    summary: AutoProfileSummary?,
+    lastAttempt: String?,
+    plan: AutoProfilePlan?,
+    exportPath: String?,
+    exportFailed: Boolean,
+    onRecordAttempt: (String) -> Unit,
+    onRetry: () -> Unit,
+    onExport: () -> Unit,
+    onPortAgain: (Int?) -> Unit,
+    onShareExport: (String) -> Unit,
+) {
+    val locale = LocalAppLocale.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(locale.str(R.string.autoprofile_label),
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.autoprofile_game_hint), size = 11.sp)
+        if (summary != null) {
+            Text(locale.str(R.string.autoprofile_guesses),
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Hint(locale.str(R.string.autoprofile_guesses_modules, summary.modules.joinToString(", ")), size = 11.sp)
+            if (summary.sdk.isNotEmpty()) {
+                Hint(locale.str(R.string.autoprofile_guesses_sdk, summary.sdk), size = 11.sp)
+            }
+            Hint(locale.str(R.string.autoprofile_guesses_graphics,
+                summary.graphics ?: locale.str(R.string.autoprofile_graphics_unknown)), size = 11.sp)
+            if (summary.guessedMemory.isNotEmpty()) {
+                Hint(locale.str(R.string.autoprofile_guesses_memory,
+                    summary.guessedMemory.entries.joinToString(" ") { "${it.key} ${it.value}" }), size = 11.sp)
+            }
+        }
+        Text(locale.str(R.string.autoprofile_first_boot),
+            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        Hint(locale.str(R.string.autoprofile_first_boot_hint), size = 11.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            QuietButton(locale.str(R.string.autoprofile_started),
+                onClick = { onRecordAttempt("started") }, modifier = Modifier.weight(1f))
+            QuietButton(locale.str(R.string.autoprofile_black),
+                onClick = { onRecordAttempt("black") }, modifier = Modifier.weight(1f))
+            QuietButton(locale.str(R.string.autoprofile_closed),
+                onClick = { onRecordAttempt("closed") }, modifier = Modifier.weight(1f))
+        }
+        if (lastAttempt != null) {
+            Hint(locale.str(R.string.autoprofile_recorded, locale.str(when (lastAttempt) {
+                "started" -> R.string.autoprofile_started
+                "black" -> R.string.autoprofile_black
+                else -> R.string.autoprofile_closed
+            })), size = 11.sp)
+        }
+        if (plan != null) {
+            Text(locale.str(R.string.autoprofile_plan_title),
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Hint(plan.reason, size = 11.sp)
+            if (plan.matched != null) {
+                QuietButton(locale.str(R.string.autoprofile_port_again),
+                    onClick = { onPortAgain(plan.aliasHeadroomGb) },
+                    modifier = Modifier.fillMaxWidth())
+                Hint(locale.str(R.string.autoprofile_port_again_hint), size = 11.sp)
+            }
+        } else {
+            QuietButton(locale.str(R.string.autoprofile_retry), onClick = onRetry,
+                modifier = Modifier.fillMaxWidth())
+        }
+        QuietButton(locale.str(R.string.autoprofile_export), onClick = onExport,
+            modifier = Modifier.fillMaxWidth())
+        if (exportFailed) Hint(locale.str(R.string.autoprofile_export_failed), size = 11.sp)
+        if (exportPath != null) {
+            Hint(locale.str(R.string.autoprofile_export_saved, exportPath), size = 11.sp)
+            QuietButton(locale.str(R.string.autoprofile_share),
+                onClick = { onShareExport(exportPath) },
                 modifier = Modifier.fillMaxWidth())
         }
     }

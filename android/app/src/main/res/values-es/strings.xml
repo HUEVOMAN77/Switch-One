@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Traducción a español latino neutro (ustedes, sin vosotros, sin vos).
-     Total: 1570 cadenas (1570 en inglés y 1570 en español).
+     Total: 1594 cadenas (1594 en inglés y 1594 en español).
      Fuente: android/app/src/main/res/values/strings.xml (rama arm).
      Las claves, los placeholders (%1$s / %1$d) y los escapes se
      conservaron tal como están en el original en inglés. -->
@@ -1622,6 +1622,31 @@
     <string name="autoprofile_reason_requires_vulkan13">El perfil pide Vulkan 1.3, así que se empaqueta Turnip.</string>
     <string name="autoprofile_reason_vulkan13_system">El controlador del dispositivo ya es Vulkan 1.3: no hace falta Turnip.</string>
     <string name="autoprofile_title">Ajuste automático para este teléfono</string>
+    <!-- Jugar sin portear, Fase 3: el perfil automático. -->
+    <string name="autoprofile_label">Perfil automático (experimental)</string>
+    <string name="autoprofile_game_hint">Este juego aún no tiene perfil, así que el port encuesta sus archivos y adivina uno. Puede que no arranque: el primer arranque dice qué probar después.</string>
+    <string name="autoprofile_guesses">Lo que encontró la encuesta</string>
+    <string name="autoprofile_guesses_modules">Módulos cargados: %1$s</string>
+    <string name="autoprofile_guesses_sdk">SDK: %1$s</string>
+    <string name="autoprofile_guesses_graphics">Gráficos: %1$s</string>
+    <string name="autoprofile_graphics_unknown">sin comprobar</string>
+    <string name="autoprofile_guesses_memory">Memoria adivinada: %1$s</string>
+    <string name="autoprofile_first_boot">¿Funcionó?</string>
+    <string name="autoprofile_first_boot_hint">Contesten después del primer arranque: el reporte queda guardado con el perfil, y el siguiente intento sale de ahí.</string>
+    <string name="autoprofile_started">Arrancó</string>
+    <string name="autoprofile_black">Pantalla en negro</string>
+    <string name="autoprofile_closed">Se cerró</string>
+    <string name="autoprofile_recorded">Primer arranque registrado: %1$s</string>
+    <string name="autoprofile_retry">Reintentar con otro perfil</string>
+    <string name="autoprofile_retry_failed">No se pudo planear el siguiente intento.</string>
+    <string name="autoprofile_plan_title">Siguiente intento</string>
+    <string name="autoprofile_port_again">Portar de nuevo</string>
+    <string name="autoprofile_port_again_hint">Abran Compilaciones con el espacio extra ya puesto, cuando el plan lo pide.</string>
+    <string name="autoprofile_export">Exportar perfil</string>
+    <string name="autoprofile_export_failed">No se pudo exportar el perfil.</string>
+    <string name="autoprofile_export_saved">Perfil exportado: %1$s</string>
+    <string name="autoprofile_share">Compartir perfil</string>
+    <string name="autoprofile_share_title">Compartir perfil</string>
     <!-- Item 4 (frame pacing y escalado): 12 claves nuevas. -->
     <string name="pacing_apply_recommended">Aplicar lo recomendado</string>
     <string name="pacing_fifo">La presentación siempre es FIFO (con sincronización vertical): el host no tiene interruptor para otro modo.</string>

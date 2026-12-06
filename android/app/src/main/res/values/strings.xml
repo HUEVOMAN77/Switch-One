@@ -1586,6 +1586,31 @@
     <string name="autoprofile_reason_requires_vulkan13">The profile needs Vulkan 1.3, so Turnip is packed.</string>
     <string name="autoprofile_reason_vulkan13_system">The device driver is already Vulkan 1.3: no Turnip needed.</string>
     <string name="autoprofile_title">Auto setup for this phone</string>
+    <!-- Jugar sin portear, Fase 3: el perfil automático. -->
+    <string name="autoprofile_label">Automatic profile (experimental)</string>
+    <string name="autoprofile_game_hint">This game has no profile yet, so the port surveys its files and guesses one. It may not start: the first boot tells what to try next.</string>
+    <string name="autoprofile_guesses">What the survey found</string>
+    <string name="autoprofile_guesses_modules">Modules loaded: %1$s</string>
+    <string name="autoprofile_guesses_sdk">SDK: %1$s</string>
+    <string name="autoprofile_guesses_graphics">Graphics: %1$s</string>
+    <string name="autoprofile_graphics_unknown">not proven</string>
+    <string name="autoprofile_guesses_memory">Guessed memory: %1$s</string>
+    <string name="autoprofile_first_boot">Did it work?</string>
+    <string name="autoprofile_first_boot_hint">Answer after the first boot: the report is saved with the profile, and the next try follows from it.</string>
+    <string name="autoprofile_started">It started</string>
+    <string name="autoprofile_black">Black screen</string>
+    <string name="autoprofile_closed">It closed</string>
+    <string name="autoprofile_recorded">First boot recorded: %1$s</string>
+    <string name="autoprofile_retry">Try another profile</string>
+    <string name="autoprofile_retry_failed">The next try could not be planned.</string>
+    <string name="autoprofile_plan_title">Next try</string>
+    <string name="autoprofile_port_again">Port again</string>
+    <string name="autoprofile_port_again_hint">Opens Builds with the extra address space already set, when the plan asks for it.</string>
+    <string name="autoprofile_export">Export profile</string>
+    <string name="autoprofile_export_failed">The profile could not be exported.</string>
+    <string name="autoprofile_export_saved">Profile exported: %1$s</string>
+    <string name="autoprofile_share">Share profile</string>
+    <string name="autoprofile_share_title">Share profile</string>
     <!-- Item 4 (frame pacing y escalado): 12 claves nuevas. -->
     <string name="pacing_apply_recommended">Apply the recommendation</string>
     <string name="pacing_fifo">Presentation is always FIFO (with vertical sync): the host has no switch for another mode.</string>
