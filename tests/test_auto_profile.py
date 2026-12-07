@@ -10,6 +10,8 @@ PHONE_CLI = REPO / 'porter/phone_cli.py'
 AUTO_PROFILE = REPO / 'porter/auto_profile.py'
 PIPELINE = REPO / 'porter/pipeline.py'
 GAME_PY = REPO / 'nxnative/dm/games/game.py'
+SETTINGS_TSV = REPO / 'nxnative/dm/settings.tsv'
+HLE_RO = REPO / 'nxnative/dm/host/hle_ro.c'
 SURVEY_PY = REPO / 'nxnative/scripts/build_ipa_from_nsp.py'
 SHADER_C = REPO / 'nxnative/dm/android/gfx_vk_shader.c'
 TRIAGE = REPO / 'android/app/src/main/assets/nx2a/agent/dot-agents/skills/port-failures/references/runtime-symptoms.md'
@@ -19,6 +21,8 @@ from porter import auto_profile as ap
 HEAP_LOG = '[RED] [mem] AllocateAddressRegion ... refused (0x1803)\nCRASH sig=11 addr=0x38\n'
 SHADER_LOG = '[RED] shader 0123456789abcdef is not in the bundle: saved to /x, the next port translates it\n'
 OTHER_CRASH = 'CRASH sig=11 addr=0x38 x1=0x25a1\n'
+ONLINE_SDK_LOG = ('ro::LoadModule: refused EOSSDK-Switch-Shipping.nro (aabbccdd): an online SDK (Epic Online Services), not loaded; '
+                  'the game plays offline\nCRASH sig=11 addr=0x10\n')
 
 
 def _facts(name='Smoke Game'):
@@ -125,6 +129,25 @@ class FailureTable(unittest.TestCase):
         self.assertEqual(m['row'], 'shaders_missing')
         self.assertEqual(m['step'], {'re-port': True})
 
+    def test_online_sdk_signature_is_a_real_host_log_line(self):
+        # hle_ro.c logs the refusal in both of its branches (the NRO refusal and the EOS_Platform_Create export).
+        self.assertIn(ap.FAILURE_SIGNS[3]['signature'][0], HLE_RO.read_text(encoding='utf-8'))
+
+    def test_env_switches_are_profile_scope_bools(self):
+        settings = SETTINGS_TSV.read_text(encoding='utf-8')
+        for key in ap.RETRY_ENVS:
+            self.assertIn(f'{key}\tbool\t0\tprofile', settings)
+
+    def test_online_sdk_row(self):
+        m = ap.match_failure('closed', ONLINE_SDK_LOG)
+        self.assertEqual(m['row'], 'online_sdk')
+        self.assertEqual(m['step'], {'online_sdk': True, 're-port': True})
+
+    def test_closed_rows_are_tried_in_table_order(self):
+        # Both signatures in one log: the heap row comes first in the table, so it wins.
+        m = ap.match_failure('closed', HEAP_LOG + ONLINE_SDK_LOG)
+        self.assertEqual(m['row'], 'heap_refused')
+
     def test_started_matches_nothing(self):
         self.assertIsNone(ap.match_failure('started', HEAP_LOG))
         self.assertIsNone(ap.match_failure('started', SHADER_LOG))
@@ -153,11 +176,15 @@ class TextureEscalation(unittest.TestCase):
             steps.append(plan['step']['game_key'])
         self.assertEqual(steps, [('tex_flush_upload', 'on'), ('tex_dirty_upload', 'on'), ('tex_cpu_uncached', 'on')])
         plan = ap.apply_retry(self.pdir, 'black', '')
+        self.assertEqual(plan['matched'], 'black_cpu_tex2d_first_use')
+        self.assertEqual(plan['step'], {'env': {'DM_NVN_CPU_TEX2D_FIRST_USE': '1'}})
+        plan = ap.apply_retry(self.pdir, 'black', '')
         self.assertTrue(plan['exhausted'])
         self.assertIsNone(plan['step'])
         text = (self.pdir / 'game.tsv').read_text(encoding='utf-8')
         for key in ap.RETRY_KEYS:
             self.assertIn(f'{key}\ton', text)
+        self.assertIn('env\tDM_NVN_CPU_TEX2D_FIRST_USE=1', (self.pdir / 'android.tsv').read_text(encoding='utf-8'))
 
     def test_set_game_key_refuses_other_keys_and_values(self):
         with self.assertRaises(ValueError):
@@ -172,6 +199,86 @@ class TextureEscalation(unittest.TestCase):
         rec = ap.last_retry(self.pdir)
         self.assertEqual(rec['matched'], 'black_cpu_texture')
         self.assertEqual(rec['step'], {'game_key': ['tex_flush_upload', 'on']})
+
+
+class EnvFallback(unittest.TestCase):
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp(prefix='fase3-auto-'))
+        self.pdir = self.t / 'profile' / '0100FFFFFFFF0000'; self.pdir.mkdir(parents=True)
+        (self.pdir / 'game.tsv').write_text('# Provisional game profile\ntitle_id\t0100FFFFFFFF0000\nmem_alias\t0x140000000\n',
+                                            encoding='utf-8')
+        (self.pdir / 'android.tsv').write_text('status\texperimental\n', encoding='utf-8')
+
+    def tearDown(self):
+        shutil.rmtree(self.t, ignore_errors=True)
+
+    def test_env_fallback_after_the_texture_keys(self):
+        for key in ap.RETRY_KEYS:
+            ap.set_game_key(self.pdir, key, 'on')
+        m = ap.match_failure('black', '', self.pdir)
+        self.assertEqual(m['row'], 'black_cpu_tex2d_first_use')
+        self.assertEqual(m['step'], {'env': {'DM_NVN_CPU_TEX2D_FIRST_USE': '1'}})
+
+    def test_env_fallback_exhausted_when_already_set(self):
+        for key in ap.RETRY_KEYS:
+            ap.set_game_key(self.pdir, key, 'on')
+        ap.set_env(self.pdir, 'DM_NVN_CPU_TEX2D_FIRST_USE', '1')
+        m = ap.match_failure('black', '', self.pdir)
+        self.assertTrue(m['exhausted'])
+        self.assertIsNone(m['step'])
+
+    def test_set_env_refuses_other_keys_and_values(self):
+        with self.assertRaises(ValueError):
+            ap.set_env(self.pdir, 'DM_VK_FRONT', '1')
+        with self.assertRaises(ValueError):
+            ap.set_env(self.pdir, 'DM_ONLINE_SDK', 'maybe')
+        self.assertTrue(ap.set_env(self.pdir, 'DM_ONLINE_SDK', '1'))
+        self.assertFalse(ap.set_env(self.pdir, 'DM_ONLINE_SDK', '1'))   # already set: no change
+
+    def test_set_env_replaces_an_existing_row(self):
+        (self.pdir / 'android.tsv').write_text('status\texperimental\nenv\tDM_ONLINE_SDK=0\n', encoding='utf-8')
+        self.assertTrue(ap.set_env(self.pdir, 'DM_ONLINE_SDK', '1'))
+        text = (self.pdir / 'android.tsv').read_text(encoding='utf-8')
+        self.assertIn('env\tDM_ONLINE_SDK=1', text)
+        self.assertNotIn('DM_ONLINE_SDK=0', text)
+
+    def test_set_env_needs_an_android_tsv(self):
+        (self.pdir / 'android.tsv').unlink()
+        with self.assertRaises(ValueError):
+            ap.set_env(self.pdir, 'DM_ONLINE_SDK', '1')
+
+
+class OnlineSdk(unittest.TestCase):
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp(prefix='fase3-auto-'))
+        self.pdir = self.t / 'profile' / '0100FFFFFFFF0000'; self.pdir.mkdir(parents=True)
+        (self.pdir / 'game.tsv').write_text('# Provisional game profile\ntitle_id\t0100FFFFFFFF0000\n',
+                                            encoding='utf-8')
+        (self.pdir / 'android.tsv').write_text('status\texperimental\n', encoding='utf-8')
+
+    def tearDown(self):
+        shutil.rmtree(self.t, ignore_errors=True)
+
+    def test_retry_opts_in_and_re_ports(self):
+        plan = ap.apply_retry(self.pdir, 'closed', ONLINE_SDK_LOG)
+        self.assertEqual(plan['matched'], 'online_sdk')
+        self.assertEqual(plan['step'], {'online_sdk': True, 're-port': True})
+        self.assertIn('online_sdk\t1', (self.pdir / 'game.tsv').read_text(encoding='utf-8'))
+        self.assertIn('env\tDM_ONLINE_SDK=1', (self.pdir / 'android.tsv').read_text(encoding='utf-8'))
+        plan = ap.apply_retry(self.pdir, 'closed', ONLINE_SDK_LOG)
+        self.assertTrue(plan['exhausted'])
+        self.assertIsNone(plan['step'])
+
+    def test_retry_fills_in_only_the_missing_half(self):
+        (self.pdir / 'game.tsv').write_text('title_id\t0100FFFFFFFF0000\nonline_sdk\t1\n', encoding='utf-8')
+        plan = ap.apply_retry(self.pdir, 'closed', ONLINE_SDK_LOG)
+        self.assertEqual(plan['matched'], 'online_sdk')
+        self.assertIn('env\tDM_ONLINE_SDK=1', (self.pdir / 'android.tsv').read_text(encoding='utf-8'))
+
+    def test_set_online_sdk_needs_a_game_tsv(self):
+        (self.pdir / 'game.tsv').unlink()
+        with self.assertRaises(ValueError):
+            ap.set_online_sdk(self.pdir)
 
 
 class Attempts(unittest.TestCase):
