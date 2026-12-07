@@ -22,7 +22,8 @@ NEW_STRINGS = ('autoprofile_label', 'autoprofile_game_hint', 'autoprofile_guesse
                'autoprofile_guesses_sdk', 'autoprofile_guesses_graphics', 'autoprofile_graphics_unknown',
                'autoprofile_guesses_memory', 'autoprofile_first_boot', 'autoprofile_first_boot_hint',
                'autoprofile_started', 'autoprofile_black', 'autoprofile_closed', 'autoprofile_recorded',
-               'autoprofile_retry', 'autoprofile_retry_failed', 'autoprofile_plan_title',
+               'autoprofile_retry', 'autoprofile_retry_failed', 'autoprofile_retry_error',
+               'autoprofile_plan_title',
                'autoprofile_port_again', 'autoprofile_port_again_hint', 'autoprofile_export',
                'autoprofile_export_failed', 'autoprofile_export_saved', 'autoprofile_share',
                'autoprofile_share_title')
@@ -107,6 +108,42 @@ class DetailViewModel(unittest.TestCase):
             self.assertIn(frag, src)
 
 
+class RetryError(unittest.TestCase):
+    """Un reintento fallido enseña el motivo del porter (no el genérico), y el botón de reintentar vuelve
+    (GameDetailViewModel + GameDetailScreen)."""
+
+    def test_state_field(self):
+        src = DETAIL_VM.read_text(encoding='utf-8')
+        self.assertIn('val autoProfileRetryError: String? = null,', src)
+
+    def test_failure_keeps_the_porters_reason(self):
+        src = DETAIL_VM.read_text(encoding='utf-8')
+        # The [RED] lines the porter printed are the reason, verbatim (prefix stripped).
+        self.assertIn('startsWith("[RED] ")', src)
+        self.assertIn('removePrefix("[RED] ")', src)
+        # On failure the plan is null again (the retry button comes back) and the error is stored.
+        self.assertIn('autoProfilePlan = null, autoProfileRetryError =', src)
+
+    def test_error_clears_on_a_new_retry(self):
+        src = DETAIL_VM.read_text(encoding='utf-8')
+        # A new retry clears the old error before the porter runs.
+        retry = src[src.index('fun retryProfile('):]
+        self.assertIn('autoProfileRetryError = null', retry[:retry.index('PortRunner(')])
+
+    def test_error_clears_on_a_new_attempt(self):
+        src = DETAIL_VM.read_text(encoding='utf-8')
+        # A new first-boot report supersedes the failed retry: its error goes with it.
+        rec = src[src.index('fun recordAttempt('):src.index('fun retryProfile(')]
+        self.assertIn('autoProfileRetryError = null', rec)
+
+    def test_section_shows_the_error(self):
+        src = DETAIL.read_text(encoding='utf-8')
+        self.assertIn('retryError: String?', src)
+        self.assertIn('retryError = detailState.autoProfileRetryError,', src)
+        self.assertIn('if (retryError != null) {', src)
+        self.assertIn('Hint(locale.str(R.string.autoprofile_retry_error, retryError), size = 11.sp)', src)
+
+
 class DetailScreen(unittest.TestCase):
     """The detail screen shows the automatic-profile section only for a provisional profile, with the survey summary,
     the three first-boot answers, the retry and the export (GameDetailScreen)."""
@@ -164,6 +201,7 @@ class Strings(unittest.TestCase):
     def test_spanish_says_the_label(self):
         self.assertEqual(_strings(STRINGS['es'])['autoprofile_label'], 'Perfil automático (experimental)')
         self.assertEqual(_strings(STRINGS['es'])['autoprofile_first_boot'], '¿Funcionó?')
+        self.assertEqual(_strings(STRINGS['es'])['autoprofile_retry_error'], 'El reintento falló: %1$s')
 
 
 if __name__ == '__main__':
