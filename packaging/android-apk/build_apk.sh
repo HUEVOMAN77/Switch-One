@@ -94,7 +94,7 @@ if [[ $(uname -s) == Linux ]]; then
     if [[ -s $ndk_zip ]]; then
         if [[ ! -d $cache/android-ndk-r27c ]]; then
             echo ">> the NDK for the host's precompiled objects (r27c)"
-            "$py" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$ndk_zip" "$cache" \
+            unzip -q "$ndk_zip" -d "$cache" \
                 || die "the NDK zip did not extract ($ndk_zip)"
             # Python's zip extraction does not reliably preserve executable bits.
             # glslc is invoked directly while building host-objs, so restore them.
