@@ -78,6 +78,11 @@ echo ">> the build tools"
 "$py" "$here/fetch_debs.py" --out "$cache/debs" --cache "$cache/.deb-cache" glslc >/dev/null
 "$py" "$here/build_toolchain.py" --out "$cache/toolchain" --cache "$cache" --debs "$cache/debs"
 
+# The Android NDK shader-tools archive may contain a broken libc++.so on Linux runners; use the
+# Debian glslc shipped in the toolchain for host shader generation.
+export PATH="$cache/toolchain/bin:$PATH"
+export LD_LIBRARY_PATH="$cache/toolchain/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
 # 2b. the host's precompiled objects (jugar-sin-portear, Fase 1): the generic
 # objects, built with the environment's own NDK (r27c, the cached zip step 2
 # fetched) — on Linux only, and only when the NDK is there; otherwise the phone
