@@ -91,6 +91,9 @@ if [[ $(uname -s) == Linux ]]; then
             echo ">> the NDK for the host's precompiled objects (r27c)"
             "$py" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$ndk_zip" "$cache" \
                 || die "the NDK zip did not extract ($ndk_zip)"
+            # Python's zip extraction does not reliably preserve executable bits.
+            # glslc is invoked directly while building host-objs, so restore them.
+            find "$cache/android-ndk-r27c" -type f -path '*/shader-tools/*' -exec chmod a+rx {} +
         fi
         # the output holds one <fingerprint> directory per build: a stale one
         # would stop the pack (build_assets.py expects exactly one), so it is
