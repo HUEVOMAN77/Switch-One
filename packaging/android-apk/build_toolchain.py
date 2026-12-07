@@ -11,6 +11,7 @@ The result is what the porter sees as the NDK (NX2A_NDK) plus the compilers on P
 
     <out>/ndk/source.properties
     <out>/ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/{include,lib/aarch64-linux-android/31}
+    <out>/ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/{libc++_static.a,libc++abi.a,libstdc++.a}
     <out>/ndk/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/18/{include,lib/linux}
     <out>/clang/bin/{clang,lld,llvm-strip,llvm-ar,llvm-ranlib,llvm-nm,llvm-objcopy}
     <out>/bin/glslc  <out>/lib/libshaderc.so.1
@@ -72,6 +73,14 @@ def ndk_parts(zip_path, out):
     def keep(name):
         if name.startswith(f'{prebuilt}/sysroot/usr/include/'): return True
         if name.startswith(f'{prebuilt}/sysroot/usr/lib/aarch64-linux-android/{API}/'): return True
+        # The static C++ runtime the host links (build.py names -lc++_static -lc++abi): it lives at the
+        # triple level, not under the API directory, so the API-only rule above drops it. Without it the
+        # phone's link has no static runtime to take and the .so keeps the runtime undefined, failing to
+        # load on the phone (dlopen: cannot locate symbol _ZSt7nothrow). libstdc++.a travels too: it is
+        # what -static-libstdc++ names, even though the C driver does not act on that flag.
+        if name in (f'{prebuilt}/sysroot/usr/lib/aarch64-linux-android/libc++_static.a',
+                    f'{prebuilt}/sysroot/usr/lib/aarch64-linux-android/libc++abi.a',
+                    f'{prebuilt}/sysroot/usr/lib/aarch64-linux-android/libstdc++.a'): return True
         if name.startswith(f'{prebuilt}/lib/clang/18/include/'): return True
         if name.startswith(f'{prebuilt}/lib/clang/18/lib/linux/'):
             rest = name[len(f'{prebuilt}/lib/clang/18/lib/linux/'):]
