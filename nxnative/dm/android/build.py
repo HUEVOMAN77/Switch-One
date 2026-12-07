@@ -123,6 +123,26 @@ else:
 # The target as flags (a list, since gcc targets the machine it runs on and takes no --target)
 TARGET = (['--target=aarch64-linux-gnu'] if Path(CC).name.startswith('clang') else []) if DM_LINUX \
     else [f'--target=aarch64-linux-android{a.api}']
+
+# The static C++ runtime the link needs (the -lc++_static -lc++abi in LIBS): it comes from the NDK's sysroot, so a
+# toolchain without it links a .so that cannot load on the phone. Fail here, before compiling, with the cause,
+# instead of after a minute of compiling and a dlopen failure on the phone. Only when a link will happen: the
+# Linux build has no NDK sysroot, --only-compile and the --prebuilt-objs producer link nothing.
+def require_static_cxx():
+    if DM_LINUX or a.only_compile or a.prebuilt_objs or not (a.play or a.exe or a.lib): return
+    if NX2A_ARM_HOST:
+        sysroot = next(Path(a.ndk).glob('toolchains/llvm/prebuilt/*/sysroot'), None)
+    else:
+        sysroot = Path(a.ndk) / 'toolchains/llvm/prebuilt' / host / 'sysroot'
+    missing = [n for n in ('libc++_static.a', 'libc++abi.a')
+               if not (sysroot and (sysroot / 'usr/lib/aarch64-linux-android' / n).is_file())]
+    if missing:
+        sys.exit(f'[RED] the NDK at {a.ndk} has no static C++ runtime ({", ".join(missing)} missing from '
+                 f'sysroot/usr/lib/aarch64-linux-android/): the host would link with the C++ runtime undefined '
+                 f'and fail to load on the phone (dlopen: cannot locate symbol _ZSt7nothrow). Rebuild the '
+                 f'environment so the toolchain carries it (build_toolchain.py).')
+require_static_cxx()
+
 out = Path(a.out) if a.out else DM / 'android/out' / (a.game + ('-release' if a.release else ''))
 DBG = [] if a.release else ['-g']
 obj = out / 'obj'; gen = out / 'gen'; obj.mkdir(parents=True, exist_ok=True); (gen / a.game).mkdir(parents=True, exist_ok=True)
@@ -487,7 +507,8 @@ else:
     if a.only_compile: sys.exit(1 if failed else 0)
 
 LIBS = (['-lz', '-lm', '-ldl', '-lpthread'] + (['-lvulkan'] if a.gfx == 'vk' else []) + (['-lSDL3'] if DM_LINUX else []) if DM_LINUX else
-        ['-landroid', '-llog', '-lvulkan', '-laaudio', '-lnativewindow', '-lmediandk', '-lz', '-lm', '-ldl'])   # -lz: the gamepad theme's PNGs (overlay_theme.c)
+        ['-landroid', '-llog', '-lvulkan', '-laaudio', '-lnativewindow', '-lmediandk', '-lz', '-lm', '-ldl',
+         '-lc++_static', '-lc++abi'])   # -lz: the gamepad theme's PNGs (overlay_theme.c); the static C++ runtime, after the objects (see below)
 LDFLAGS = TARGET + ['-Wl,-z,max-page-size=16384', '-Wl,--build-id']
 if not DM_LINUX: LDFLAGS += ['-fuse-ld=lld', '-Wl,--error-limit=0', '-Wl,-z,nostart-stop-gc']
 elif _sh.which('ld.lld'): LDFLAGS += ['-fuse-ld=lld']   # brew llvm's linker; the system's default when there is none
@@ -501,8 +522,14 @@ if DM_LINUX:
     _stdcpp = '/usr/lib/aarch64-linux-gnu/libstdc++.so.6'
     LDFLAGS += [_stdcpp] if Path(_stdcpp).is_file() else ['-lstdc++']
 if not DM_LINUX:
-    # The ETC2 encoder (third_party/etcpak) and the ASTC encoder (third_party/astcenc) are C++ (std::sort, std::pair, std::array): their objects need the C++
-    # runtime. The NDK's clang links it statically; the Linux build already links the versioned libstdc++.so.6 above.
+    # The ETC2 encoder (third_party/etcpak) and the ASTC encoder (third_party/astcenc) are C++: their objects need the C++
+    # runtime (astcenc's operator new with std::nothrow, std::mutex, exceptions). -static-libstdc++ alone does not link it:
+    # this build links with clang, the C driver, which only adds the C++ runtime for a C++ link -- the final link line
+    # carried no -lstdc++ at all, and the .so kept the runtime undefined and failed to load on the phone
+    # (dlopen: cannot locate symbol _ZSt7nothrow). So the static archives are named explicitly in LIBS, after the
+    # objects, and the linker pulls the members the objects need; the order is the NDK's own (its -lc++ script is
+    # INPUT(-lc++_static -lc++abi)). The archives live in the packaged toolchain (build_toolchain.py keeps them);
+    # a toolchain without them fails require_static_cxx() above instead of producing a .so that cannot load.
     LDFLAGS += ['-static-libstdc++']
 if DM_LINUX and FF_LIBS: LIBS += FF_LIBS   # the movie decoder (linux/movie_ffmpeg.c)
 def link(args, name):
