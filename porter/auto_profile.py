@@ -23,9 +23,13 @@ RESULTS = ('started', 'black', 'closed')   # the first-boot report's answers: it
 # The profile keys the retry table ever sets (nxnative/dm/games/game.py header(): tex_dirty_upload needs tex_flush_upload on).
 RETRY_KEYS = ('tex_flush_upload', 'tex_dirty_upload', 'tex_cpu_uncached')
 
+# The profile env switches the retry table ever sets (nxnative/dm/settings.tsv: both profile scope, bool, default 0).
+RETRY_ENVS = ('DM_NVN_CPU_TEX2D_FIRST_USE', 'DM_ONLINE_SDK')
+
 # Failure signature -> adjustment, grown from the repo's port-failures index (android/app/src/main/assets/nx2a/agent/dot-agents/skills/port-failures/):
-# a lookup table from documented cases, not a guess. Each row names its cases; a row matches only on its signature in the run log (or, for the last
-# row, on the player's word when no other row matched — the triage distinguishes that cause by passdump, which a first-boot report cannot see).
+# a lookup table from documented cases, not a guess. Each row names its cases; a row matches only on its signature in the run log (or, for the
+# fallback rows, on the player's word when no other row matched — the triage distinguishes those causes by passdump, which a first-boot report
+# cannot see). Rows are tried in table order: the positive-signature rows first, then the ordered fallbacks, one step at a time.
 FAILURE_SIGNS = (
     {'id': 'heap_refused', 'result': 'closed',
      'signature': ('[mem] AllocateAddressRegion', 'refused'),
@@ -39,6 +43,14 @@ FAILURE_SIGNS = (
      'signature': None,   # ordered fallback: black, and no shaders-missing line in the log
      'source': 'port-failures runtime-symptoms.md "The whole screen is black" cause 4 (#231 #314 #531); "Black textures" cause 1 (#314 #531 #303 #456); nxnative/AGENTS.md (FINAL FANTASY TACTICS, The Great Ace Attorney Chronicles)',
      'adjustment': 'tex_keys', 'steps': RETRY_KEYS},
+    {'id': 'online_sdk', 'result': 'closed',
+     'signature': ('an online SDK (Epic Online Services), not loaded',),
+     'source': 'port-failures runtime-symptoms.md "Crash at boot, 1-3 s" cause 5 (fork 974a538b); nxnative/dm/host/hle_ro.c:65-69; nro_collect.py online_sdk(), build_ipa_from_nsp.py collect_nros online_sdk',
+     'adjustment': 'online_sdk'},
+    {'id': 'black_cpu_tex2d_first_use', 'result': 'black',
+     'signature': None,   # ordered fallback after the texture keys: black, and no other row matched
+     'source': 'port-failures runtime-symptoms.md "The title and the map are black, silhouettes only" (#231 #237 #456); "The UI is drawn but its text is not" (glyph atlas); nxnative/dm/android/gfx_vk_tex.c:696',
+     'adjustment': 'env', 'env': {'DM_NVN_CPU_TEX2D_FIRST_USE': '1'}},
 )
 
 
@@ -132,37 +144,58 @@ def match_failure(result, log_text=None, profile_dir=None, previous_headroom_gb=
     """The failure-signature table's match for a first-boot report: {'row', 'step', 'reason'} or None when no row matches.
 
     result is the player's answer ('started' | 'black' | 'closed'); log_text is the run log ('' when the app has none); profile_dir is the provisional
-    profile (its game.tsv decides the next step of the black-texture escalation); previous_headroom_gb is the alias headroom the failed port used
-    (None: the provisional default, ALIAS_HEADROOM). A crash with no heap line matches nothing: a crash without its signature could be anything, and
-    the table does not guess. A black screen with no log still takes the black-texture row's next step: the player's word is the evidence, and the step
-    is one reversible profile key at a time."""
+    profile (its game.tsv and android.tsv decide the next step of the escalations); previous_headroom_gb is the alias headroom the failed port used
+    (None: the provisional default, ALIAS_HEADROOM). Rows are tried in table order: a positive-signature row matches only on its signature in the
+    log; the fallback rows (signature None) match on the player's word when no positive row did, one step at a time, in table order. A crash with no
+    heap or online-SDK line matches nothing: a crash without its signature could be anything, and the table does not guess. A black screen with no
+    log still walks the fallbacks: the player's word is the evidence, and each step is one reversible change at a time."""
     if result not in RESULTS: raise ValueError(f'unknown first-boot result {result!r} (started | black | closed)')
     log = log_text or ''
     if result == 'started': return None
     if result == 'closed':
-        row = FAILURE_SIGNS[0]
-        if all(s in log for s in row['signature']):
-            prev = ALIAS_HEADROOM >> 30 if previous_headroom_gb is None else previous_headroom_gb   # ALIAS_HEADROOM is bytes, ALIAS_HEADROOM_MAX is GB
-            nxt = prev + row['step_gb']
-            if nxt > ALIAS_HEADROOM_MAX:
-                return {'row': row['id'], 'step': None, 'exhausted': True,
-                        'reason': f"alias headroom is already {prev} GB (max {ALIAS_HEADROOM_MAX} GB): no larger headroom left to try"}
-            return {'row': row['id'], 'step': {'alias_headroom_gb': nxt}, 'exhausted': False,
-                    'reason': f"the log has the heap signature ({row['signature'][0]} … refused): port again with {nxt} GB of alias headroom"}
+        for row in FAILURE_SIGNS:
+            if row['result'] != 'closed' or row['signature'] is None: continue
+            if not all(s in log for s in row['signature']): continue
+            if row['adjustment'] == 'alias_headroom':
+                prev = ALIAS_HEADROOM >> 30 if previous_headroom_gb is None else previous_headroom_gb   # ALIAS_HEADROOM is bytes, ALIAS_HEADROOM_MAX is GB
+                nxt = prev + row['step_gb']
+                if nxt > ALIAS_HEADROOM_MAX:
+                    return {'row': row['id'], 'step': None, 'exhausted': True,
+                            'reason': f"alias headroom is already {prev} GB (max {ALIAS_HEADROOM_MAX} GB): no larger headroom left to try"}
+                return {'row': row['id'], 'step': {'alias_headroom_gb': nxt}, 'exhausted': False,
+                        'reason': f"the log has the heap signature ({row['signature'][0]} … refused): port again with {nxt} GB of alias headroom"}
+            if row['adjustment'] == 'online_sdk':
+                keys = _read_game_keys(profile_dir) if profile_dir else {}
+                env = _read_android_env(profile_dir) if profile_dir else {}
+                if keys.get('online_sdk') == '1' and env.get('DM_ONLINE_SDK') == '1':
+                    return {'row': row['id'], 'step': None, 'exhausted': True,
+                            'reason': 'the log has the online-SDK refusal line, but the profile already opts into its own online SDK: no further step in the table'}
+                return {'row': row['id'], 'step': {'online_sdk': True, 're-port': True}, 'exhausted': False,
+                        'reason': 'the log has the online-SDK refusal line: the game needs its own online SDK — port again with online_sdk 1 and DM_ONLINE_SDK=1'}
         return None
-    # black: the shaders-missing line first (a positive log signature), then the CPU-texture escalation, one key per retry
-    row = FAILURE_SIGNS[1]
-    if all(s in log for s in row['signature']):
-        return {'row': row['id'], 'step': {'re-port': True}, 'exhausted': False,
-                'reason': 'the log has the shaders-missing line: the host saved the missing shaders, and the next port translates them — port again with no profile change'}
-    row = FAILURE_SIGNS[2]
-    keys = _read_game_keys(profile_dir) if profile_dir else {}
-    for key in row['steps']:
-        if keys.get(key, 'off') != 'on':
-            return {'row': row['id'], 'step': {'game_key': (key, 'on')}, 'exhausted': False,
-                    'reason': f"black screen with no shaders-missing line: next step is {key} on ({row['source'].split(';')[0]})"}
-    return {'row': row['id'], 'step': None, 'exhausted': True,
-            'reason': 'black screen, and the three texture keys are already on: no further step in the table'}
+    # black: the positive-signature rows first, then the ordered fallbacks, one step at a time
+    for row in FAILURE_SIGNS:
+        if row['result'] != 'black' or row['signature'] is None: continue
+        if all(s in log for s in row['signature']):
+            if row['adjustment'] == 're-port':
+                return {'row': row['id'], 'step': {'re-port': True}, 'exhausted': False,
+                        'reason': 'the log has the shaders-missing line: the host saved the missing shaders, and the next port translates them — port again with no profile change'}
+    fallbacks = [r for r in FAILURE_SIGNS if r['result'] == 'black' and r['signature'] is None]
+    for row in fallbacks:
+        if row['adjustment'] == 'tex_keys':
+            keys = _read_game_keys(profile_dir) if profile_dir else {}
+            for key in row['steps']:
+                if keys.get(key, 'off') != 'on':
+                    return {'row': row['id'], 'step': {'game_key': (key, 'on')}, 'exhausted': False,
+                            'reason': f"black screen with no shaders-missing line: next step is {key} on ({row['source'].split(';')[0]})"}
+        elif row['adjustment'] == 'env':
+            env = _read_android_env(profile_dir) if profile_dir else {}
+            for key, value in row['env'].items():
+                if env.get(key) != value:
+                    return {'row': row['id'], 'step': {'env': dict(row['env'])}, 'exhausted': False,
+                            'reason': f"black screen, and the three texture keys are already on: next step is {key}={value} ({row['source'].split(';')[0]})"}
+    return {'row': fallbacks[-1]['id'], 'step': None, 'exhausted': True,
+            'reason': 'black screen, and the texture keys and the CPU 2D first-use upload are already on: no further step in the table'}
 
 
 def set_game_key(pdir, key, value):
@@ -182,6 +215,61 @@ def set_game_key(pdir, key, value):
     lines += [f'# automatic-profile retry (failure table): {key} on', f'{key}\t{value}']
     p.write_text('\n'.join(lines) + '\n', encoding='utf-8')
     return True
+
+
+def _read_android_env(pdir):
+    """The provisional android.tsv's current env values ({} when there is no profile yet)."""
+    p = Path(pdir) / 'android.tsv'
+    out = {}
+    if p.is_file():
+        for line in p.read_text(encoding='utf-8', errors='replace').splitlines():
+            if line.startswith('env\t'):
+                kv = line[4:]
+                if '=' in kv:
+                    k, v = kv.split('=', 1); out[k.strip()] = v.strip()
+    return out
+
+
+def set_env(pdir, key, value):
+    """Set a retry-table env switch in the provisional android.tsv (replace its env row, or append it with a comment saying why). True when the file changed.
+    Only the table's env switches, only 0/1: settings.tsv validates them as profile-scope bools."""
+    if key not in RETRY_ENVS: raise ValueError(f'{key} is not a retry-table env switch ({", ".join(RETRY_ENVS)})')
+    if value not in ('0', '1'): raise ValueError(f'{key} must be 0 or 1: {value}')
+    p = Path(pdir) / 'android.tsv'
+    if not p.is_file(): raise ValueError(f'{p} does not exist: no provisional profile to retry with')
+    lines = p.read_text(encoding='utf-8').splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith('env\t' + key + '='):
+            if line.split('=', 1)[1].strip() == value: return False
+            lines[i] = f'env\t{key}={value}'
+            p.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+            return True
+    lines += [f'# automatic-profile retry (failure table): {key}={value}', f'env\t{key}={value}']
+    p.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return True
+
+
+def set_online_sdk(pdir):
+    """Opt a provisional profile into its own online SDK (game.tsv `online_sdk 1` + android.tsv env DM_ONLINE_SDK=1): the packer then keeps the
+    online SDK's NRO (nro_collect.py online_sdk()) and the host loads it at run time (hle_ro.c online_sdk_ok()). True when anything changed."""
+    p = Path(pdir) / 'game.tsv'
+    if not p.is_file(): raise ValueError(f'{p} does not exist: no provisional profile to retry with')
+    lines = p.read_text(encoding='utf-8').splitlines()
+    changed = False
+    found = False
+    for i, line in enumerate(lines):
+        if line.startswith('online_sdk\t'):
+            found = True
+            if line.split('\t', 1)[1].strip() != '1':
+                lines[i] = 'online_sdk\t1'
+                changed = True
+            break
+    if not found:
+        lines += ['# automatic-profile retry (failure table): the game needs its own online SDK (Epic Online Services)', 'online_sdk\t1']
+        changed = True
+    if changed:
+        p.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return set_env(pdir, 'DM_ONLINE_SDK', '1') or changed
 
 
 def record_attempt(pdir, result, log_text=None, alias_headroom_gb=None):
@@ -235,9 +323,16 @@ def apply_retry(pdir, result=None, log_text=None, previous_headroom_gb=None):
             'step': match['step'] if match else None, 'exhausted': bool(match and match.get('exhausted')),
             'reason': match['reason'] if match else f'no row of the failure table matches a {result!r} report'
                                                     + (' (no log was given)' if not log_text else '')}
-    if match and match['step'] and 'game_key' in match['step']:
-        key, value = match['step']['game_key']
-        plan['changed'] = set_game_key(pdir, key, value)
+    if match and match['step']:
+        step = match['step']
+        if 'game_key' in step:
+            key, value = step['game_key']
+            plan['changed'] = set_game_key(pdir, key, value)
+        if 'env' in step:
+            for key, value in step['env'].items():
+                plan['changed'] = set_env(pdir, key, value)
+        if 'online_sdk' in step:
+            plan['changed'] = set_online_sdk(pdir)
     d = Path(pdir) / 'attempts'; d.mkdir(parents=True, exist_ok=True)
     name = _attempt_name('retry')
     i = 2
