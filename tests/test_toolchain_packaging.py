@@ -3,16 +3,75 @@
 # SKIP_DIRS, and 'ios' is there for the upstream iOS directory (nxnative/dm/ios/) — so the file
 # sysroot/usr/include/c++/v1/ios never reached the phone and the host build of astcenc failed on UNDER NIGHT
 # (fatal error: 'ios' file not found). The skip names are directories: a file with the same name still travels.
-# These tests need no NDK and no network: they copy synthetic trees (python -m unittest discover tests).
+# The packaged NDK also lost the static C++ runtime (libc++_static.a, libc++abi.a): build_toolchain kept only
+# the API directory of the sysroot libs, and build.py never linked the runtime at all (-static-libstdc++ does
+# nothing for the C driver), so the .so kept _ZSt7nothrow undefined and failed to load on the phone
+# (dlopen: cannot locate symbol _ZSt7nothrow). The packaging test and the guard test need no NDK and no
+# network; the link test needs NDK r27c and skips without it (python -m unittest discover tests).
 import importlib.util
-from pathlib import Path
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
+from pathlib import Path
 
-HERE = Path(__file__).resolve().parent.parent / 'packaging' / 'android-apk' / 'build_assets.py'
+REPO = Path(__file__).resolve().parent.parent
+HERE = REPO / 'packaging' / 'android-apk' / 'build_assets.py'
 spec = importlib.util.spec_from_file_location('build_assets', str(HERE))
 build_assets = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build_assets)
+
+TC = REPO / 'packaging' / 'android-apk' / 'build_toolchain.py'
+spec_tc = importlib.util.spec_from_file_location('build_toolchain', str(TC))
+build_toolchain = importlib.util.module_from_spec(spec_tc)
+spec_tc.loader.exec_module(build_toolchain)
+
+BUILD_PY = REPO / 'nxnative' / 'dm' / 'android' / 'build.py'
+GAME_UNDERNIGHT = '0100BD401D18A000'   # UNDER NIGHT IN-BIRTH II Sys:Celes: the game that failed at dlopen
+# The C++ runtime symbols the host's astcenc needs (operator new with std::nothrow, operator delete,
+# std::mutex / condition_variable, exceptions): none of them may stay undefined in the linked .so.
+RUNTIME_SYMBOLS = ('_ZSt7nothrow', '_ZnwmSt11align_val_tRKSt9nothrow_t', '_Znwm', '_ZdlPv', '_ZdaPv',
+                   '_ZdlPvSt11align_val_t', '__cxa_throw', '__cxa_allocate_exception',
+                   '_ZNSt6__ndk15mutex4lockEv', '_ZNSt6__ndk118condition_variable4waitERNS_11unique_lockINS_5mutexEEE')
+
+
+def find_ndk():
+    """NDK r27c, the pinned revision of the prebuilt job: ANDROID_NDK_HOME,
+    else the repo's tool copy (tests.yml installs it there)."""
+    for cand in (os.environ.get('ANDROID_NDK_HOME'), str(REPO / 'tools' / 'android-ndk-r27c')):
+        if not cand:
+            continue
+        p = Path(cand)
+        props = p / 'source.properties'
+        if props.is_file() and 'Pkg.Revision = 27.2.12479018' in props.read_text(encoding='utf-8', errors='replace'):
+            return p
+    return None
+
+
+def write_ndk_zip(path: Path):
+    """A synthetic NDK r27c zip with the entries ndk_parts() must keep and the ones it must drop."""
+    prebuilt = 'android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64'
+    lib = f'{prebuilt}/sysroot/usr/lib/aarch64-linux-android'
+    entries = {
+        f'{prebuilt}/sysroot/usr/include/c++/v1/ios': b'// ios\n',
+        f'{lib}/libc++_static.a': b'!<arch>\n',
+        f'{lib}/libc++abi.a': b'!<arch>\n',
+        f'{lib}/libstdc++.a': b'!<arch>\n',
+        f'{lib}/libc++experimental.a': b'!<arch>\n',
+        f'{lib}/libc++_shared.so': b'\x7fELF',
+        f'{lib}/31/libc++.a': b'INPUT(-lc++_static -lc++abi)\n',
+        f'{lib}/31/libc.so': b'\x7fELF',
+        f'{lib}/21/libc.so': b'\x7fELF',
+        f'{prebuilt}/lib/clang/18/include/arm_neon.h': b'// neon\n',
+        f'{prebuilt}/lib/clang/18/lib/linux/aarch64/libclang_rt.builtins-aarch64-android.a': b'!<arch>\n',
+        f'{prebuilt}/lib/clang/18/lib/linux/x86_64/libclang_rt.builtins-x86_64-android.a': b'!<arch>\n',
+        'android-ndk-r27c/source.properties': b'Pkg.Revision = 27.2.12479018\n',
+    }
+    with zipfile.ZipFile(path, 'w') as z:
+        for name, data in entries.items():
+            z.writestr(name, data)
 
 
 def write_toolchain(root: Path):
@@ -117,6 +176,69 @@ class ToolchainPackaging(unittest.TestCase):
             finally:
                 build_assets.file_sha256 = real
             self.assertNotEqual(first, second)
+
+    def test_packaged_sysroot_keeps_the_static_cxx_runtime(self):
+        # build_toolchain kept only the API directory of the sysroot libs, so the triple-level static
+        # C++ runtime never reached the phone: the link had nothing static to take.
+        with tempfile.TemporaryDirectory() as d:
+            zip_path = Path(d) / 'android-ndk-r27c-linux.zip'
+            write_ndk_zip(zip_path)
+            out = Path(d) / 'toolchain'
+            build_toolchain.ndk_parts(zip_path, out)
+            lib = (out / 'ndk' / 'toolchains' / 'llvm' / 'prebuilt' / 'linux-x86_64'
+                   / 'sysroot' / 'usr' / 'lib' / 'aarch64-linux-android')
+            self.assertTrue((lib / 'libc++_static.a').is_file())   # build.py names -lc++_static
+            self.assertTrue((lib / 'libc++abi.a').is_file())       # build.py names -lc++abi
+            self.assertTrue((lib / 'libstdc++.a').is_file())       # what -static-libstdc++ names
+            self.assertTrue((lib / '31' / 'libc++.a').is_file())   # the API directory still travels
+            self.assertFalse((lib / '21' / 'libc.so').exists())    # another API level does not
+            self.assertFalse((lib / 'libc++experimental.a').exists())   # unneeded: nothing links it
+            self.assertFalse((lib / 'libc++_shared.so').exists())       # the dynamic runtime is not linked
+            clang_lib = out / 'ndk' / 'toolchains' / 'llvm' / 'prebuilt' / 'linux-x86_64' / 'lib' / 'clang' / '18' / 'lib' / 'linux'
+            self.assertTrue((clang_lib / 'aarch64' / 'libclang_rt.builtins-aarch64-android.a').is_file())
+            self.assertFalse((clang_lib / 'x86_64').exists())      # the other ABIs' runtime libs are not ours
+
+    def test_linked_host_defines_nothrow(self):
+        # Needs NDK r27c: the full host build of UNDER NIGHT, then the linked .so must define the C++
+        # runtime symbols astcenc needs instead of leaving them undefined (the phone's dlopen failure).
+        ndk = find_ndk()
+        if ndk is None:
+            raise unittest.SkipTest('no NDK r27c (ANDROID_NDK_HOME or tools/android-ndk-r27c)')
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / 'out'
+            r = subprocess.run([sys.executable, str(BUILD_PY), '--ndk', str(ndk), '--game', GAME_UNDERNIGHT,
+                                '--play', '--release', '--jobs', '4', '--out', str(out)],
+                               cwd=REPO, capture_output=True, text=True, errors='replace', timeout=3600)
+            self.assertEqual(r.returncode, 0, f'the host build failed:\n{r.stdout}\n{r.stderr}')
+            so = out / 'libdmhost.so'
+            self.assertTrue(so.is_file(), 'the host build made no libdmhost.so')
+            nm = ndk / 'toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm'
+            r = subprocess.run([str(nm), '-D', '--undefined-only', str(so)],
+                               capture_output=True, text=True, errors='replace')
+            self.assertEqual(r.returncode, 0, f'llvm-nm failed on {so}:\n{r.stderr}')
+            undefined = {line.split()[-1] for line in r.stdout.splitlines() if line.split()}
+            for sym in RUNTIME_SYMBOLS:
+                self.assertNotIn(sym, undefined, f'{sym} is still undefined in the linked libdmhost.so')
+            self.assertNotIn('libc++_shared.so', r.stdout)   # the runtime is static: no dynamic C++ lib
+            self.assertNotIn('libstdc++.so', r.stdout)
+
+    def test_link_fails_clearly_without_the_static_runtime(self):
+        # A toolchain without the static runtime (a fake NDK with only the API directory): build.py must
+        # fail at once with the cause, not after a minute of compiling and a broken .so.
+        with tempfile.TemporaryDirectory() as d:
+            ndk = Path(d) / 'ndk'
+            lib = ndk / 'toolchains' / 'llvm' / 'prebuilt' / 'linux-x86_64' / 'sysroot' / 'usr' / 'lib' / 'aarch64-linux-android'
+            (lib / '31').mkdir(parents=True)
+            (lib / '31' / 'libc.so').write_bytes(b'\x7fELF')
+            r = subprocess.run([sys.executable, str(BUILD_PY), '--ndk', str(ndk), '--game', GAME_UNDERNIGHT,
+                                '--play', '--release', '--jobs', '4', '--out', str(Path(d) / 'out')],
+                               cwd=REPO, capture_output=True, text=True, errors='replace', timeout=300)
+            output = r.stdout + r.stderr
+            self.assertNotEqual(r.returncode, 0, 'the build must fail without the static C++ runtime')
+            self.assertIn('[RED]', output)
+            self.assertIn('libc++_static.a', output)
+            self.assertIn('nothrow', output)
+            self.assertNotIn('compiled 231 sources', output)   # it fails before compiling
 
 
 if __name__ == '__main__':
