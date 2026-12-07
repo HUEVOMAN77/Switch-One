@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Traducción a español latino neutro (ustedes, sin vosotros, sin vos).
-     Total: 1594 cadenas (1594 en inglés y 1594 en español).
+     Total: 1595 cadenas (1595 en inglés y 1595 en español).
      Fuente: android/app/src/main/res/values/strings.xml (rama arm).
      Las claves, los placeholders (%1$s / %1$d) y los escapes se
      conservaron tal como están en el original en inglés. -->
@@ -1639,6 +1639,7 @@
     <string name="autoprofile_recorded">Primer arranque registrado: %1$s</string>
     <string name="autoprofile_retry">Reintentar con otro perfil</string>
     <string name="autoprofile_retry_failed">No se pudo planear el siguiente intento.</string>
+    <string name="autoprofile_retry_error">El reintento falló: %1$s</string>
     <string name="autoprofile_plan_title">Siguiente intento</string>
     <string name="autoprofile_port_again">Portar de nuevo</string>
     <string name="autoprofile_port_again_hint">Abran Compilaciones con el espacio extra ya puesto, cuando el plan lo pide.</string>

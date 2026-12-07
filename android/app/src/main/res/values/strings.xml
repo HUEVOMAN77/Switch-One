@@ -1603,6 +1603,7 @@
     <string name="autoprofile_recorded">First boot recorded: %1$s</string>
     <string name="autoprofile_retry">Try another profile</string>
     <string name="autoprofile_retry_failed">The next try could not be planned.</string>
+    <string name="autoprofile_retry_error">The retry failed: %1$s</string>
     <string name="autoprofile_plan_title">Next try</string>
     <string name="autoprofile_port_again">Port again</string>
     <string name="autoprofile_port_again_hint">Opens Builds with the extra address space already set, when the plan asks for it.</string>

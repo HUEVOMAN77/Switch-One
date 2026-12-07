@@ -24,7 +24,7 @@ ROWS = REPO / 'android/app/src/main/java/com/nx/android/core/ui/components/Setti
 PROFILE = REPO / 'android/app/src/main/java/com/nx/android/domain/GameTechnicalProfile.kt'
 BRANDING_TEST = REPO / 'tests/test_docs_branding.py'
 
-EXPECTED_COUNTS = {'en': 1594, 'es': 1594, 'zh': 1592}
+EXPECTED_COUNTS = {'en': 1595, 'es': 1595, 'zh': 1593}
 
 
 def _keys(path):
@@ -70,11 +70,11 @@ class ComingSoonString(unittest.TestCase):
         self.assertIsNotNone(m, 'el encabezado de values-es perdió el Total')
         self.assertEqual(int(m.group(1)), EXPECTED_COUNTS['es'])
         readme = README.read_text(encoding='utf-8')
-        self.assertIn('1594 cadenas', readme)
-        self.assertNotIn('1593 cadenas', readme)
+        self.assertIn('1595 cadenas', readme)
+        self.assertNotIn('1594 cadenas', readme)
         branding = BRANDING_TEST.read_text(encoding='utf-8')
-        self.assertIn('1594,', branding,
-                      'test_docs_branding.py todavía espera 1593')
+        self.assertIn('1595,', branding,
+                      'test_docs_branding.py todavía espera 1594')
 
 
 class InertDecision(unittest.TestCase):

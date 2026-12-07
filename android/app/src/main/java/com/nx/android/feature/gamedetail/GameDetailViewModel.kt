@@ -234,11 +234,16 @@ data class GameDetailUiState(
      *  hasta que el jugador lo pide), el último primer arranque
      *  registrado ('started' | 'black' | 'closed', null hasta que el
      *  jugador contesta), y el perfil exportado para compartir (null
-     *  hasta que la exportación termina; exportFailed cuando falló). */
+     *  hasta que la exportación termina; exportFailed cuando falló). El
+     *  motivo del último reintento fallido, tal como lo dijo el porter
+     *  (null hasta que un reintento falla; un reintento nuevo o un
+     *  primer arranque nuevo lo limpian, y al salir del detalle el
+     *  estado entero se descarta). */
     val autoProfilePlan: AutoProfilePlan? = null,
     val autoProfileLastAttempt: String? = null,
     val autoProfileExportPath: String? = null,
     val autoProfileExportFailed: Boolean = false,
+    val autoProfileRetryError: String? = null,
 
     /** La actualización de perfiles de este juego (Fase 7 de "Fases 1 a
      *  10", Parte A): la versión actual y la anterior, el estado, cuándo
@@ -1095,32 +1100,44 @@ menuButton, movieFast, value)
     fun recordAttempt(profileDir: String, result: String, logFile: String?, aliasHeadroom: Int) {
         PortRunner(environmentSetup, guestLauncher, locale::str) { _ -> }
             .recordAttempt(profileDir, result, logFile, aliasHeadroom) { code ->
-                // Un intento nuevo deja sin efecto el plan anterior: el reintento se pide otra vez, con este intento.
+                // Un intento nuevo deja sin efecto el plan anterior y el error de un reintento fallido: el
+                // reintento se pide otra vez, con este intento.
                 if (code == 0) mutableUiState.value = mutableUiState.value.copy(
-                    autoProfileLastAttempt = result, autoProfilePlan = null)
+                    autoProfileLastAttempt = result, autoProfilePlan = null, autoProfileRetryError = null)
             }
     }
 
     /** Pide el plan del siguiente reintento (porter profiles retry --json): la tabla de fallos ya aplicó el paso del
      *  perfil en el disco (una clave de textura) o dice el espacio extra para el próximo port; el plan queda en el
-     *  estado para que la pantalla lo enseñe y ofrezca portar de nuevo. */
+     *  estado para que la pantalla lo enseñe y ofrezca portar de nuevo. Cuando el reintento falla, el plan queda en
+     *  null (el botón de reintentar vuelve) y el motivo que dijo el porter queda en el estado para que la pantalla
+     *  lo enseñe, en vez del texto genérico. */
     fun retryProfile(profileDir: String, logFile: String?, aliasHeadroom: Int) {
+        // Un reintento nuevo deja sin efecto el error anterior: la pantalla lo enseña solo hasta que se pide otro.
+        mutableUiState.value = mutableUiState.value.copy(autoProfileRetryError = null)
         val buf = StringBuilder()
         PortRunner(environmentSetup, guestLauncher, locale::str) { line -> buf.appendLine(line) }
             .retryProfile(profileDir, logFile, aliasHeadroom) { code ->
-                val plan = if (code == 0) runCatching { JSONObject(buf.toString()) }.getOrNull()?.let { json ->
-                    val step = json.optJSONObject("step")
-                    AutoProfilePlan(
-                        matched = json.optString("matched").takeIf { it.isNotEmpty() },
-                        reason = json.optString("reason"),
-                        aliasHeadroomGb = step?.optInt("alias_headroom_gb", -1)?.takeIf { it >= 0 },
-                        rePort = step?.optBoolean("re-port", false) ?: false,
-                        gameKey = step?.optJSONArray("game_key")?.let { arr ->
-                            if (arr.length() >= 1) arr.optString(0) else null
-                        },
-                    )
-                } else AutoProfilePlan(null, locale.str(R.string.autoprofile_retry_failed), null, false, null)
-                mutableUiState.value = mutableUiState.value.copy(autoProfilePlan = plan)
+                if (code == 0) {
+                    val plan = runCatching { JSONObject(buf.toString()) }.getOrNull()?.let { json ->
+                        val step = json.optJSONObject("step")
+                        AutoProfilePlan(
+                            matched = json.optString("matched").takeIf { it.isNotEmpty() },
+                            reason = json.optString("reason"),
+                            aliasHeadroomGb = step?.optInt("alias_headroom_gb", -1)?.takeIf { it >= 0 },
+                            rePort = step?.optBoolean("re-port", false) ?: false,
+                            gameKey = step?.optJSONArray("game_key")?.let { arr ->
+                                if (arr.length() >= 1) arr.optString(0) else null
+                            },
+                        )
+                    }
+                    mutableUiState.value = mutableUiState.value.copy(autoProfilePlan = plan, autoProfileRetryError = null)
+                } else {
+                    // El porter ya dijo el motivo en sus líneas [RED]; sin ellas (el proceso no llegó a arrancar,
+                    // o lo mató el sistema), la pantalla enseña el texto genérico.
+                    val reason = retryErrorText(buf.toString()) ?: locale.str(R.string.autoprofile_retry_failed)
+                    mutableUiState.value = mutableUiState.value.copy(autoProfilePlan = null, autoProfileRetryError = reason)
+                }
             }
     }
 
@@ -1895,6 +1912,22 @@ menuButton, movieFast, value)
     private companion object {
 
         const val KEY_TITLE_ID = "gameDetailTitleId"
+
+        /**
+         * El motivo de un reintento fallido, tal como lo dijo el porter: sus líneas [RED], sin el prefijo, en
+         * orden. Null cuando el porter no dijo nada (el proceso no llegó a arrancar, o lo mató el sistema): la
+         * pantalla enseña entonces el texto genérico. La línea de salida (exit code) no empieza por [RED] y no
+         * entra: no dice el motivo.
+         */
+        fun retryErrorText(output: String): String? {
+            val red = output.lineSequence()
+                .map { it.trim() }
+                .filter { it.startsWith("[RED] ") }
+                .map { it.removePrefix("[RED] ").trim() }
+                .filter { it.isNotEmpty() }
+                .toList()
+            return red.joinToString("\n").takeIf { it.isNotEmpty() }
+        }
 
     }
 

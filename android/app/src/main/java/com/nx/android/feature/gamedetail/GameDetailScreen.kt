@@ -1895,6 +1895,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                                     summary = autoProfileSummary,
                                     lastAttempt = detailState.autoProfileLastAttempt,
                                     plan = detailState.autoProfilePlan,
+                                    retryError = detailState.autoProfileRetryError,
                                     exportPath = detailState.autoProfileExportPath,
                                     exportFailed = detailState.autoProfileExportFailed,
                                     onRecordAttempt = { result ->
@@ -3686,6 +3687,7 @@ private fun AutoProfileSection(
     summary: AutoProfileSummary?,
     lastAttempt: String?,
     plan: AutoProfilePlan?,
+    retryError: String?,
     exportPath: String?,
     exportFailed: Boolean,
     onRecordAttempt: (String) -> Unit,
@@ -3744,6 +3746,11 @@ private fun AutoProfileSection(
         } else {
             QuietButton(locale.str(R.string.autoprofile_retry), onClick = onRetry,
                 modifier = Modifier.fillMaxWidth())
+        }
+        // El motivo del último reintento fallido, tal como lo dijo el porter (o el texto genérico cuando el
+        // porter no dijo nada): queda visible junto al botón de reintentar, hasta que se pide otro reintento.
+        if (retryError != null) {
+            Hint(locale.str(R.string.autoprofile_retry_error, retryError), size = 11.sp)
         }
         QuietButton(locale.str(R.string.autoprofile_export), onClick = onExport,
             modifier = Modifier.fillMaxWidth())

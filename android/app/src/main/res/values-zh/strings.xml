@@ -1577,6 +1577,7 @@
     <string name="autoprofile_recorded">已记录第一次启动：%1$s</string>
     <string name="autoprofile_retry">换个档案再试</string>
     <string name="autoprofile_retry_failed">无法规划下一步。</string>
+    <string name="autoprofile_retry_error">重试失败：%1$s</string>
     <string name="autoprofile_plan_title">下一步</string>
     <string name="autoprofile_port_again">重新移植</string>
     <string name="autoprofile_port_again_hint">打开“构建”，需要时已填好额外的地址空间。</string>
