@@ -79,6 +79,41 @@ El driver con el que corre un juego se elige en las opciones de ejecución de su
 
 ---
 
+## Mejoras nuevas de Switch One
+
+> 🧪 **Switch One todavía está en beta, pero en una beta más madura.** Todavía no es un port 100% estable ni la versión oficial, pero sí es jugable. Poco a poco van a ir saliendo nuevas actualizaciones para mejorarlo, hasta lanzar el port oficial con actualizaciones maduras. Esto es lo que ya trae esta beta.
+
+### Para teléfonos con MediaTek Helio, Dimensity y otras GPU Mali
+
+La mayoría de los teléfonos con MediaTek (Helio, Dimensity) usan GPU Mali, y las Mali **no leen texturas comprimidas BC** como las Adreno. Antes eso dejaba los juegos lentos o sin funcionar. Ahora Switch One lo resuelve solo:
+
+- **Transcodificación automática de texturas BC.** Al portear, el auto-perfil mide si tu GPU lee BC: si no la lee, prende la transcodificación sola y el host convierte las texturas BC a ASTC o ETC2 al jugar (BC7 y BC6H a ASTC 4x4, BC1 a ETC2 RGB, BC2 y BC3 a ETC2 RGBA, BC4 a EAC R11 y BC5 a EAC RG11), con caché en disco para no convertir dos veces. Si vos apagaste la opción a mano, se respeta: nunca se prende por encima de tu decisión. En un teléfono Adreno, que ya lee BC, no cambia nada.
+- **Lo que todavía se decodifica por CPU:** BC1 con alfa y BC4/BC5 con signo se siguen decodificando por CPU.
+
+### Portear más rápido y sin trabas
+
+- **El host ya viene precompilado.** El teléfono ya no compila todo el host desde cero por cada juego: trae 212 objetos precompilados y solo enlaza lo propio de cada juego. Portear un juego nuevo tarda unos 14 segundos de compilación en vez de unos 54.
+- **Auto-perfil:** si el juego no tiene perfil probado, la app lo analiza sola y arma un perfil experimental, con un resumen de lo que encontró.
+- **Reporte "¿Funcionó?":** al arrancar un juego por primera vez, la app te pregunta si funcionó, para ir registrando qué corre y qué no.
+- **Si el porteo falla, te dice por qué:** el reintento muestra el motivo del fallo, y la app reconoce los fallos más comunes para sugerir qué hacer.
+- **El análisis ya no se traba en juegos grandes:** el análisis del código del juego se hacía instrucción por instrucción y se quedaba más de 10 minutos sin avanzar en juegos Unity grandes como Hollow Knight: Silksong. Ahora analiza por bloques y termina en 1-2 minutos.
+- **Las versiones se ordenan bien:** la base [v0] va primero y [v1.9] queda antes que [v1.10].
+
+### Importar juegos con menos vueltas
+
+- **La pantalla de Compilaciones recuerda tu última carpeta**, así no empezás desde cero cada vez.
+- **Escanear carpeta:** lista los archivos de juego de una carpeta agrupados por juego, con el juego base primero.
+- **Últimos 5 archivos:** la pantalla muestra los últimos 5 archivos que elegiste, para volver a portearlos sin buscarlos de nuevo.
+
+### Más cosas que trae
+
+- **Búsqueda de mods en Nexus Mods:** buscá mods de un juego desde la app (por ahora solo busca y muestra; instalarlos todavía no).
+- **Reintento con archivos dañados:** una opción para reintentar el porteo aunque el archivo tenga partes dañadas.
+- **Volumen por juego:** el volumen se guarda por juego (el host todavía no lo lee; se aplica en el próximo arranque).
+- **Auditoría completa:** se revisó toda la app y se corrigieron 41 fallos, entre ellos que tocar un juego cerraba la app y el error que hacía fallar el porteo de Real Boxing 2.
+- **Asistente integrado:** la app trae un asistente que revisa tus juegos, el entorno y los fallos, y se conecta a cualquier servicio compatible con OpenAI. La clave se escribe en el teléfono y no sale de ahí.
+- **Lee NSP, XCI, NSZ y XCZ, de cualquier región.** La consola no tiene región, y el porteo tampoco: solo necesitás tus `prod.keys` y el archivo completo.
+
 ## Requisitos
 
 ### Android
@@ -86,7 +121,7 @@ El driver con el que corre un juego se elige en las opciones de ejecución de su
 - **Android 8.0 (API 26) o más nuevo.**
 - **1,5 GB libres para empezar:** la APK pesa unos 272 MB, el entorno descomprimido en el primer arranque unos 700 MB, más tus archivos de juego y los paquetes de datos.
 - **Una GPU que lea texturas comprimidas BC:** la app se desarrolla y se prueba en Qualcomm **Adreno** (Snapdragon); el dispositivo de prueba es un Lenovo Legion Y700 (Snapdragon 8 Elite, Adreno 830). Xclipse (Exynos 2200 en adelante) también debería leer texturas BC, pero no se probó ningún dispositivo Xclipse.
-- **Otras GPU (Mali/Immortalis en Dimensity, PowerVR):** sin probar. No leen texturas BC, así que sin la opción de transcodificación el runtime las decodifica en el CPU: más lento y con más memoria. Con la opción **Transcodificar texturas BC** prendida al portar, el host transcodifica las texturas BC a ASTC o ETC2 al jugar (BC7 y BC6H a ASTC, BC1–BC5 a ETC2 o EAC) en vez de decodificarlas por CPU; BC1 con alfa y BC4/BC5 con signo se siguen decodificando por CPU. La herramienta de escritorio todavía las rechaza por nombre al instalar; la ruta del teléfono no. Probalo vos: si un juego corre, contanos en qué dispositivo.
+- **Otras GPU (Mali/Immortalis en Dimensity, PowerVR):** sin probar en un teléfono real con Mali/Dimensity todavía. No leen texturas BC, así que sin transcodificación el runtime las decodifica en el CPU: más lento y con más memoria. **Switch One ya lo resuelve solo:** al portear, el auto-perfil mide si tu GPU lee BC y, si no la lee, prende la transcodificación sola (el host convierte las texturas BC a ASTC o ETC2 al jugar: BC7 y BC6H a ASTC, BC1–BC5 a ETC2 o EAC, con caché en disco); si vos apagaste la opción a mano, se respeta. BC1 con alfa y BC4/BC5 con signo se siguen decodificando por CPU. La herramienta de escritorio todavía las rechaza por nombre al instalar; la ruta del teléfono no. Probalo vos: si un juego corre, contanos en qué dispositivo.
 
 ### ARM Linux
 
@@ -224,9 +259,11 @@ Qué teléfono hace falta depende del juego:
 
 Y un aviso honesto: `playable` es en el teléfono donde se probó cada juego, que indica cada fila. En otro teléfono el mismo juego puede ir distinto, mejor o peor. Si probás un juego de la lista y en tu teléfono no funciona, no es que la lista mienta: el resultado depende del teléfono.
 
+Y al revés también pasa: hay juegos que **no están en la lista y corren a 60 fps estables en un Snapdragon 778G**, un procesador ya antiguo. Si tenés un juego que no está en la lista, probalo: si te corre, mandá tu reporte con el juego, la versión, tu teléfono y los cuadros por segundo, y se agrega a la lista para ir mejorando esos puntos.
+
 ## Juegos 100% funcionales (playable) — Switch One
 
-Lista verificada el 2026-12-03 en este repositorio, archivo `docs/PORT_CHECKLIST.md` (rama `arm`, commit `046eb422`).
+Lista verificada el 2026-12-09 en este repositorio, archivo `docs/PORT_CHECKLIST.md` (rama `arm`, commit `0e894746`).
 
 **<!-- count:playable -->69<!-- /count --> de <!-- count:total -->205<!-- /count --> juegos** están marcados como `playable`: se portaron y se jugaron de principio a fin en el dispositivo de prueba que indica cada fila. Los otros <!-- count:other_ported -->136<!-- /count --> portados están en `wip`, `experimental` o `boots` (arrancan pero no están completos), y <!-- count:unported -->0<!-- /count --> perfiles todavía no tienen port para Android. La tabla trae esos 69 más **Paper Mario: The Thousand-Year Door**, que en el original está en `wip` pero sí se puede jugar (la iluminación parpadea); por eso la tabla tiene <!-- count:playable_rows -->70<!-- /count --> filas.
 
@@ -258,7 +295,7 @@ Lista verificada el 2026-12-03 en este repositorio, archivo `docs/PORT_CHECKLIST
 | Football Manager 26 Touch | `0100D4A023450000` | actualización 1.0.2 | 30 fps | Se juega táctil · portear con un driver Turnip Vulkan (la multitud se ve con fallos en el driver de Qualcomm) · por @shirai91 |
 | Graveyard Keeper 2 | `0100005027A18000` | actualización 1.0.4 | 60 fps | por @shirai91 |
 | Hades II | `0100A00019DE0000` | actualización 1.0 | 60 fps | por @shirai91 |
-| Hollow Knight: Silksong | `010013C00E930000` | actualización 1.0.30000 | 60 fps | por @shirai91 |
+| Hollow Knight: Silksong | `010013C00E930000` | actualización 1.0.30000 | 60 fps | También 40 fps estables en un Huawei Nova 10 (Snapdragon 778G, Adreno 642L, Vulkan 1.1), versión 1.0.27776, puerto experimental · por @shirai91 |
 | Kirby and the Forgotten Land | `01004D300C5AE000` | actualización 1.1.0 | 30 fps | Probado en el AYN Thor (Adreno 740) con un driver Turnip Vulkan · por @DPR |
 | Kirby's Return to Dream Land Deluxe | `01006B601380E000` | — | 60 fps | Probado en el AYN Thor (Adreno 740) con un driver Turnip Vulkan · necesita el firmware de tu consola para las fuentes (`--firmware`) · por @DPR |
 | Layton's Mystery Journey: Katrielle and the Millionaires' Conspiracy DX+ | `0100FDB00AA80000` | actualización 1.1.0 | — | iQOO 9 V2171A (Snapdragon 8 Gen 1, Adreno 730, Android 15) · por @Bokyer |

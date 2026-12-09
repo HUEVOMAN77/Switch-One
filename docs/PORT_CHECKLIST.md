@@ -89,7 +89,7 @@ the author of the commit that introduced them.
 - [x] Hades · `0100535012974000` · experimental · 1.0.38233 · not tested, experimental port
 - [x] Hades II · `0100A00019DE0000` · playable · update 1.0 · 60 fps · ported by @shirai91
 - [x] Hollow Knight · `0100633007D48000` · experimental · 1.5.12620 · not tested, experimental port
-- [x] Hollow Knight: Silksong · `010013C00E930000` · playable · update 1.0.30000 · 60 fps · ported by @shirai91
+- [x] Hollow Knight: Silksong · `010013C00E930000` · playable · update 1.0.30000 · 60 fps · also 40 fps stable on a Huawei Nova 10 (Snapdragon 778G, Adreno 642L, Vulkan 1.1), version 1.0.27776, experimental port · ported by @shirai91
 - [x] Hyrule Warriors: Age of Calamity · `01002B00111A2000` · experimental · 1.3.0 · not tested, experimental port
 - [x] Hyrule Warriors: Definitive Edition · `0100AE00096EA000` · experimental · 1.0.1 · not tested, experimental port
 - [x] Kirby and the Forgotten Land · `01004D300C5AE000` · playable · update 1.1.0 · 30 fps (as on Switch) · tested on the AYN Thor (Adreno 740) with a Turnip Vulkan driver · ported by @DPR

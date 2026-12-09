@@ -25,7 +25,7 @@
 0100D4A023450000	Se juega táctil · portear con un driver Turnip Vulkan (la multitud se ve con fallos en el driver de Qualcomm)
 0100005027A18000
 0100A00019DE0000
-010013C00E930000
+010013C00E930000	También 40 fps estables en un Huawei Nova 10 (Snapdragon 778G, Adreno 642L, Vulkan 1.1), versión 1.0.27776, puerto experimental
 01004D300C5AE000	Probado en el AYN Thor (Adreno 740) con un driver Turnip Vulkan
 01006B601380E000	Probado en el AYN Thor (Adreno 740) con un driver Turnip Vulkan · necesita el firmware de tu consola para las fuentes (`--firmware`)
 0100FDB00AA80000	iQOO 9 V2171A (Snapdragon 8 Gen 1, Adreno 730, Android 15)
