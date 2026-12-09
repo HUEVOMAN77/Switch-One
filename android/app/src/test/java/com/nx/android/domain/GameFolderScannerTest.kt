@@ -88,6 +88,28 @@ class GameFolderScannerTest {
     }
 
     @Test
+    fun `versions compare numerically, so v1 dot 9 comes before v1 dot 10, base first`() {
+        val dir = tmpDir()
+        val v110 = touch(dir, "Game [0100000000010000][v1.10].nsp")
+        val v2 = touch(dir, "Game [0100000000010000][v2].nsp")
+        val v19 = touch(dir, "Game [0100000000010000][v1.9].nsp")
+        val base = touch(dir, "Game [0100000000010000][v0].nsp")
+
+        val found = GameFolderScanner.scan(dir)
+        assertEquals(listOf(base, v19, v110, v2), found.single().files)
+    }
+
+    @Test
+    fun `same version files fall back to the lowercase name`() {
+        val dir = tmpDir()
+        val b = touch(dir, "Game B [0100000000010000][v1].nsp")
+        val a = touch(dir, "Game A [0100000000010000][v1].nsp")
+
+        val found = GameFolderScanner.scan(dir)
+        assertEquals(listOf(a, b), found.single().files)
+    }
+
+    @Test
     fun `version tags order the files and an untagged file counts as the base`() {
         assertEquals(listOf(1, 0, 1), GameFolderScanner.versionOf("Game [v1.0.1].nsp"))
         assertEquals(listOf(0), GameFolderScanner.versionOf("Game [v0].nsp"))

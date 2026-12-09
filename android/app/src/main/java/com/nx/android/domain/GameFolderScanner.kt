@@ -60,7 +60,10 @@ object GameFolderScanner {
         }
         val out = ArrayList<ScannedGame>()
         for ((tid, files) in tagged) {
-            val sorted = files.sortedWith(compareBy({ versionKey(it.name) }, { it.name.lowercase() }))
+            val sorted = files.sortedWith(Comparator { a, b ->
+                val byVersion = compareVersions(versionKey(a.name), versionKey(b.name))
+                if (byVersion != 0) byVersion else a.name.lowercase().compareTo(b.name.lowercase())
+            })
             out += ScannedGame(tid, GameIdentity.displayName(sorted.first()), sorted)
         }
         for (f in untagged) {
@@ -71,6 +74,21 @@ object GameFolderScanner {
 
     /** La clave de orden de un archivo: su versión, o 0 cuando no trae etiqueta. */
     private fun versionKey(name: String): List<Int> = versionOf(name) ?: listOf(0)
+
+    /**
+     * Compara dos listas de versión número a número; la más corta
+     * primero cuando una es prefijo de la otra ([1] antes que [1, 0]).
+     * Una lista no es Comparable, así que el orden no puede pedirse
+     * con compareBy: este comparador es lo que el orden usa.
+     */
+    private fun compareVersions(a: List<Int>, b: List<Int>): Int {
+        val n = minOf(a.size, b.size)
+        for (i in 0 until n) {
+            val c = a[i].compareTo(b[i])
+            if (c != 0) return c
+        }
+        return a.size.compareTo(b.size)
+    }
 
     private fun collect(dir: File, depth: Int, maxDepth: Int, out: MutableList<File>) {
         val children = dir.listFiles() ?: return
