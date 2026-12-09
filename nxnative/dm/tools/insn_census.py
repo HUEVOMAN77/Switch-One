@@ -3,6 +3,7 @@
 (see d2r-mobile dm/tools/patch_nso.py header): svc #n, mrs/msr tpidr_el0, mrs tpidrro_el0,
 counter-timer reads (cntpct/cntvct/cntfrq), and any use of x18/w18 (Apple's kernel clobbers x18).
 Linear sweep over text, leaving out the data blocks patch_nso.py leaves alone (nso_code.py); literal pools / jump tables inside text can add a few false positives.
+Decoded in bulk, 16 KB at a time (nso_code.iter_decoded): one disasm_lite call per word stalled the survey on huge Unity mains.
 Usage: insn_census.py <module.nso> [--sites <tsv out>]"""
 import collections, os, struct, sys
 import re
@@ -30,21 +31,28 @@ def main():
     data = nso_code.data_blocks(img, base + tsz, md)
     c = collections.Counter(); svcs = collections.Counter(); sites = []
     total = 0; undecoded = 0
-    skip = set()
-    for s, e in data: skip.update(range(s - base, e - base, 4))
-    for off in range(0, len(text) - 3, 4):
-        if off in skip: continue
-        r = next(md.disasm_lite(text[off:off + 4], base + off), None)
-        if r is None: undecoded += 1; continue
-        total += 1; addr, _, mn, ops = r; kind = None
-        if mn == 'svc': kind = 'svc'; svcs[ops] += 1
-        elif mn in ('mrs', 'msr'):
-            for reg in ('tpidrro_el0', 'tpidr_el0', 'cntpct_el0', 'cntvct_el0', 'cntfrq_el0', 'cntpctss_el0', 'cntvctss_el0'):
-                if reg in ops: kind = '%s %s' % (mn, reg); break
-        if kind is None and X18.search(ops): kind = 'x18 use'
-        # sub sp, sp, xN: may leave sp misaligned, which Apple's kernel faults (patch_nso.py site_sp_align)
-        if kind is None and mn == 'sub' and re.fullmatch(r'sp, sp, x\d+', ops): kind = 'sub sp, sp, xN'
-        if kind: c[kind] += 1; sites.append((addr, kind, mn, ops))
+    # code ranges: text minus the data blocks — the same words the old per-word
+    # loop visited, decoded in bulk instead (nso_code.iter_decoded). One
+    # disasm_lite call per word stalled the survey on huge Unity mains.
+    ranges = []
+    lo = 0
+    for s, e in data:
+        if s - base > lo: ranges.append((lo, s - base))
+        lo = max(lo, e - base)
+    if lo < tsz: ranges.append((lo, tsz))
+    for lo, hi in ranges:
+        n = 0
+        for addr, mn, ops in nso_code.iter_decoded(md, text[lo:hi], base + lo):
+            n += 1; total += 1; kind = None
+            if mn == 'svc': kind = 'svc'; svcs[ops] += 1
+            elif mn in ('mrs', 'msr'):
+                for reg in ('tpidrro_el0', 'tpidr_el0', 'cntpct_el0', 'cntvct_el0', 'cntfrq_el0', 'cntpctss_el0', 'cntvctss_el0'):
+                    if reg in ops: kind = '%s %s' % (mn, reg); break
+            if kind is None and X18.search(ops): kind = 'x18 use'
+            # sub sp, sp, xN: may leave sp misaligned, which Apple's kernel faults (patch_nso.py site_sp_align)
+            if kind is None and mn == 'sub' and re.fullmatch(r'sp, sp, x\d+', ops): kind = 'sub sp, sp, xN'
+            if kind: c[kind] += 1; sites.append((addr, kind, mn, ops))
+        undecoded += (hi - lo) // 4 - n
     print('%s: %d instructions decoded (%d undecodable words)' % (path, total, undecoded))
     if data: print('  data blocks left out: %s' % ', '.join('%#x..%#x' % b for b in data))
     for k, v in c.most_common(): print('  %-22s %d' % (k, v))

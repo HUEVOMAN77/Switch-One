@@ -85,6 +85,27 @@ def fde_ranges(img):
     return sorted(out)
 
 
+def iter_decoded(md, buf, base):
+    """Yield (address, mnemonic, op_str) for every word capstone decodes in buf.
+
+    Sequential bulk disassembly, 16 KB at a time: A64 instructions are fixed 4
+    bytes, so this visits exactly the words a one-call-per-word loop would —
+    except capstone stops at the first word it cannot decode. That one word is
+    skipped and decoding resumes after it (patch_nso.py x18_words), so every
+    whole word is visited once: undecodable words = len(buf) // 4 - instructions
+    yielded. Trailing bytes short of a word are ignored, as a per-word loop's
+    range(0, len(buf) - 3, 4) would. buf must start at a 4-byte aligned address.
+    """
+    end = len(buf) & ~3
+    a = 0
+    while a < end:
+        stop = min(end, a + 0x4000); last = a - 4
+        for addr, _, mn, op in md.disasm_lite(buf[a:stop], base + a):
+            last = addr - base
+            yield addr, mn, op
+        a = stop if last + 4 >= stop else last + 8
+
+
 def data_blocks(img, text_end, md):
     """Sorted [(start, end)] of the data blocks in text [0, text_end) (see the module docstring). md: a capstone AArch64 disassembler"""
     gaps, last = [], 0
@@ -97,7 +118,8 @@ def data_blocks(img, text_end, md):
     for s, e in gaps:
         s, e = (s + 3) & ~3, e & ~3
         if e - s < DATA_MIN: continue
-        undecodable = sum(1 for a in range(s, e, 4) if next(md.disasm_lite(bytes(img[a:a + 4]), a), None) is None)
+        decoded = sum(1 for _ in iter_decoded(md, bytes(img[s:e]), s))
+        undecodable = (e - s) // 4 - decoded
         if undecodable * 4 > (e - s) // 4: out.append((s, e))
     return out
 
