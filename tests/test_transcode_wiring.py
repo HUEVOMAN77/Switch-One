@@ -161,7 +161,7 @@ class PredictorAndStrings(unittest.TestCase):
     def test_mixed_exists_in_policy_and_detail(self):
         policy = POLICY.read_text(encoding='utf-8')
         self.assertIn('MIXED,', policy)
-        self.assertIn('if (astc == true && etc2 == true) return Decision(Target.MIXED, Reason.MIXED)',
+        self.assertIn('if (astcCompression == true && etc2Compression == true) return Decision(Target.MIXED, Reason.MIXED)',
                       policy)
         detail = DETAIL.read_text(encoding='utf-8')
         self.assertIn('TextureTranscodePolicy.Reason.MIXED -> R.string.tex_predict_mixed', detail)

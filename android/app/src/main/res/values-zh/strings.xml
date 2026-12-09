@@ -345,6 +345,12 @@
     <string name="builds_start_title">开始一次移植</string>
     <string name="builds_start_hint">选择一个游戏文件开始移植；同目录的更新与 DLC 会自动带上。构建完成后它会在游戏库里出现。</string>
     <string name="builds_choose_game_file">选择游戏文件</string>
+    <string name="builds_scan_empty">此文件夹中没有游戏文件。</string>
+    <string name="builds_scan_folder">扫描文件夹</string>
+    <string name="builds_recent_files">最近的文件</string>
+    <string name="builds_scan_folder_pick">选择游戏文件夹</string>
+    <string name="builds_scan_title">此文件夹中的游戏</string>
+    <string name="builds_scan_unknown">文件名中没有标题 ID：移植时移植器仍会用 prod.keys 读取它。</string>
     <string name="builds_game_list">游戏名单</string>
     <string name="builds_game_list_title">支持的游戏</string>
     <string name="builds_game_list_empty">这个版本没有带上游戏名单。</string>
@@ -1559,6 +1565,11 @@
     <string name="autoprofile_reason_probe_no_dynamic">探测已确认系统驱动缺少游戏宿主所需的功能，因此打包了 Turnip。</string>
     <string name="autoprofile_reason_requires_vulkan13">配置文件需要 Vulkan 1.3，因此打包了 Turnip。</string>
     <string name="autoprofile_reason_vulkan13_system">设备驱动已是 Vulkan 1.3：无需 Turnip。</string>
+    <string name="autoprofile_reason_tex_none">无 BC，但也没有 ASTC 或 ETC2 目标：贴图仍由 CPU 解码。</string>
+    <string name="autoprofile_reason_tex_on">无原生 BC 压缩且已测得转码目标：BC 贴图将转码而非由 CPU 解码。</string>
+    <string name="autoprofile_reason_tex_unknown">尚未测量 BC 压缩：转码保持关闭，直到探针运行。</string>
+    <string name="autoprofile_tex_off">BC 贴图转码：关</string>
+    <string name="autoprofile_tex_on">BC 贴图转码：开</string>
     <string name="autoprofile_title">本机自动设置</string>
     <!-- Jugar sin portear, Fase 3: el perfil automático. -->
     <string name="autoprofile_label">自动档案（实验性）</string>

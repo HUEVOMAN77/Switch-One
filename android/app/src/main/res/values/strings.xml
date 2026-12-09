@@ -348,6 +348,12 @@
     <string name="builds_start_title">Start a port</string>
     <string name="builds_start_hint">Pick a game file to start a port; the updates and the DLC next to it are taken along. It appears in the library when the build is done.</string>
     <string name="builds_choose_game_file">Choose a game file</string>
+    <string name="builds_scan_empty">No game files in this folder.</string>
+    <string name="builds_scan_folder">Scan folder</string>
+    <string name="builds_recent_files">Recent files</string>
+    <string name="builds_scan_folder_pick">Choose the games folder</string>
+    <string name="builds_scan_title">Games in this folder</string>
+    <string name="builds_scan_unknown">No title ID in the file name: the porter will still read it with prod.keys when porting.</string>
     <string name="builds_game_list">Game list</string>
     <string name="builds_game_list_title">Supported games</string>
     <string name="builds_game_list_empty">The list of the games did not come with this build.</string>
@@ -1585,6 +1591,11 @@
     <string name="autoprofile_reason_probe_no_dynamic">The probe confirmed the system driver lacks what the game host needs, so Turnip is packed.</string>
     <string name="autoprofile_reason_requires_vulkan13">The profile needs Vulkan 1.3, so Turnip is packed.</string>
     <string name="autoprofile_reason_vulkan13_system">The device driver is already Vulkan 1.3: no Turnip needed.</string>
+    <string name="autoprofile_reason_tex_none">No BC, but no ASTC or ETC2 destination either: textures still decode on the CPU.</string>
+    <string name="autoprofile_reason_tex_on">No native BC compression and a destination was measured, so BC textures transcode instead of decoding on the CPU.</string>
+    <string name="autoprofile_reason_tex_unknown">BC compression was not measured yet: transcoding stays off until the probe runs.</string>
+    <string name="autoprofile_tex_off">BC texture transcode: off</string>
+    <string name="autoprofile_tex_on">BC texture transcode: on</string>
     <string name="autoprofile_title">Auto setup for this phone</string>
     <!-- Jugar sin portear, Fase 3: el perfil automático. -->
     <string name="autoprofile_label">Automatic profile (experimental)</string>

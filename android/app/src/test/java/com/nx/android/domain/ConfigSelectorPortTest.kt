@@ -196,6 +196,86 @@ class ConfigSelectorPortTest {
         )
     }
 
+    // ---- Transcodificación automática (teléfonos sin BC) ----
+
+    /** Un teléfono Mali sin BC (como un Helio G99): la misma RAM y núcleos que el Nova 10. */
+    private fun maliInput() = nova10Input().copy(
+        gpuFamily = GpuFamily.MALI,
+        vulkanVersion = CompatibilityCheck.VULKAN_1_3,
+        bcCompression = false,
+        astcCompression = true,
+        etc2Compression = true,
+        profileGraphics = "nvn",
+    )
+
+    @Test
+    fun `a Mali phone without BC transcodes automatically and says so`() {
+        val decision = ConfigSelector.portProfile(maliInput())
+
+        assertTrue(decision.textureTranscode)
+        assertTrue(decision.reasons.contains(ConfigSelector.PortReason.TEX_AUTO_ON))
+    }
+
+    @Test
+    fun `a Mali phone with only ASTC still transcodes the BC7 family`() {
+        val decision = ConfigSelector.portProfile(
+            maliInput().copy(etc2Compression = false)
+        )
+
+        assertTrue(decision.textureTranscode)
+        assertTrue(decision.reasons.contains(ConfigSelector.PortReason.TEX_AUTO_ON))
+    }
+
+    @Test
+    fun `a Mali phone with only ETC2 still transcodes the BC1-BC5 family`() {
+        val decision = ConfigSelector.portProfile(
+            maliInput().copy(astcCompression = false)
+        )
+
+        assertTrue(decision.textureTranscode)
+        assertTrue(decision.reasons.contains(ConfigSelector.PortReason.TEX_AUTO_ON))
+    }
+
+    @Test
+    fun `a phone with native BC never transcodes`() {
+        val decision = ConfigSelector.portProfile(
+            maliInput().copy(bcCompression = true)
+        )
+
+        assertFalse(decision.textureTranscode)
+        assertFalse(decision.reasons.contains(ConfigSelector.PortReason.TEX_AUTO_ON))
+        assertFalse(decision.reasons.contains(ConfigSelector.PortReason.TEX_OFF_UNKNOWN))
+        assertFalse(decision.reasons.contains(ConfigSelector.PortReason.TEX_OFF_NO_TARGET))
+    }
+
+    @Test
+    fun `an unmeasured phone does not transcode on a guess`() {
+        val decision = ConfigSelector.portProfile(nova10Input())
+
+        assertFalse(decision.textureTranscode)
+        assertTrue(decision.reasons.contains(ConfigSelector.PortReason.TEX_OFF_UNKNOWN))
+    }
+
+    @Test
+    fun `a phone without BC and without any destination stays on the CPU decode`() {
+        val decision = ConfigSelector.portProfile(
+            maliInput().copy(astcCompression = false, etc2Compression = false)
+        )
+
+        assertFalse(decision.textureTranscode)
+        assertTrue(decision.reasons.contains(ConfigSelector.PortReason.TEX_OFF_NO_TARGET))
+    }
+
+    @Test
+    fun `an OpenGL game never transcodes, even on a phone without BC`() {
+        val decision = ConfigSelector.portProfile(
+            maliInput().copy(profileGraphics = "gl")
+        )
+
+        assertFalse(decision.textureTranscode)
+        assertFalse(decision.reasons.contains(ConfigSelector.PortReason.TEX_AUTO_ON))
+    }
+
     private companion object {
         const val MB = 1024L * 1024
         const val GB = 1024L * 1024 * 1024

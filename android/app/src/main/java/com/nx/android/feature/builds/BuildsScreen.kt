@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -59,6 +61,7 @@ import com.nx.android.domain.BuildOptions
 import com.nx.android.domain.ConfigSelector
 import com.nx.android.domain.GameConfig
 import com.nx.android.domain.GameFile
+import com.nx.android.domain.GameFolderScanner
 import com.nx.android.domain.GameProfilePreset
 import com.nx.android.domain.VULKAN_DRIVER_SYSTEM
 import com.nx.android.domain.drivers.Driver
@@ -153,6 +156,8 @@ private fun BuildsScreen(lib: LibraryState, viewModel: BuildsViewModel, uiState:
     val target = uiState.target?.let(::File) ?: uiState.gameFile.takeIf { running }?.let { File(it) }
     val selected = uiState.history.firstOrNull { it.id == viewModel.selectedBuildId }
     val current = uiState.history.firstOrNull { it.id == viewModel.port.buildId }
+    // El resultado del escaneo de carpeta: null = sin diálogo.
+    var scanResults by remember { mutableStateOf<List<GameFolderScanner.ScannedGame>?>(null) }
 
     Box(Modifier.fillMaxSize()) {
     Column(
@@ -219,10 +224,41 @@ private fun BuildsScreen(lib: LibraryState, viewModel: BuildsViewModel, uiState:
                     // The main action and the secondary one: picking the file is what this page is for, the list is there to be read
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CapsuleButton(stringResource(R.string.builds_choose_game_file), onClick = {
-                            onRequest(PickerRequest(PickerMode.FILE, GAME_FILE_EXTENSIONS, File("/storage"),
+                            onRequest(PickerRequest(PickerMode.FILE, GAME_FILE_EXTENSIONS, viewModel.gamePickerStart(),
                                 locale.str(R.string.builds_choose_game_file), onPicked = { viewModel.setTarget(it) }))
                         }, modifier = Modifier.weight(1f))
+                        QuietButton(stringResource(R.string.builds_scan_folder), onClick = {
+                            onRequest(PickerRequest(PickerMode.DIR, emptySet(), viewModel.gamePickerStart(),
+                                locale.str(R.string.builds_scan_folder_pick), onPicked = { dir ->
+                                    viewModel.rememberGameFolderDir(dir)
+                                    scanResults = GameFolderScanner.scan(dir)
+                                }))
+                        })
                         QuietButton(stringResource(R.string.builds_game_list), onClick = onOpenGameList)
+                    }
+                    // Los últimos juegos elegidos: tocar uno lo pone como destino sin buscar el archivo.
+                    val recentFiles = viewModel.recentGameFiles()
+                    if (recentFiles.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                stringResource(R.string.builds_recent_files),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            recentFiles.forEach { f ->
+                                TextButton(
+                                    onClick = { viewModel.setTarget(f) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 30.dp),
+                                ) {
+                                    Text(
+                                        f.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 if (uiState.history.isNotEmpty()) History(uiState, viewModel)
@@ -235,6 +271,14 @@ private fun BuildsScreen(lib: LibraryState, viewModel: BuildsViewModel, uiState:
         if (agentVisible) {
             AgentEntry(onClick = onOpenAgent)
         }
+    }
+    // El resultado del escaneo de carpeta: tocar un archivo lo pone como destino.
+    scanResults?.let { results ->
+        GameFolderScanDialog(
+            results = results,
+            onPick = { f -> scanResults = null; viewModel.setTarget(f) },
+            onDismiss = { scanResults = null },
+        )
     }
     }
 }
@@ -340,6 +384,63 @@ private fun CancelConfirmDialog(onCancel: () -> Unit, onDismiss: () -> Unit) {
     )
 }
 
+/**
+ * Lo que el escaneo de carpeta encontró: los juegos de esa carpeta,
+ * agrupados por title ID con la base primero. Tocar un archivo lo pone
+ * como destino del port (y recuerda la carpeta). Un archivo sin title ID
+ * en el nombre sale en su propio grupo como sin identificar.
+ */
+@Composable
+private fun GameFolderScanDialog(
+    results: List<GameFolderScanner.ScannedGame>,
+    onPick: (File) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.builds_scan_title)) },
+        text = {
+            if (results.isEmpty()) {
+                Text(stringResource(R.string.builds_scan_empty))
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(results) { game ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                game.name + (game.titleId?.let { " [$it]" } ?: ""),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            if (game.titleId == null) {
+                                Text(
+                                    stringResource(R.string.builds_scan_unknown),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            game.files.forEach { f ->
+                                Text(
+                                    f.name,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth().clickable { onPick(f) }
+                                        .padding(vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+    )
+}
+
 // ---- 目标卡（未运行时）：游戏与参数，开始按钮 ------------------------------------------------------------------
 
 @Composable
@@ -382,7 +483,7 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
                 )
                 QuietButton(stringResource(R.string.builds_change), onClick = {
                     onRequest(PickerRequest(PickerMode.FILE, GAME_FILE_EXTENSIONS,
-                        File("/storage"), locale.str(R.string.builds_choose_game_file),
+                        viewModel.gamePickerStart(), locale.str(R.string.builds_choose_game_file),
                         onPicked = { nf ->
                             if (sourceMatchesTarget(f, nf)) viewModel.setTarget(nf)
                             else actions.onToast(locale.str(R.string.lib_source_mismatch))
@@ -908,7 +1009,8 @@ private fun AutoProfileCard(
     }
     val applied = cfg.vulkanDriver == decisionDriverValue &&
         cfg.aliasHeadroom == decision.aliasHeadroom &&
-        cfg.mtReplay == decision.mtReplay && cfg.lowMem == decision.lowMem
+        cfg.mtReplay == decision.mtReplay && cfg.lowMem == decision.lowMem &&
+        cfg.textureTranscode == decision.textureTranscode
     Section(stringResource(R.string.autoprofile_title)) {
         Hint(stringResource(R.string.autoprofile_hint), size = 11.sp)
         Hint(stringResource(R.string.autoprofile_driver, when (decision.driver) {
@@ -919,6 +1021,7 @@ private fun AutoProfileCard(
         Hint(stringResource(R.string.autoprofile_alias_auto), size = 11.sp)
         Hint(stringResource(if (decision.mtReplay) R.string.autoprofile_mt_on else R.string.autoprofile_mt_off), size = 11.sp)
         Hint(stringResource(if (decision.lowMem) R.string.autoprofile_lowmem_on else R.string.autoprofile_lowmem_off), size = 11.sp)
+        Hint(stringResource(if (decision.textureTranscode) R.string.autoprofile_tex_on else R.string.autoprofile_tex_off), size = 11.sp)
         Hint(stringResource(R.string.selector_decision_preset,
             locale.str(autoprofilePresetString(runtime.preset))), size = 11.sp)
         Hint(stringResource(R.string.selector_resolution, runtime.resolutionPercent.toString()), size = 11.sp)
@@ -947,6 +1050,9 @@ private fun autoprofilePortReasonString(reason: ConfigSelector.PortReason): Int 
     ConfigSelector.PortReason.MT_OFF_NO_SIGNAL -> R.string.autoprofile_reason_mt_off
     ConfigSelector.PortReason.LOW_MEMORY -> R.string.autoprofile_reason_low_memory
     ConfigSelector.PortReason.ALIAS_AUTO_PORTER -> R.string.autoprofile_reason_alias_auto
+    ConfigSelector.PortReason.TEX_AUTO_ON -> R.string.autoprofile_reason_tex_on
+    ConfigSelector.PortReason.TEX_OFF_UNKNOWN -> R.string.autoprofile_reason_tex_unknown
+    ConfigSelector.PortReason.TEX_OFF_NO_TARGET -> R.string.autoprofile_reason_tex_none
 }
 
 /**

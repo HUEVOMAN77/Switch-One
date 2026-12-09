@@ -34,6 +34,12 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         const val LANG = "lang"
         // the library's memory
         const val LIB_CONFIGS = "lib.configs"
+        // the last folder a game file was picked from (the file picker starts
+        // there instead of /storage every time; one folder, the latest)
+        const val LAST_GAME_FOLDER = "lib.last_game_folder"
+        // the last game files picked, most recent first (a JSON array of paths,
+        // at most 5; the picker page shows them so the player taps the game)
+        const val LAST_GAME_FILES = "lib.last_game_files"
         // title ID → the game's technical profile (Phase 1: preset, resolution, FPS, presentation, shaders, touch)
         const val LIB_GAME_PROFILES = "lib.gameprofiles"
         // the device capabilities, cached and versioned (Phase 2: one JSON object)

@@ -290,6 +290,11 @@ object ConfigSelector {
     // - Poca memoria: se reusa [MemoryCheck.advise] como hace [select]: con
     //   poca RAM o poco espacio, `--low-mem` (la traducción de sombreadores
     //   con dos procesos como mucho).
+    // - Transcodificación: la misma regla del detalle del juego
+    //   ([TextureTranscodePolicy.decide]): prendida solo cuando la sonda
+    //   midió que la GPU no tiene BC y hay destino (ASTC o ETC2). Con BC
+    //   nativo, sin medir o sin destino queda apagada; el host vuelve a
+    //   decidir al arrancar con el controlador activo.
     // - Resolución: es la [Decision] de [select] con los mismos datos (el
     //   Turnip elegido cuenta como Vulkan 1.3 para este juego): preajuste y
     //   % de resolución, con sus razones. El preajuste se guarda como perfil
@@ -334,6 +339,12 @@ object ConfigSelector {
         LOW_MEMORY,
         /** Alias en Auto: el porter ya pone 8 GB / 0 según la versión. */
         ALIAS_AUTO_PORTER,
+        /** Transcode prendido solo: la GPU no tiene BC y hay destino medido. */
+        TEX_AUTO_ON,
+        /** Transcode apagado: la compresión BC no está medida todavía. */
+        TEX_OFF_UNKNOWN,
+        /** Transcode apagado: sin BC, pero tampoco ASTC ni ETC2 adonde ir. */
+        TEX_OFF_NO_TARGET,
     }
 
     /** Un Turnip instalado, listo para empaquetar: etiqueta y ruta de su .so. */
@@ -354,6 +365,11 @@ object ConfigSelector {
      * @param profileGraphics la gráfica del juego (`graphics` del perfil:
      *   vulkan / gl / nvn, "" = no se sabe). Hoy solo se guarda por si la
      *   pantalla la quiere mostrar: ninguna regla decide por ella.
+     * @param bcCompression la GPU comprime BC de forma nativa (null = sin
+     *   medir, nunca "no lo tiene"): la transcodificación solo se prende
+     *   sola cuando se midió que NO la tiene.
+     * @param astcCompression la GPU comprime ASTC (null = sin medir).
+     * @param etc2Compression la GPU comprime ETC2 (null = sin medir).
      */
     data class PortInput(
         val gpuFamily: GpuFamily = GpuFamily.UNKNOWN,
@@ -370,6 +386,9 @@ object ConfigSelector {
         val currentProfile: GameTechnicalProfile? = null,
         val profileRequiresVulkan13: Boolean = false,
         val profileGraphics: String = "",
+        val bcCompression: Boolean? = null,
+        val astcCompression: Boolean? = null,
+        val etc2Compression: Boolean? = null,
     )
 
     /**
@@ -383,10 +402,16 @@ object ConfigSelector {
      * @param mtReplay multihilo prendido (hipótesis sin medir: 8 núcleos y
      *   6 GB o más).
      * @param lowMem modo de poca memoria (traducción con dos procesos).
+     * @param textureTranscode transcodificar texturas BC en vez de
+     *   decodificarlas por CPU: prendido solo cuando la sonda midió que la
+     *   GPU no tiene BC y hay destino (ASTC o ETC2). Con BC nativo, sin
+     *   medir o sin destino queda apagado; el host vuelve a decidir al
+     *   arrancar con el controlador activo, así que en un Adreno no cambia
+     *   nada.
      * @param runtime la decisión de ejecución ([select]): preajuste,
      *   resolución, FPS, presentación, con sus razones.
      * @param reasons las razones del porteo, en orden fijo: controlador,
-     *   multihilo, memoria, alias.
+     *   multihilo, memoria, alias, transcodificación.
      */
     data class PortDecision(
         val driver: PortDriver,
@@ -397,6 +422,7 @@ object ConfigSelector {
         val lowMem: Boolean,
         val runtime: Decision,
         val reasons: List<PortReason>,
+        val textureTranscode: Boolean = false,
     )
 
     /** Multihilo: núcleos mínimos para darle un hilo propio a la grabación. */
@@ -466,7 +492,27 @@ object ConfigSelector {
         if (lowMem) reasons += PortReason.LOW_MEMORY
         // 4. Alias: siempre Auto (el porter ya decide); la razón lo explica.
         reasons += PortReason.ALIAS_AUTO_PORTER
-        // 5. Ejecución: el selector de siempre, con el Turnip elegido
+        // 5. Texturas BC: prendido solo cuando la sonda midió que la GPU no
+        // tiene BC y hay destino (ASTC o ETC2). La misma regla que muestra el
+        // detalle del juego ([TextureTranscodePolicy.decide]): con BC nativo
+        // no hay nada que transcodificar, sin medir no se decide, sin
+        // destino la CPU sigue. Un juego OpenGL queda apagado (el porter
+        // ignora el pedido ahí) y el host vuelve a decidir al arrancar con
+        // el controlador activo, así que en un Adreno no cambia nada.
+        val texDecision = TextureTranscodePolicy.decide(
+            input.bcCompression, input.astcCompression, input.etc2Compression,
+            input.profileGraphics,
+        )
+        val textureTranscode = texDecision.target != TextureTranscodePolicy.Target.OFF
+        when (texDecision.reason) {
+            TextureTranscodePolicy.Reason.ASTC,
+            TextureTranscodePolicy.Reason.ETC2,
+            TextureTranscodePolicy.Reason.MIXED -> reasons += PortReason.TEX_AUTO_ON
+            TextureTranscodePolicy.Reason.UNKNOWN -> reasons += PortReason.TEX_OFF_UNKNOWN
+            TextureTranscodePolicy.Reason.NO_TARGET -> reasons += PortReason.TEX_OFF_NO_TARGET
+            else -> { /* BC nativo, OpenGL u otra interfaz: apagado por defecto, sin razón */ }
+        }
+        // 6. Ejecución: el selector de siempre, con el Turnip elegido
         // contando como Vulkan 1.3 para este juego.
         val runtime = select(
             Input(
@@ -490,6 +536,7 @@ object ConfigSelector {
             lowMem = lowMem,
             runtime = runtime,
             reasons = reasons,
+            textureTranscode = textureTranscode,
         )
     }
 }

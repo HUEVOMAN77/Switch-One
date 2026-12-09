@@ -103,21 +103,33 @@ object TextureTranscodePolicy {
      * La decisión es por familia de formatos, como el host: una familia sin
      * medir no se decide, y una familia sin destino medido sigue por CPU.
      */
-    fun decide(caps: DeviceCapabilities, gameGraphics: String?): Decision {
+    fun decide(caps: DeviceCapabilities, gameGraphics: String?): Decision =
+        decide(caps.bcCompression, caps.astcCompression, caps.etc2Compression, gameGraphics)
+
+    /**
+     * La misma decisión, con las tres capacidades ya medidas (null = sin
+     * medir, nunca "no lo tiene"): la usa el auto-perfil de porteo
+     * ([ConfigSelector.portProfile]), que recibe las capacidades sueltas y
+     * no el objeto entero.
+     */
+    fun decide(
+        bcCompression: Boolean?,
+        astcCompression: Boolean?,
+        etc2Compression: Boolean?,
+        gameGraphics: String?,
+    ): Decision {
         when (gameGraphics?.trim()?.lowercase()) {
             "gl" -> return Decision(Target.OFF, Reason.GL_GAME)
             null, "", "nvn" -> { /* la decisión sale de las capacidades */ }
             else -> return Decision(Target.OFF, Reason.OTHER_API)
         }
-        if (caps.bcCompression == true) return Decision(Target.OFF, Reason.BC_NATIVE)
-        if (caps.bcCompression == null) return Decision(Target.OFF, Reason.UNKNOWN)
+        if (bcCompression == true) return Decision(Target.OFF, Reason.BC_NATIVE)
+        if (bcCompression == null) return Decision(Target.OFF, Reason.UNKNOWN)
         // Sin BC nativo (medido): cada familia va a su destino.
-        val astc = caps.astcCompression
-        val etc2 = caps.etc2Compression
-        if (astc == true && etc2 == true) return Decision(Target.MIXED, Reason.MIXED)
-        if (astc == true) return Decision(Target.ASTC, Reason.ASTC)
-        if (etc2 == true) return Decision(Target.ETC2, Reason.ETC2)
-        if (astc == false && etc2 == false) {
+        if (astcCompression == true && etc2Compression == true) return Decision(Target.MIXED, Reason.MIXED)
+        if (astcCompression == true) return Decision(Target.ASTC, Reason.ASTC)
+        if (etc2Compression == true) return Decision(Target.ETC2, Reason.ETC2)
+        if (astcCompression == false && etc2Compression == false) {
             return Decision(Target.OFF, Reason.NO_TARGET)
         }
         // Una de las dos familias quedó sin medir: no se puede elegir.

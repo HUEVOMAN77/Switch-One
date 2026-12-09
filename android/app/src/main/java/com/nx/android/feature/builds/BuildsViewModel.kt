@@ -18,9 +18,11 @@ import com.nx.android.domain.BootLedgerRepository
 import com.nx.android.domain.ConfigSelector
 import com.nx.android.domain.DeviceCapabilities
 import com.nx.android.domain.GameConfig
+import com.nx.android.domain.GAME_FILE_EXTENSIONS
 import com.nx.android.domain.GameInfo
 import com.nx.android.domain.GameInspector
 import com.nx.android.domain.MemorySnapshot
+import com.nx.android.domain.RecentGameFiles
 import com.nx.android.domain.VULKAN_DRIVER_SYSTEM
 import com.nx.android.domain.drivers.Driver
 import com.nx.android.domain.library.GameTechnicalProfileRepository
@@ -37,6 +39,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 
 data class BuildsUiState(
     val target: String? = null,
@@ -163,6 +166,50 @@ class BuildsViewModel @Inject constructor(
         preparing = file != null
         library.buildsTarget = file
         if (file == null) gameInfo.clear() else gameInfo.read(file, prefs.keys)
+        // La carpeta de la que salió el juego se recuerda: el próximo
+        // selector de archivos arranca ahí en vez de en /storage. El archivo
+        // también queda en los recientes, para tocarlo sin buscarlo.
+        if (file != null) {
+            rememberGameFolder(file)
+            rememberGameFile(file)
+        }
+    }
+
+    /** Los últimos archivos de juego elegidos que todavía existen. */
+    fun recentGameFiles(): List<File> {
+        val stored = prefs.array(PrefsStore.LAST_GAME_FILES)
+        val paths = (0 until stored.length()).mapNotNull { stored.optString(it).takeIf { s -> s.isNotBlank() } }
+        return RecentGameFiles.existing(paths)
+    }
+
+    /** Guarda un archivo de juego entre los recientes (5 como mucho). */
+    fun rememberGameFile(file: File) {
+        if (file.extension.lowercase() !in GAME_FILE_EXTENSIONS) return
+        val stored = prefs.array(PrefsStore.LAST_GAME_FILES)
+        val paths = (0 until stored.length()).mapNotNull { stored.optString(it).takeIf { s -> s.isNotBlank() } }
+        val updated = RecentGameFiles.push(paths, file.absolutePath)
+        prefs.putArray(PrefsStore.LAST_GAME_FILES, JSONArray(updated))
+    }
+
+    /**
+     * Dónde arranca el selector de archivos de juego: la última carpeta de
+     * la que se eligió un juego, cuando todavía existe; si no, /storage.
+     */
+    fun gamePickerStart(): File {
+        val remembered = prefs.str(PrefsStore.LAST_GAME_FOLDER)
+        val dir = remembered.takeIf { it.isNotBlank() }?.let { File(it) }
+        return if (dir != null && dir.isDirectory) dir else File("/storage")
+    }
+
+    /** Guarda la carpeta de un archivo de juego como última usada. */
+    fun rememberGameFolder(file: File) {
+        if (file.extension.lowercase() !in GAME_FILE_EXTENSIONS) return
+        file.parentFile?.let { rememberGameFolderDir(it) }
+    }
+
+    /** Guarda una carpeta de juegos como última usada (la del escaneo). */
+    fun rememberGameFolderDir(dir: File) {
+        if (dir.isDirectory) prefs.put(PrefsStore.LAST_GAME_FOLDER, dir.absolutePath)
     }
 
     fun buildStarted() { preparing = false }
@@ -251,6 +298,7 @@ class BuildsViewModel @Inject constructor(
             },
             mtReplay = decision.mtReplay,
             lowMem = decision.lowMem,
+            textureTranscode = decision.textureTranscode,
         )
         // aliasHeadroom: la decisión siempre es Auto y el porter ya decide
         // (8 GB versión no probada, 0 probada): no se toca lo de la base.
@@ -283,6 +331,7 @@ class BuildsViewModel @Inject constructor(
             aliasHeadroom = decision.aliasHeadroom,
             mtReplay = decision.mtReplay,
             lowMem = decision.lowMem,
+            textureTranscode = decision.textureTranscode,
         )
         library.setConfig(file, updated)
         preparedConfig = updated
@@ -351,6 +400,9 @@ class BuildsViewModel @Inject constructor(
                 currentProfile = technical,
                 profileRequiresVulkan13 = profile?.requires?.contains("vulkan13") == true,
                 profileGraphics = profile?.graphics.orEmpty(),
+                bcCompression = caps.bcCompression,
+                astcCompression = caps.astcCompression,
+                etc2Compression = caps.etc2Compression,
             )
         )
     }
