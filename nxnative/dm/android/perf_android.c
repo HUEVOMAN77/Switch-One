@@ -5,6 +5,7 @@
 //   CPU governor raises clocks before a frame runs late instead of after (the hint is ignored where the API is missing).
 #include <android/native_window.h>
 #include "dm_pacing.h"   // the frame-pacing policy
+#include "dm_perf_policy.h"   // Sistema Dual Fase 3: Modo Turbo, the thermal governor, fast-core masks (pure decisions)
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -43,6 +44,36 @@ static APerformanceHintSession *g_hint; static int64_t g_hint_target; static int
 static AWorkDuration *g_wd;   // made once, its fields set for each frame's report
 
 static int64_t perf_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec; }
+
+// Sistema Dual Fase 3: Modo Turbo (DM_TURBO, KYVREN's toggle, default on) over the pieces below --
+// ADPF, DM_GPU_TURBO, DM_PIN_REPLAY. The decision itself is dm_perf_policy.h; here it is only read.
+static int turbo_on(void) { return dm_turbo_on(getenv("DM_TURBO")); }
+
+// The thermal governor's reading: AThermal (Android 11, API 30) by dlsym, like APerformanceHint
+// below, so API 26-29 simply has no reading (-1, unknown) and background work behaves as before.
+// Cached for a second: the prewarm threads and the mount prefetch ask per block/pipeline, and
+// the status moves on a scale of seconds. At SEVERE+ only background work stops
+// (dm_background_allowed); the game's frames are never cut by heat here.
+int dm_thermal_status(void) {
+    static void *mgr; static int (*get_status)(void *); static int tried;
+    static _Atomic int cached = -1; static _Atomic int64_t cached_at;
+    int64_t now = perf_now();
+    if (now - atomic_load(&cached_at) < 1000000000ll) return atomic_load(&cached);
+    if (!tried) {
+        tried = 1;
+        void *lib = dlopen("libandroid.so", RTLD_NOW);
+        void *(*acquire)(void) = lib ? dlsym(lib, "AThermal_acquireManager") : NULL;
+        get_status = lib ? dlsym(lib, "AThermal_getCurrentThermalStatus") : NULL;
+        if (acquire && get_status) mgr = acquire();
+        if (!mgr) { get_status = NULL; LOG("[perf] no AThermal on this Android: the thermal governor has no reading, background work stays on"); }
+    }
+    int st = mgr && get_status ? get_status(mgr) : -1;
+    if (st < 0 || st > 6) st = -1;
+    static int last = -2;
+    if (st != last) { last = st; if (st >= DM_THERMAL_SEVERE) LOG("[perf] thermal status %d (SEVERE+): background work pauses (prewarm, prefetch, cache fills), the game's frames do not", st); }
+    atomic_store(&cached, st); atomic_store(&cached_at, now);
+    return st;
+}
 
 // DM_GPU_TURBO=1 (live, read every 60 presents): Adreno's GPU at its highest clock (thermal limits still apply) through the KGSL property libadrenotools'
 // adrenotools_set_turbo sets: power control off on /dev/kgsl-3d0; 0 gives it back. A frame held at 30 fps lets the GPU governor lower the clock until the work
@@ -102,7 +133,11 @@ static int turbo_set(int want) {
 static void gpu_turbo(void) {
     pthread_mutex_lock(&g_turbo_mu);
     if (g_turbo_dead) { pthread_mutex_unlock(&g_turbo_mu); return; }
-    const char *e = getenv("DM_GPU_TURBO"); int tm = dm_pacing_turbo(), want = tm == 2 ? turbo_auto(g_turbo_on) : tm == 3 ? turbo_need(g_turbo_on) : tm;   // dm_pacing.c; e names it in the log
+    const char *e = getenv("DM_GPU_TURBO");
+    // Modo Turbo: OFF forces the GPU clock control back to the governor whatever the pack set;
+    // ON with no DM_GPU_TURBO choice runs "need" (only while held below the target).
+    int tm = dm_turbo_gpu_mode(turbo_on(), e ? dm_pacing_turbo() : -1);
+    int want = tm == 2 ? turbo_auto(g_turbo_on) : tm == 3 ? turbo_need(g_turbo_on) : tm;   // dm_pacing.c; e names it in the log
     if (want != g_turbo_on) {
         if (turbo_set(want)) {
             g_turbo_dead = 1;
@@ -122,7 +157,8 @@ void dm_perf_gpu_release(void) {
 static void hint_init(int64_t target) {
     static int tried; if (tried) return; tried = 1;
     gpu_turbo();
-    if (getenv("DM_NO_ADPF")) return;
+    LOG("[perf] Modo Turbo %s (DM_TURBO)", turbo_on() ? "on" : "off");
+    if (!dm_turbo_adpf(turbo_on(), getenv("DM_NO_ADPF"))) { LOG("[perf] ADPF off (%s)", turbo_on() ? "DM_NO_ADPF" : "Modo Turbo off"); return; }
     void *lib = dlopen("libandroid.so", RTLD_NOW); if (!lib) return;
     H.get = dlsym(lib, "APerformanceHint_getManager"); H.create = dlsym(lib, "APerformanceHint_createSession");
     H.update = dlsym(lib, "APerformanceHint_updateTargetWorkDuration"); H.report = dlsym(lib, "APerformanceHint_reportActualWorkDuration");
@@ -197,13 +233,15 @@ static void hint_threads_scan(int32_t self) {
 // errno from sched_setaffinity, or -2 when the cores' clocks are unknown or all alike. l: the cores, for logs; *hi: the highest maximum clock in MHz
 static int pin_set(int which, char *l, size_t ln, long *hi) {
     long n = sysconf(_SC_NPROCESSORS_CONF); if (n > 32) n = 32;
-    long mhz[32] = {0}, top = 0, lo = 0;
+    long mhz[32] = {0}, top = 0;
     for (long c = 0; c < n; c++) { char p[96]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", c); FILE *f = fopen(p, "r");
-        if (f) { if (fscanf(f, "%ld", &mhz[c]) != 1) mhz[c] = 0; fclose(f); } mhz[c] /= 1000; if (mhz[c] > top) top = mhz[c]; if (mhz[c] && (!lo || mhz[c] < lo)) lo = mhz[c]; }
+        if (f) { if (fscanf(f, "%ld", &mhz[c]) != 1) mhz[c] = 0; fclose(f); } mhz[c] /= 1000; if (mhz[c] > top) top = mhz[c]; }
     *hi = top; l[0] = 0;
-    if (which && (!top || top == lo)) return -2;
+    // which: 1 prime tier, 2 every big core (dm_perf_policy.h masks), 0 every core
+    uint32_t mask = which == 1 ? dm_prime_core_mask(mhz, (int)n) : which == 2 ? dm_big_core_mask(mhz, (int)n) : 0;
+    if (which && !mask) return -2;
     cpu_set_t set; CPU_ZERO(&set); size_t o = 0;
-    for (long c = 0; c < n; c++) if (!which || (which == 1 ? mhz[c] == top : mhz[c] > lo)) { CPU_SET(c, &set); if (o < ln) o += (size_t)snprintf(l + o, ln - o, " %ld", c); }
+    for (long c = 0; c < n; c++) if (!which || (mask & (1u << c))) { CPU_SET(c, &set); if (o < ln) o += (size_t)snprintf(l + o, ln - o, " %ld", c); }
     return sched_setaffinity(0, sizeof set, &set) ? -1 : 0;
 }
 // DM_PIN_REPLAY=need: the replay thread starts on every core and goes to the prime cores only while its mean time a frame (dm_perf_frame_cost) is over
@@ -217,29 +255,35 @@ static int pin_set(int which, char *l, size_t ln, long *hi) {
 #define PIN_OFF_NS 6000000ll
 #define PIN_OFF_MIN_NS 3000000ll
 static int64_t g_replay_mean;   // the replay's time a frame, a running mean over ~16 frames (dm_perf_frame_cost; read here on the replay thread)
-static void replay_need(void) {
+static void replay_need(int tier) {   // tier: pin_set's 1 prime (explicit DM_PIN_REPLAY=need) or 2 big (Modo Turbo need-big)
     static unsigned calls; static int pinned, dead; static int64_t changed, off_at, hold = 20000000000ll, lim = PIN_OFF_NS;
     if (dead || ++calls % 60) return;
     int64_t r = __atomic_load_n(&g_replay_mean, __ATOMIC_RELAXED), now = perf_now(); char l[160]; long hi;
     if (r <= 0) return;
     if (!pinned && r > PIN_ON_NS) {
-        int e = pin_set(1, l, sizeof l, &hi);
+        int e = pin_set(tier, l, sizeof l, &hi);
         if (e == -2) { dead = 1; LOG("[perf] DM_PIN_REPLAY=need: the cores' clocks are unknown or all alike, not pinned"); return; }
         if (e) { static int said; if (!said++) LOG("[perf] DM_PIN_REPLAY=need: sched_setaffinity refused CPUs%s (%s): tried again every 60 presents", l, strerror(errno)); return; }
         if (off_at && now - off_at < 60000000000ll) { hold = hold * 2 > 300000000000ll ? 300000000000ll : hold * 2; lim = lim * 4 / 5 < PIN_OFF_MIN_NS ? PIN_OFF_MIN_NS : lim * 4 / 5; }
-        pinned = 1; changed = now; LOG("[perf] DM_PIN_REPLAY=need: replay %.1f ms a frame, the replay thread on CPUs%s (prime, up to %ld MHz; kept at least %.0f s, back under %.1f ms)", r / 1e6, l, hi, hold / 1e9, lim / 1e6);
+        pinned = 1; changed = now; LOG("[perf] DM_PIN_REPLAY=need: replay %.1f ms a frame, the replay thread on CPUs%s (%s, up to %ld MHz; kept at least %.0f s, back under %.1f ms)", r / 1e6, l, tier == 1 ? "prime" : "big cores", hi, hold / 1e9, lim / 1e6);
     } else if (pinned && r < lim && now - changed > hold) {
         if (pin_set(0, l, sizeof l, &hi)) return;
         pinned = 0; changed = off_at = now; LOG("[perf] DM_PIN_REPLAY=need: replay %.1f ms a frame, the replay thread on every core again", r / 1e6);
     }
 }
 void dm_perf_replay_thread(void) {
-    static int state, tries, calls, need = -1;   // state: 0 not asked yet, 1 settled (pinned, not wanted or given up), 2 refused so far
-    if (need < 0) { const char *e = getenv("DM_PIN_REPLAY"); need = e && !strcmp(e, "need"); }
-    if (need) { replay_need(); return; }
+    static int state, tries, calls, form = -1;   // state: 0 not asked yet, 1 settled (pinned, not wanted or given up), 2 refused so far
+    if (form < 0) {
+        const char *e = getenv("DM_PIN_REPLAY");
+        int explicit_form = !e || !*e || !strcmp(e, "0") ? 0 : !strcmp(e, "prime") ? 1 : !strcmp(e, "need") ? 3 : 2;
+        form = dm_turbo_pin_form(turbo_on(), e != NULL, explicit_form);
+        if (!turbo_on()) LOG("[perf] Modo Turbo off: the replay thread is not pinned, whatever DM_PIN_REPLAY says");
+        else if (!e) LOG("[perf] Modo Turbo: the replay thread goes to the big cores only while it is slow (DM_PIN_REPLAY unset)");
+    }
+    if (form == 3 || form == 4) { replay_need(form == 3 ? 1 : 2); return; }
     if (state == 1 || (state == 2 && ++calls % 120)) return;
-    const char *e = getenv("DM_PIN_REPLAY"); if (!e || !*e || !strcmp(e, "0")) { state = 1; return; }
-    int prime = !strcmp(e, "prime"); char l[160]; long hi;
+    if (!form) { state = 1; return; }
+    int prime = form == 1; char l[160]; long hi;
     int r = pin_set(prime ? 1 : 2, l, sizeof l, &hi);
     if (r == -2) { LOG("[perf] DM_PIN_REPLAY: the cores' clocks are unknown or all alike, not pinned"); state = 1; return; }
     if (r) {
