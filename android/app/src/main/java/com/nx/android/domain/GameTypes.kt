@@ -162,6 +162,9 @@ data class Ported(
     val hostDeclared: Boolean = true, // 清单里声明了 host（= 旧格式，运行库在包里；没有这个字段 = 新格式，运行库在统一目录）。默认 true：直接构造的场合按旧格式对待（包里带着宿主）
     val profileH: String = "", // 清单里的 profile_h（这个包的运行库按哪份档案编的）：记录用，不参与运行库的新旧判定
     val marker: RuntimeBuildMarker? = null, // 统一目录侧的构建标记（新格式才有；启动判断只读目录侧）
+    // KYVREN / capa universal: el manifiesto dice "universal": true — el paquete no lleva perfil,
+    // las constantes deducidas viajan en game.cfg y lo carga el único host universal.
+    val universal: Boolean = false,
 ) {
     /** The pack has its runtime (a legacy pack's host file in place; a new-format one its folder marker): it is a port, not a leftover manifest. */
     val hasHost: Boolean get() = if (hostDeclared) host.isFile else marker != null

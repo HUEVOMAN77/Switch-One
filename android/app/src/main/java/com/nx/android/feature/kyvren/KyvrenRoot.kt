@@ -1,0 +1,1476 @@
+package com.nx.android.feature.kyvren
+
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import android.os.Environment
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.VideogameAsset
+import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.nx.android.R
+import com.nx.android.app.AppActions
+import com.nx.android.appstate.EnvBuildState
+import com.nx.android.appstate.LibraryState
+import com.nx.android.appstate.OnboardingState
+import com.nx.android.appstate.PortState
+import com.nx.android.core.ui.components.rememberGameIcon
+import com.nx.android.data.AppLocale
+import com.nx.android.data.GameLog
+import com.nx.android.data.LogBundle
+import com.nx.android.data.PrefsStore
+import com.nx.android.data.SaveShare
+import com.nx.android.data.StorageVolumes
+import com.nx.android.domain.GAME_FILE_EXTENSIONS
+import com.nx.android.domain.GameEntry
+import com.nx.android.domain.GameStatus
+import com.nx.android.domain.environment.EnvironmentSetup
+import com.nx.android.feature.filepicker.FilePickerScreen
+import com.nx.android.feature.filepicker.PickerMode
+import com.nx.android.feature.filepicker.PickerRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * KYVREN: la interfaz de consola moderna (negro y rojo, en horizontal) que Edward aprobó,
+ * fiel a su referencia: barra superior con logo, KYVREN, hora, wifi, batería y avatar; menú
+ * lateral de seis opciones sin Emuladores con la pastilla roja brillante; juego destacado
+ * grande con borde rojo y botón Jugar; fila de portadas; Juegos Recientes; barra inferior con
+ * A Aceptar y B Atrás.
+ *
+ * No es decorado: consume la misma biblioteca y el mismo motor que Switch One (LibraryState,
+ * PortService por AppActions, Player por onRun) y todo juego que agrega o rehace va por la
+ * ruta universal sin perfil. Las portadas salen de los propios juegos (icon.png del paquete);
+ * sin paquete, una portada propia dibujada con degradado y la inicial. Ningún arte de terceros.
+ *
+ * Las cadenas de esta pantalla van en español en el código: KYVREN nace en español y así no se
+ * mueven los conteos guardados de strings.xml compartidos.
+ */
+
+private val KyvBlack = Color(0xFF050505)
+private val KyvPanel = Color(0xFF101014)
+private val KyvRed = Color(0xFFE30613)
+private val KyvRedDark = Color(0xFF8F000C)
+private val KyvWhite = Color(0xFFFFFFFF)
+private val KyvMuted = Color(0xFFB9B9C4)
+
+private enum class KyvSection(val label: String, val icon: ImageVector) {
+    INICIO("Inicio", Icons.Filled.Home),
+    JUEGOS("Juegos", Icons.Filled.SportsEsports),
+    FAVORITOS("Favoritos", Icons.Filled.Star),
+    HISTORIAL("Historial", Icons.Filled.History),
+    LOGROS("Logros", Icons.Filled.EmojiEvents),
+    CONFIGURACION("Configuración", Icons.Filled.Settings),
+}
+
+@Composable
+fun KyvrenRoot(
+    prefs: PrefsStore,
+    locale: AppLocale,
+    library: LibraryState,
+    port: PortState,
+    onboarding: OnboardingState,
+    environmentSetup: EnvironmentSetup,
+    envBuild: EnvBuildState,
+    actions: AppActions,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = remember { KyvrenStore(context) }
+    var section by remember { mutableStateOf(KyvSection.INICIO) }
+    var selectedKey by remember { mutableStateOf<String?>(null) }
+    var pickerReq by remember { mutableStateOf<PickerRequest?>(null) }
+    var detail by remember { mutableStateOf<GameEntry?>(null) }
+    var confirmAdd by remember { mutableStateOf<File?>(null) }
+    var setupDone by remember { mutableStateOf(prefs.bool(PrefsStore.OB_COMPLETED)) }
+    var autoLaunchName by remember { mutableStateOf<String?>(null) }
+
+    val games = library.games
+    val selected = games.firstOrNull { it.key == selectedKey }
+        ?: games.firstOrNull { library.statusOf(it) == GameStatus.DONE }
+        ?: games.firstOrNull()
+
+    // Preparar y jugar: cuando la preparación termina bien, el juego entra solo.
+    LaunchedEffect(port.phase, port.dataPath) {
+        val name = autoLaunchName
+        if (name != null && !port.running && port.dataPath.isNotBlank()) {
+            autoLaunchName = null
+            library.rescan()
+            actions.onRun(File(port.dataPath), name)
+        }
+    }
+
+    fun prepare(file: File, thenPlay: Boolean) {
+        when {
+            !actions.storageOk() -> {
+                actions.onToast("KYVREN necesita acceso a tus archivos para leer el juego")
+                actions.onAskStorage()
+            }
+            !environmentSetup.ready -> actions.onToast("Primero hay que preparar el entorno en Configuración")
+            prefs.keys.isBlank() -> actions.onToast("Primero elegí tu prod.keys en Configuración")
+            port.running -> actions.onToast("Ya se está preparando un juego")
+            else -> {
+                // En KYVREN todo va por la capa universal: sin perfil, sin porteo.
+                val cfg = library.configOf(file).copy(universal = true, touch = true)
+                library.setConfig(file, cfg)
+                if (thenPlay) autoLaunchName = file.nameWithoutExtension
+                actions.onStartPort(file, cfg)
+            }
+        }
+    }
+
+    fun play(entry: GameEntry) {
+        val pack = entry.pack
+        if (pack != null && library.statusOf(entry) == GameStatus.DONE) {
+            store.notePlayed(entry.titleId, entry.label)
+            actions.onRun(pack.pack, entry.label)
+        } else {
+            val source = entry.source
+            if (source != null) prepare(source, thenPlay = true)
+            else actions.onToast("Este juego todavía no está preparado y no encuentro su archivo")
+        }
+    }
+
+    fun pickGame() {
+        pickerReq = PickerRequest(
+            mode = PickerMode.FILE,
+            extensions = GAME_FILE_EXTENSIONS,
+            initial = Environment.getExternalStorageDirectory(),
+            title = "Elegí un juego",
+            onPicked = { confirmAdd = it },
+        )
+    }
+
+    fun shareLog(entry: GameEntry) {
+        val pack = entry.pack ?: return
+        scope.launch {
+            val bundle = withContext(Dispatchers.IO) {
+                GameLog.bundle(
+                    LogBundle.deviceText(context), entry.label,
+                    GameLog.facts(entry.label, entry.titleId, pack.display, pack.status),
+                    pack.pack, SaveShare.packagesDir(context),
+                )
+            }
+            if (bundle == null) actions.onToast("Este juego todavía no tiene registro")
+            else context.startActivity(
+                Intent.createChooser(SaveShare.intent(context, bundle), "Compartir el registro")
+            )
+        }
+    }
+
+    BackHandler(enabled = pickerReq == null) {
+        when {
+            detail != null -> detail = null
+            confirmAdd != null -> confirmAdd = null
+            section != KyvSection.INICIO -> section = KyvSection.INICIO
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(KyvBlack)) {
+        KyvrenBackground(store)
+        Column(Modifier.fillMaxSize()) {
+            KyvrenTopBar()
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                KyvrenSideMenu(section) { section = it }
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    when (section) {
+                        KyvSection.INICIO -> KyvrenHome(
+                            games = games,
+                            library = library,
+                            store = store,
+                            selected = selected,
+                            onSelect = { selectedKey = it.key },
+                            onPlay = { play(it) },
+                            onDetail = { detail = it },
+                            onAdd = { pickGame() },
+                            onSeeAll = { section = KyvSection.JUEGOS },
+                        )
+                        KyvSection.JUEGOS -> KyvrenGames(
+                            title = "Juegos",
+                            games = games,
+                            library = library,
+                            store = store,
+                            emptyText = "Todavía no hay juegos. Agregá el primero y KYVREN lo prepara sin perfil.",
+                            onSelect = { selectedKey = it.key; section = KyvSection.INICIO },
+                            onPlay = { play(it) },
+                            onDetail = { detail = it },
+                            onAdd = { pickGame() },
+                        )
+                        KyvSection.FAVORITOS -> KyvrenGames(
+                            title = "Favoritos",
+                            games = games.filter { store.isFavorite(it.titleId) },
+                            library = library,
+                            store = store,
+                            emptyText = "Sin favoritos todavía. Marcá uno desde el detalle de un juego.",
+                            onSelect = { selectedKey = it.key; section = KyvSection.INICIO },
+                            onPlay = { play(it) },
+                            onDetail = { detail = it },
+                            onAdd = null,
+                        )
+                        KyvSection.HISTORIAL -> KyvrenHistory(store, games) { entry ->
+                            selectedKey = entry.key
+                            section = KyvSection.INICIO
+                        }
+                        KyvSection.LOGROS -> KyvrenAchievements(store, games, library)
+                        KyvSection.CONFIGURACION -> KyvrenSettings(
+                            prefs = prefs,
+                            store = store,
+                            environmentSetup = environmentSetup,
+                            envBuild = envBuild,
+                            actions = actions,
+                            onPickKeys = {
+                                pickerReq = PickerRequest(
+                                    mode = PickerMode.FILE,
+                                    extensions = setOf("keys"),
+                                    initial = File(Environment.getExternalStorageDirectory(), "switch"),
+                                    title = "Elegí tu prod.keys",
+                                    onPicked = { actions.onSetKeys(it.absolutePath) },
+                                )
+                            },
+                            onPickBackground = {
+                                pickerReq = PickerRequest(
+                                    mode = PickerMode.FILE,
+                                    extensions = setOf("jpg", "jpeg", "png", "webp"),
+                                    initial = Environment.getExternalStorageDirectory(),
+                                    title = "Elegí tu imagen de fondo",
+                                    onPicked = { file ->
+                                        if (store.setCustomBackground(file)) {
+                                            actions.onToast("Fondo aplicado")
+                                        } else {
+                                            actions.onToast("No pude copiar esa imagen")
+                                        }
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+            KyvrenBottomBar()
+        }
+
+        // Preparación en curso: el progreso real del motor, con cancelar.
+        if (port.running) {
+            KyvrenPreparing(port) { actions.onCancelPort() }
+        }
+
+        // Primer arranque: almacenamiento, entorno y prod.keys, en el mismo estilo.
+        if (!setupDone || envBuild.running || envBuild.error.isNotEmpty()) {
+            KyvrenSetup(
+                prefs = prefs,
+                onboarding = onboarding,
+                environmentSetup = environmentSetup,
+                envBuild = envBuild,
+                actions = actions,
+                onPickKeys = {
+                    pickerReq = PickerRequest(
+                        mode = PickerMode.FILE,
+                        extensions = setOf("keys"),
+                        initial = File(Environment.getExternalStorageDirectory(), "switch"),
+                        title = "Elegí tu prod.keys",
+                        onPicked = { actions.onSetKeys(it.absolutePath) },
+                    )
+                },
+                onDone = {
+                    onboarding.openLibrary()
+                    setupDone = true
+                },
+            )
+        }
+
+        confirmAdd?.let { file ->
+            KyvrenConfirmAdd(
+                file = file,
+                onCancel = { confirmAdd = null },
+                onPrepare = { confirmAdd = null; prepare(file, thenPlay = false) },
+                onPrepareAndPlay = { confirmAdd = null; prepare(file, thenPlay = true) },
+            )
+        }
+
+        detail?.let { entry ->
+            KyvrenDetail(
+                entry = entry,
+                library = library,
+                store = store,
+                onClose = { detail = null },
+                onPlay = { detail = null; play(entry) },
+                onRebuild = {
+                    detail = null
+                    entry.source?.let { prepare(it, thenPlay = false) }
+                        ?: actions.onToast("No encuentro el archivo del juego para rehacerlo")
+                },
+                onShareLog = { shareLog(entry) },
+            )
+        }
+
+        pickerReq?.let { req ->
+            val volumes = remember(context, locale) { StorageVolumes.list(context, locale) }
+            Box(Modifier.fillMaxSize().background(KyvBlack)) {
+                FilePickerScreen(
+                    req = req,
+                    volumes = volumes,
+                    onPicked = { f -> pickerReq = null; req.onPicked(f) },
+                    onCancel = { pickerReq = null },
+                )
+            }
+        }
+    }
+}
+
+/** Fondo negro con franjas diagonales rojas brillantes y la zona derecha personalizable. */
+@Composable
+private fun KyvrenBackground(store: KyvrenStore) {
+    Box(Modifier.fillMaxSize().background(KyvBlack)) {
+        if (store.background == KyvrenStore.BG_CUSTOM) {
+            val bmp = remember(store.background) {
+                try {
+                    android.graphics.BitmapFactory.decodeFile(store.customBackgroundFile().absolutePath)
+                        ?.asImageBitmap()
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.horizontalGradient(
+                            listOf(Color.Black.copy(alpha = 0.88f), Color.Black.copy(alpha = 0.35f))
+                        )
+                    )
+                )
+            }
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            if (store.background == KyvrenStore.BG_CLOUDS) {
+                // Nubes oscuras al atardecer en la zona derecha, dibujadas propias.
+                val cloud = Color(0xFF2A2438)
+                val glow = Color(0xFF5A1E2E)
+                drawCircle(glow, radius = h * 0.55f, center = Offset(w * 0.86f, h * 0.18f), alpha = 0.55f)
+                drawCircle(cloud, radius = h * 0.34f, center = Offset(w * 0.72f, h * 0.10f), alpha = 0.8f)
+                drawCircle(cloud, radius = h * 0.42f, center = Offset(w * 0.94f, h * 0.16f), alpha = 0.85f)
+                drawCircle(cloud, radius = h * 0.26f, center = Offset(w * 0.82f, h * 0.30f), alpha = 0.7f)
+            }
+            if (store.background != KyvrenStore.BG_BLACK) {
+                // Franjas diagonales rojas con brillo, como la referencia.
+                fun slash(x0: Float, width: Float, color: Color, alpha: Float) {
+                    val p = Path().apply {
+                        moveTo(w * x0, 0f)
+                        lineTo(w * (x0 + width), 0f)
+                        lineTo(w * (x0 + width - 0.42f), h)
+                        lineTo(w * (x0 - 0.42f), h)
+                        close()
+                    }
+                    drawPath(p, color, alpha = alpha)
+                }
+                slash(0.52f, 0.16f, KyvRedDark, 0.85f)
+                slash(0.60f, 0.055f, KyvRed, 0.95f)
+                slash(0.34f, 0.028f, KyvRed, 0.8f)
+                slash(0.16f, 0.10f, KyvRedDark, 0.55f)
+            }
+        }
+    }
+}
+
+@Composable
+private fun KyvrenTopBar() {
+    val context = LocalContext.current
+    var clock by remember { mutableStateOf("") }
+    var battery by remember { mutableStateOf(-1) }
+    var wifi by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            clock = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            battery = if (level >= 0 && scale > 0) level * 100 / scale else -1
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            delay(20_000)
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_launcher),
+            contentDescription = "KYVREN",
+            modifier = Modifier.size(38.dp).clip(RoundedCornerShape(9.dp)),
+        )
+        Spacer(Modifier.width(12.dp))
+        Box(Modifier.width(1.5.dp).height(30.dp).background(Color.White.copy(alpha = 0.35f)))
+        Spacer(Modifier.width(12.dp))
+        Text("KYV", color = KyvWhite, fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+        Text("REN", color = KyvRed, fontSize = 24.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+        Spacer(Modifier.weight(1f))
+        Text(clock, color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.width(14.dp))
+        Icon(
+            if (wifi) Icons.Filled.Wifi else Icons.Filled.WifiOff,
+            contentDescription = if (wifi) "Wi-Fi conectado" else "Sin Wi-Fi",
+            tint = KyvWhite,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        if (battery >= 0) {
+            Text("$battery%", color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(12.dp))
+        }
+        Box(
+            Modifier.size(38.dp).clip(CircleShape).border(2.dp, KyvRed, CircleShape)
+                .background(Color(0xFF1A1A20)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Filled.Person, contentDescription = "Tu perfil", tint = KyvWhite, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+@Composable
+private fun KyvrenSideMenu(section: KyvSection, onSelect: (KyvSection) -> Unit) {
+    Column(
+        Modifier.width(196.dp).fillMaxHeight().padding(start = 0.dp, end = 10.dp, top = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        KyvSection.entries.forEach { item ->
+            val selected = item == section
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp))
+                    .background(
+                        if (selected) Brush.horizontalGradient(listOf(KyvRed, KyvRedDark))
+                        else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                    )
+                    .clickable { onSelect(item) }
+                    .padding(horizontal = 18.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selected) {
+                    Box(Modifier.width(3.dp).height(22.dp).background(KyvWhite))
+                    Spacer(Modifier.width(12.dp))
+                }
+                Icon(item.icon, contentDescription = item.label, tint = KyvWhite, modifier = Modifier.size(24.dp))
+                Spacer(Modifier.width(14.dp))
+                Text(
+                    item.label,
+                    color = KyvWhite,
+                    fontSize = 17.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KyvrenBottomBar() {
+    Column {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.VideogameAsset, contentDescription = null, tint = KyvWhite, modifier = Modifier.size(26.dp))
+            Spacer(Modifier.weight(1f))
+            KyvrenHint("A", "Aceptar")
+            Spacer(Modifier.width(26.dp))
+            KyvrenHint("B", "Atrás")
+        }
+    }
+}
+
+@Composable
+private fun KyvrenHint(button: String, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(24.dp).clip(CircleShape).background(KyvWhite),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(button, color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Black)
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(label, color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+/** Portada de un juego: su propio icono del paquete; sin paquete, arte propio con su inicial. */
+@Composable
+private fun KyvrenCover(entry: GameEntry, modifier: Modifier = Modifier) {
+    val bmp: ImageBitmap? by rememberGameIcon(entry.pack?.icon?.absolutePath, 512)
+    Box(modifier.clip(RoundedCornerShape(12.dp)).background(KyvPanel)) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp!!,
+                contentDescription = entry.label,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            val hues = listOf(
+                listOf(Color(0xFF7A1020), Color(0xFFE5383B)),
+                listOf(Color(0xFF0D2B26), Color(0xFF2E7D6B)),
+                listOf(Color(0xFF1D1040), Color(0xFF5B3BD8)),
+                listOf(Color(0xFF5C2E08), Color(0xFFD8842E)),
+                listOf(Color(0xFF0A2450), Color(0xFF2E6BD8)),
+                listOf(Color(0xFF4D0A2E), Color(0xFFD82E8A)),
+            )
+            val colors = hues[(entry.titleId.hashCode() and Int.MAX_VALUE) % hues.size]
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.linearGradient(colors, start = Offset(0f, 0f), end = Offset(300f, 300f))
+                ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    entry.label.take(1).uppercase(),
+                    color = KyvWhite,
+                    fontSize = 44.sp,
+                    fontWeight = FontWeight.Black,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KyvrenHome(
+    games: List<GameEntry>,
+    library: LibraryState,
+    store: KyvrenStore,
+    selected: GameEntry?,
+    onSelect: (GameEntry) -> Unit,
+    onPlay: (GameEntry) -> Unit,
+    onDetail: (GameEntry) -> Unit,
+    onAdd: () -> Unit,
+    onSeeAll: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().padding(end = 18.dp)) {
+        if (selected == null) {
+            Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text("Tu consola, sin ports ni perfiles", color = KyvWhite, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Agregá tu primer juego y KYVREN lo prepara con la capa universal.",
+                    color = KyvMuted, fontSize = 16.sp,
+                )
+                Spacer(Modifier.height(22.dp))
+                KyvrenRedButton("Agregar un juego", Icons.Filled.Add) { onAdd() }
+            }
+        } else {
+            Row(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                // Juego destacado grande con borde rojo brillante y botón Jugar.
+                Box(
+                    Modifier.weight(1.25f).fillMaxHeight(0.92f)
+                        .border(2.5.dp, KyvRed, RoundedCornerShape(16.dp))
+                        .clickable { onDetail(selected) }
+                ) {
+                    KyvrenCover(selected, Modifier.fillMaxSize())
+                    Column(
+                        Modifier.align(Alignment.BottomStart).padding(16.dp),
+                    ) {
+                        Text(
+                            selected.label,
+                            color = KyvWhite,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            Modifier.clip(RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp))
+                                .background(Color.Black.copy(alpha = 0.82f))
+                                .clickable { onPlay(selected) }
+                                .padding(horizontal = 18.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = KyvWhite, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (library.statusOf(selected) == GameStatus.DONE) "Jugar" else "Preparar y jugar",
+                                color = KyvWhite, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    if (selected.pack?.universal == true) {
+                        Text(
+                            "SIN PERFIL",
+                            color = KyvWhite,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                                .background(KyvRed, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                // Fila de portadas a la derecha del destacado.
+                LazyRow(
+                    Modifier.weight(1.6f).fillMaxHeight(0.92f),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    items(games.filter { it.key != selected.key }, key = { it.key }) { entry ->
+                        Column(Modifier.width(148.dp)) {
+                            KyvrenCover(
+                                entry,
+                                Modifier.fillMaxWidth().height(190.dp)
+                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                                    .clickable { onSelect(entry) },
+                            )
+                            Spacer(Modifier.height(7.dp))
+                            Text(
+                                entry.label, color = KyvWhite, fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    item {
+                        Column(Modifier.width(148.dp)) {
+                            Box(
+                                Modifier.fillMaxWidth().height(190.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(KyvPanel)
+                                    .border(1.dp, KyvRed.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                                    .clickable { onAdd() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(Icons.Filled.Add, contentDescription = null, tint = KyvRed, modifier = Modifier.size(40.dp))
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("Agregar juego", color = KyvWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            Spacer(Modifier.height(7.dp))
+                            Text("Sin perfil, directo", color = KyvMuted, fontSize = 13.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+        // Juegos Recientes
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(4.dp).height(24.dp).background(KyvRed))
+            Spacer(Modifier.width(10.dp))
+            Text("Juegos Recientes", color = KyvWhite, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Row(
+                Modifier.clickable { onSeeAll() }.padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Ver todos", color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = KyvWhite, modifier = Modifier.size(20.dp))
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        val recent = store.history.mapNotNull { h ->
+            games.firstOrNull { it.titleId.equals(h.titleId, ignoreCase = true) }
+        }.ifEmpty { games }
+        if (recent.isEmpty()) {
+            Text("Todavía no jugaste nada en KYVREN.", color = KyvMuted, fontSize = 14.sp)
+            Spacer(Modifier.height(26.dp))
+        } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(recent.take(12), key = { it.key }) { entry ->
+                    KyvrenCover(
+                        entry,
+                        Modifier.width(128.dp).height(96.dp)
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                            .clickable { onSelect(entry) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun KyvrenRedButton(label: String, icon: ImageVector, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(999.dp))
+            .background(Brush.horizontalGradient(listOf(KyvRed, KyvRedDark)))
+            .clickable { onClick() }
+            .padding(horizontal = 22.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = KyvWhite, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(9.dp))
+        Text(label, color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun KyvrenGames(
+    title: String,
+    games: List<GameEntry>,
+    library: LibraryState,
+    store: KyvrenStore,
+    emptyText: String,
+    onSelect: (GameEntry) -> Unit,
+    onPlay: (GameEntry) -> Unit,
+    onDetail: (GameEntry) -> Unit,
+    onAdd: (() -> Unit)?,
+) {
+    Column(Modifier.fillMaxSize().padding(end = 18.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(4.dp).height(26.dp).background(KyvRed))
+            Spacer(Modifier.width(10.dp))
+            Text(title, color = KyvWhite, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            if (onAdd != null) KyvrenRedButton("Agregar juego", Icons.Filled.Add) { onAdd() }
+        }
+        Spacer(Modifier.height(16.dp))
+        if (games.isEmpty()) {
+            Text(emptyText, color = KyvMuted, fontSize = 16.sp)
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 150.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                gridItems(games, key = { it.key }) { entry ->
+                    Column {
+                        Box {
+                            KyvrenCover(
+                                entry,
+                                Modifier.fillMaxWidth().height(170.dp)
+                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                                    .clickable { onSelect(entry) },
+                            )
+                            if (store.isFavorite(entry.titleId)) {
+                                Icon(
+                                    Icons.Filled.Star, contentDescription = "Favorito",
+                                    tint = Color(0xFFFFC531),
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(22.dp),
+                                )
+                            }
+                            Row(
+                                Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                                    .clip(CircleShape).background(KyvRed)
+                                    .clickable { onPlay(entry) }.padding(9.dp),
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, contentDescription = "Jugar", tint = KyvWhite, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(7.dp))
+                        Row(
+                            Modifier.fillMaxWidth().clickable { onDetail(entry) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    entry.label, color = KyvWhite, fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    when {
+                                        library.statusOf(entry) == GameStatus.DONE && entry.pack?.universal == true ->
+                                            "Listo · sin perfil"
+                                        library.statusOf(entry) == GameStatus.DONE -> "Listo"
+                                        library.statusOf(entry) == GameStatus.PORTING -> "Preparando…"
+                                        else -> "Sin preparar"
+                                    },
+                                    color = KyvMuted, fontSize = 12.5.sp,
+                                )
+                            }
+                            Icon(Icons.Filled.ChevronRight, contentDescription = "Detalle", tint = KyvMuted, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KyvrenHistory(store: KyvrenStore, games: List<GameEntry>, onOpen: (GameEntry) -> Unit) {
+    Column(Modifier.fillMaxSize().padding(end = 18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(4.dp).height(26.dp).background(KyvRed))
+            Spacer(Modifier.width(10.dp))
+            Text("Historial", color = KyvWhite, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(16.dp))
+        if (store.history.isEmpty()) {
+            Text("Todavía no jugaste nada en KYVREN. Tu historial va a aparecer acá.", color = KyvMuted, fontSize = 16.sp)
+        } else {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                store.history.forEach { h ->
+                    val entry = games.firstOrNull { it.titleId.equals(h.titleId, ignoreCase = true) }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(KyvPanel.copy(alpha = 0.88f))
+                            .clickable(enabled = entry != null) { entry?.let(onOpen) }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (entry != null) {
+                            KyvrenCover(entry, Modifier.size(58.dp))
+                            Spacer(Modifier.width(14.dp))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(h.name, color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                SimpleDateFormat("d 'de' MMMM, h:mm a", Locale("es")).format(Date(h.at)),
+                                color = KyvMuted, fontSize = 13.sp,
+                            )
+                        }
+                        if (entry != null) {
+                            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = KyvMuted)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun KyvrenAchievements(store: KyvrenStore, games: List<GameEntry>, library: LibraryState) {
+    val prepared = games.count { library.statusOf(it) == GameStatus.DONE }
+    val universal = games.count { it.pack?.universal == true }
+    val achievements = listOf(
+        Triple("Primer juego", "Agregá tu primer juego a KYVREN", games.isNotEmpty()),
+        Triple("Sin perfil", "Prepará un juego con la capa universal", universal >= 1),
+        Triple("A jugar", "Lanzá un juego desde KYVREN", store.launches >= 1),
+        Triple("Biblioteca en marcha", "Tené 5 juegos en tu biblioteca", games.size >= 5),
+        Triple("Favorito", "Marcá un juego como favorito", store.favorites.isNotEmpty()),
+        Triple("Tu fondo", "Poné tu propia imagen de fondo", store.background == KyvrenStore.BG_CUSTOM),
+        Triple("Cinco partidas", "Lanzá juegos 5 veces", store.launches >= 5),
+        Triple("Colección lista", "Tené 5 juegos preparados y listos", prepared >= 5),
+    )
+    Column(Modifier.fillMaxSize().padding(end = 18.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(4.dp).height(26.dp).background(KyvRed))
+            Spacer(Modifier.width(10.dp))
+            Text("Logros", color = KyvWhite, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(14.dp))
+            Text(
+                "${achievements.count { it.third }} de ${achievements.size}",
+                color = KyvMuted, fontSize = 15.sp,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Logros de KYVREN: hechos reales de tu consola, sin inventar nada de adentro de los juegos.",
+            color = KyvMuted, fontSize = 13.5.sp,
+        )
+        Spacer(Modifier.height(16.dp))
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 240.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            gridItems(achievements) { (name, desc, unlocked) ->
+                Row(
+                    Modifier.clip(RoundedCornerShape(16.dp))
+                        .background(KyvPanel.copy(alpha = 0.9f))
+                        .border(
+                            1.dp,
+                            if (unlocked) KyvRed.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.10f),
+                            RoundedCornerShape(16.dp),
+                        )
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(52.dp).clip(CircleShape)
+                            .background(if (unlocked) KyvRed else Color(0xFF23232B)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (unlocked) Icons.Filled.EmojiEvents else Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = if (unlocked) KyvWhite else KyvMuted,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(name, color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(desc, color = KyvMuted, fontSize = 13.sp)
+                        Text(
+                            if (unlocked) "Desbloqueado" else "Bloqueado",
+                            color = if (unlocked) KyvRed else KyvMuted,
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KyvrenSettings(
+    prefs: PrefsStore,
+    store: KyvrenStore,
+    environmentSetup: EnvironmentSetup,
+    envBuild: EnvBuildState,
+    actions: AppActions,
+    onPickKeys: () -> Unit,
+    onPickBackground: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxSize().padding(end = 18.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(4.dp).height(26.dp).background(KyvRed))
+            Spacer(Modifier.width(10.dp))
+            Text("Configuración", color = KyvWhite, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        }
+
+        KyvrenSettingCard(
+            icon = Icons.Filled.Wallpaper,
+            title = "Fondo",
+            desc = "La zona derecha del tablero. Poné tu imagen o elegí un fondo de KYVREN.",
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KyvrenChip("Franjas rojas", store.background == KyvrenStore.BG_STRIPES) {
+                    store.setBackground(KyvrenStore.BG_STRIPES)
+                }
+                KyvrenChip("Nubes", store.background == KyvrenStore.BG_CLOUDS) {
+                    store.setBackground(KyvrenStore.BG_CLOUDS)
+                }
+                KyvrenChip("Negro", store.background == KyvrenStore.BG_BLACK) {
+                    store.setBackground(KyvrenStore.BG_BLACK)
+                }
+                KyvrenChip("Mi imagen", store.background == KyvrenStore.BG_CUSTOM) { onPickBackground() }
+            }
+        }
+
+        KyvrenSettingCard(
+            icon = Icons.Filled.VpnKey,
+            title = "prod.keys",
+            desc = if (prefs.keys.isBlank()) "Todavía no elegiste tu archivo de claves."
+            else prefs.keys,
+        ) {
+            KyvrenRedButton("Elegir prod.keys", Icons.Filled.VpnKey) { onPickKeys() }
+        }
+
+        KyvrenSettingCard(
+            icon = Icons.Filled.SportsEsports,
+            title = "Entorno",
+            desc = when {
+                envBuild.running -> "Preparando el entorno… ${envBuild.progress}%"
+                envBuild.error.isNotEmpty() -> "Algo falló: ${envBuild.error}"
+                environmentSetup.ready -> "Listo. La capa universal puede preparar juegos."
+                else -> "Todavía no está preparado. Se descarga una sola vez."
+            },
+        ) {
+            if (envBuild.running) {
+                LinearProgressIndicator(
+                    progress = { envBuild.progress / 100f },
+                    color = KyvRed,
+                    trackColor = Color.White.copy(alpha = 0.15f),
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp)),
+                )
+            } else {
+                KyvrenRedButton(
+                    if (environmentSetup.ready) "Reconstruir entorno" else "Preparar entorno",
+                    Icons.Filled.Refresh,
+                ) { envBuild.start("desde la configuración de KYVREN") }
+            }
+        }
+
+        KyvrenSettingCard(
+            icon = Icons.Filled.Person,
+            title = "Permisos",
+            desc = if (actions.storageOk()) "Acceso a tus archivos: concedido."
+            else "KYVREN necesita acceso a tus archivos para leer tus juegos.",
+        ) {
+            if (!actions.storageOk()) {
+                KyvrenRedButton("Dar acceso", Icons.Filled.CheckCircle) { actions.onAskStorage() }
+            }
+        }
+
+        KyvrenSettingCard(
+            icon = Icons.Filled.EmojiEvents,
+            title = "Acerca de KYVREN",
+            desc = "Versión ${actions.version()} · Capa universal beta: tus juegos corren sin port y sin " +
+                "perfil, a velocidad nativa, con el driver del sistema. Cada quien trae sus juegos y " +
+                "sus prod.keys; KYVREN no trae código ni archivos de Nintendo.",
+        ) {}
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun KyvrenSettingCard(
+    icon: ImageVector,
+    title: String,
+    desc: String,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(KyvPanel.copy(alpha = 0.9f))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+            .padding(18.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = KyvRed, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(title, color = KyvWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(desc, color = KyvMuted, fontSize = 14.sp)
+        Spacer(Modifier.height(14.dp))
+        content()
+    }
+}
+
+@Composable
+private fun KyvrenChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        label,
+        color = KyvWhite,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+            .background(if (selected) KyvRed else Color(0xFF23232B))
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+    )
+}
+
+/** Primer arranque en el estilo KYVREN: almacenamiento, entorno y prod.keys. */
+@Composable
+private fun KyvrenSetup(
+    prefs: PrefsStore,
+    onboarding: OnboardingState,
+    environmentSetup: EnvironmentSetup,
+    envBuild: EnvBuildState,
+    actions: AppActions,
+    onPickKeys: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val storageOk = actions.storageOk()
+    val envReady = environmentSetup.ready && !envBuild.running
+    val keysOk = prefs.keys.isNotBlank()
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.78f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.width(560.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(28.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Image(
+                    painter = painterResource(R.drawable.ic_launcher),
+                    contentDescription = null,
+                    modifier = Modifier.size(52.dp).clip(RoundedCornerShape(12.dp)),
+                )
+                Spacer(Modifier.width(16.dp))
+                Column {
+                    Row {
+                        Text("KYV", color = KyvWhite, fontSize = 28.sp, fontWeight = FontWeight.Black)
+                        Text("REN", color = KyvRed, fontSize = 28.sp, fontWeight = FontWeight.Black)
+                    }
+                    Text("Tu consola, sin ports ni perfiles", color = KyvMuted, fontSize = 14.sp)
+                }
+            }
+            Spacer(Modifier.height(22.dp))
+            KyvrenSetupRow(
+                done = storageOk,
+                title = "Acceso a tus archivos",
+                desc = "Para leer tus juegos desde el almacenamiento.",
+                actionLabel = "Dar acceso",
+                onAction = { actions.onAskStorage() },
+            )
+            Spacer(Modifier.height(14.dp))
+            KyvrenSetupRow(
+                done = envReady,
+                title = "Entorno",
+                desc = when {
+                    envBuild.running -> "Descargando y preparando… ${envBuild.progress}%"
+                    envBuild.error.isNotEmpty() -> "Algo falló: ${envBuild.error}"
+                    envReady -> "Listo."
+                    else -> "Se descarga una sola vez (unos 260 MB) y queda en KYVREN."
+                },
+                actionLabel = if (envBuild.error.isNotEmpty()) "Reintentar" else "Preparar",
+                onAction = { envBuild.start("primer arranque de KYVREN") },
+                busy = envBuild.running,
+                progress = envBuild.progress,
+            )
+            Spacer(Modifier.height(14.dp))
+            KyvrenSetupRow(
+                done = keysOk,
+                title = "Tu prod.keys",
+                desc = if (keysOk) prefs.keys else "El archivo de claves de tu consola. KYVREN no trae ninguno.",
+                actionLabel = "Elegir",
+                onAction = onPickKeys,
+            )
+            Spacer(Modifier.height(24.dp))
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (storageOk && envReady && keysOk) {
+                            Brush.horizontalGradient(listOf(KyvRed, KyvRedDark))
+                        } else {
+                            Brush.horizontalGradient(listOf(Color(0xFF33333D), Color(0xFF33333D)))
+                        }
+                    )
+                    .clickable(enabled = storageOk && envReady && keysOk) { onDone() }
+                    .padding(vertical = 15.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = KyvWhite, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(9.dp))
+                Text("Entrar a KYVREN", color = KyvWhite, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun KyvrenSetupRow(
+    done: Boolean,
+    title: String,
+    desc: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+    busy: Boolean = false,
+    progress: Int = 0,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(40.dp).clip(CircleShape)
+                .background(if (done) KyvRed else Color(0xFF23232B)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (done) Icons.Filled.CheckCircle else Icons.Filled.Lock,
+                contentDescription = null,
+                tint = if (done) KyvWhite else KyvMuted,
+                modifier = Modifier.size(21.dp),
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(desc, color = KyvMuted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (busy) {
+                Spacer(Modifier.height(7.dp))
+                LinearProgressIndicator(
+                    progress = { progress / 100f },
+                    color = KyvRed,
+                    trackColor = Color.White.copy(alpha = 0.15f),
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
+                )
+            }
+        }
+        if (!done && !busy) {
+            Spacer(Modifier.width(12.dp))
+            Text(
+                actionLabel,
+                color = KyvWhite,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(KyvRed)
+                    .clickable { onAction() }
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+            )
+        }
+    }
+}
+
+/** Preparando un juego: progreso real del motor, sin pantalla muerta. */
+@Composable
+private fun KyvrenPreparing(port: PortState, onCancel: () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.width(520.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(28.dp),
+        ) {
+            Text("Preparando tu juego", color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Sin perfil y sin porteo: la capa universal deduce todo de los archivos del juego.",
+                color = KyvMuted, fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(20.dp))
+            Text(
+                port.stageName.ifBlank { "Trabajando…" },
+                color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+            )
+            if (port.stageStep.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(port.stageStep, color = KyvMuted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(16.dp))
+            LinearProgressIndicator(
+                progress = { port.progress.coerceIn(0f, 1f) },
+                color = KyvRed,
+                trackColor = Color.White.copy(alpha = 0.15f),
+                modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(99.dp)),
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "${(port.progress * 100).toInt()}%",
+                color = KyvMuted, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(20.dp))
+            Text(
+                "Cancelar",
+                color = KyvWhite,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(Color(0xFF23232B))
+                    .clickable { onCancel() }
+                    .padding(horizontal = 20.dp, vertical = 11.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun KyvrenConfirmAdd(
+    file: File,
+    onCancel: () -> Unit,
+    onPrepare: () -> Unit,
+    onPrepareAndPlay: () -> Unit,
+) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.width(520.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(28.dp),
+        ) {
+            Text("Agregar juego", color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            Text(file.name, color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "KYVREN lo prepara con la capa universal: sin perfil, sin etapa de porteo. " +
+                    "La primera vez puede tardar unos minutos; después entra directo.",
+                color = KyvMuted, fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(24.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                KyvrenRedButton("Preparar y jugar", Icons.Filled.PlayArrow) { onPrepareAndPlay() }
+                Text(
+                    "Solo preparar",
+                    color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(Color(0xFF23232B))
+                        .clickable { onPrepare() }
+                        .padding(horizontal = 20.dp, vertical = 13.dp),
+                )
+                Text(
+                    "Cancelar",
+                    color = KyvMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .clickable { onCancel() }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Detalle y Gestionar en una sola hoja: jugar, favorito, registro, rehacer. */
+@Composable
+private fun KyvrenDetail(
+    entry: GameEntry,
+    library: LibraryState,
+    store: KyvrenStore,
+    onClose: () -> Unit,
+    onPlay: () -> Unit,
+    onRebuild: () -> Unit,
+    onShareLog: () -> Unit,
+) {
+    val done = library.statusOf(entry) == GameStatus.DONE
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.width(640.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(24.dp),
+        ) {
+            KyvrenCover(entry, Modifier.width(190.dp).height(230.dp))
+            Spacer(Modifier.width(22.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(
+                        entry.label, color = KyvWhite, fontSize = 24.sp,
+                        fontWeight = FontWeight.Black, modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        Icons.Filled.Close, contentDescription = "Cerrar", tint = KyvMuted,
+                        modifier = Modifier.size(26.dp).clickable { onClose() },
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    buildString {
+                        append(if (done) "Listo para jugar" else "Sin preparar")
+                        if (entry.pack?.universal == true) append(" · sin perfil (capa universal)")
+                        if (entry.pack?.display?.isNotBlank() == true) append(" · versión ${entry.pack.display}")
+                    },
+                    color = KyvMuted, fontSize = 14.sp,
+                )
+                Text("ID ${entry.titleId}", color = KyvMuted, fontSize = 12.5.sp)
+                Spacer(Modifier.height(20.dp))
+                KyvrenRedButton(
+                    if (done) "Jugar" else "Preparar y jugar",
+                    Icons.Filled.PlayArrow,
+                ) { onPlay() }
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    KyvrenChip(
+                        if (store.isFavorite(entry.titleId)) "★ Favorito" else "☆ Favorito",
+                        store.isFavorite(entry.titleId),
+                    ) { store.toggleFavorite(entry.titleId) }
+                    if (done) {
+                        KyvrenChip("Compartir registro", false) { onShareLog() }
+                    }
+                    if (entry.source != null) {
+                        KyvrenChip("Rehacer paquete", false) { onRebuild() }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "Si algo falla al jugar, compartí el registro: dice qué pidió el juego y qué faltó.",
+                    color = KyvMuted, fontSize = 12.5.sp,
+                )
+            }
+        }
+    }
+}

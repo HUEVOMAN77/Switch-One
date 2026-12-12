@@ -172,6 +172,7 @@ class PortService : Service() {
             allowDamaged = intent.getBooleanExtra(DAMAGED, false),
             textureTranscode = intent.getBooleanExtra(TEX, false),
             vulkanDriver = intent.getStringExtra(VKD) ?: "",
+            universal = intent.getBooleanExtra(UNI, false),
         )
         val began = try { operations.beginBuild(game, cfg) } catch (e: Exception) {
             AppLog.line("[RED] Build history could not be saved: ${e.message}")

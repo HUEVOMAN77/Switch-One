@@ -81,6 +81,7 @@ import com.nx.android.domain.library.GameTechnicalProfileRepository
 import androidx.compose.runtime.snapshotFlow
 import com.nx.android.app.AppActions
 import com.nx.android.app.AppRoot
+import com.nx.android.feature.kyvren.KyvrenRoot
 import com.nx.android.app.AudioResumeOffer
 import com.nx.android.app.CrashReport
 import com.nx.android.input.GamepadScan
@@ -208,7 +209,11 @@ class MainActivity : ComponentActivity() {
             intent.getStringExtra(GameShortcuts.EXTRA_TITLE_ID)?.let { onShortcut(it) }
         }
         setContent {
-            AppRoot(prefs, locale, port, library, onboarding, drivers, environmentSetup, actions,
+            if (BuildConfig.APP_IDENTITY == "kyvren") {
+                // KYVREN: la misma máquina (biblioteca, motor, entorno), otra cara — el tablero
+                // de consola negro y rojo. Todo juego va por la capa universal sin perfil.
+                KyvrenRoot(prefs, locale, library, port, onboarding, environmentSetup, envBuild, actions)
+            } else AppRoot(prefs, locale, port, library, onboarding, drivers, environmentSetup, actions,
                 launchTab, launchBuildId, agentSetup, agentConversation, pageState,
                 agentFullOpen = agentFullOpen, onAgentFull = { agentFullOpen = it },
                 crash = crash, onCrashHandled = { crash = null; bootRecovery = null },
@@ -228,7 +233,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         // the assistant's own facts (the engine that is installed, the models that are configured)
-        Thread {
+        if (BuildConfig.APP_IDENTITY != "kyvren") Thread {
             agentSetup.refresh()
         }.start()
         // The app brought another environment: it is built again, with a progress the player can see.
@@ -241,7 +246,7 @@ class MainActivity : ComponentActivity() {
         // 有没有新版本：冷启动查一次，查不到就安静地过去（引导没走完的第一次启动不查）。
         // 它自己开线程（协程），所以不跟上面那条工具刷新挤在一起：那边出了岔子（未捕获的异常会
         // 杀掉整个进程），也不能把这一查一起带走。
-        if (prefs.bool(PrefsStore.OB_COMPLETED)) update.checkQuietly()
+        if (BuildConfig.APP_IDENTITY != "kyvren" && prefs.bool(PrefsStore.OB_COMPLETED)) update.checkQuietly()
     }
 
     /** The screens' way back to the activity's own privileges: the actions they may ask for, nothing else */

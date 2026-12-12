@@ -1,0 +1,114 @@
+package com.nx.android.feature.kyvren
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Lo propio de KYVREN que la biblioteca compartida no guarda: favoritos, historial de juego,
+ * fondo elegido y contadores de logros. Vive en su propio archivo de preferencias ("kyvren"),
+ * separado del "nx2a" compartido, porque es identidad de esta app y no del motor.
+ *
+ * Los logros son solo hechos registrables de verdad (juegos agregados, jugados, favoritos,
+ * fondo puesto): nada de logros dentro de los juegos, que la capa no puede saber.
+ */
+class KyvrenStore(context: Context) {
+
+    private val prefs = context.getSharedPreferences("kyvren", Context.MODE_PRIVATE)
+    private val filesDir: File = context.filesDir
+
+    /** titleIds marcados como favoritos, en el orden en que se marcaron. */
+    var favorites by mutableStateOf(readStrings(KEY_FAVORITES))
+        private set
+
+    /** Historial de juego: lo último jugado primero. */
+    var history by mutableStateOf(readHistory())
+        private set
+
+    /** Fondo de la zona derecha: "franjas", "nubes", "negro" o "propio" (imagen del usuario). */
+    var background by mutableStateOf(prefs.getString(KEY_BACKGROUND, BG_STRIPES) ?: BG_STRIPES)
+        private set
+
+    /** Cuántas veces se lanzó un juego desde KYVREN (hecho, para Logros). */
+    var launches by mutableStateOf(prefs.getInt(KEY_LAUNCHES, 0))
+        private set
+
+    data class HistoryEntry(val titleId: String, val name: String, val at: Long)
+
+    fun isFavorite(titleId: String): Boolean = favorites.contains(titleId)
+
+    fun toggleFavorite(titleId: String) {
+        favorites = if (isFavorite(titleId)) favorites - titleId else favorites + titleId
+        writeStrings(KEY_FAVORITES, favorites)
+    }
+
+    /** Se llama al tocar Jugar: el historial y el contador son hechos, no estimaciones. */
+    fun notePlayed(titleId: String, name: String) {
+        val now = System.currentTimeMillis()
+        history = (listOf(HistoryEntry(titleId, name, now)) +
+            history.filterNot { it.titleId.equals(titleId, ignoreCase = true) }).take(30)
+        val arr = JSONArray()
+        history.forEach {
+            arr.put(JSONObject().put("t", it.titleId).put("n", it.name).put("a", it.at))
+        }
+        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
+        launches += 1
+        prefs.edit().putInt(KEY_LAUNCHES, launches).apply()
+    }
+
+    fun setBackground(kind: String) {
+        background = kind
+        prefs.edit().putString(KEY_BACKGROUND, kind).apply()
+    }
+
+    /** La imagen de fondo que el usuario eligió, copiada a la carpeta propia de la app. */
+    fun customBackgroundFile(): File = File(filesDir, "kyvren-fondo")
+
+    fun setCustomBackground(source: File): Boolean = try {
+        source.inputStream().use { input ->
+            customBackgroundFile().outputStream().use { output -> input.copyTo(output) }
+        }
+        setBackground(BG_CUSTOM)
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun readStrings(key: String): List<String> = try {
+        val arr = JSONArray(prefs.getString(key, "[]") ?: "[]")
+        List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    private fun writeStrings(key: String, values: List<String>) {
+        val arr = JSONArray()
+        values.forEach { arr.put(it) }
+        prefs.edit().putString(key, arr.toString()).apply()
+    }
+
+    private fun readHistory(): List<HistoryEntry> = try {
+        val arr = JSONArray(prefs.getString(KEY_HISTORY, "[]") ?: "[]")
+        List(arr.length()) { i ->
+            val o = arr.optJSONObject(i) ?: JSONObject()
+            HistoryEntry(o.optString("t"), o.optString("n"), o.optLong("a"))
+        }.filter { it.titleId.isNotBlank() }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    companion object {
+        const val BG_STRIPES = "franjas"
+        const val BG_CLOUDS = "nubes"
+        const val BG_BLACK = "negro"
+        const val BG_CUSTOM = "propio"
+        private const val KEY_FAVORITES = "favoritos"
+        private const val KEY_HISTORY = "historial"
+        private const val KEY_BACKGROUND = "fondo"
+        private const val KEY_LAUNCHES = "lanzamientos"
+    }
+}

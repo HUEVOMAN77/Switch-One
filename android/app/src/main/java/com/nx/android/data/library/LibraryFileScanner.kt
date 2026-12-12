@@ -117,7 +117,8 @@ object LibraryFileScanner {
                       lan = profile.lan,
                       hostDeclared = hostDeclared,
                       profileH = man.optString("profile_h"),
-                      marker = marker)
+                      marker = marker,
+                      universal = man.optBoolean("universal", false))
     }
 
     /** the profile the pack carries (profile/<title id>/android.tsv), or null when it carries none */
