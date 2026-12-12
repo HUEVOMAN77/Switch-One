@@ -912,6 +912,24 @@ class PhonePort(pipeline.Port):
             say(f'universal: {why}' if applies else f'universal: no aprendo del perfil {learned.name} ({tid}): {why}')
         if applies:
             self.sync_profile(tid)   # el importado a dm/games: patch_nso.py solo busca patches.py ahí
+        # Sistema Dual Fase 4: las fuentes/datos del sistema salen del
+        # firmware que el jugador volcó de su propia consola (asistente en
+        # KYVREN, --firmware): extract_sysdata los saca al paquete y el host
+        # los monta (DM_SYSDATA). Nunca se descarga firmware. Sin firmware,
+        # se dice qué falta y el juego sigue con el sustituto del host.
+        self.sysdata_ids = universal_learn.sysdata_wanted(
+            tid, learned, applies, bool(getattr(self.o, 'firmware', None)))
+        known = universal_learn.KNOWN_SYSDATA.get(tid, ())
+        wanted_any = (learned.sysdata if (applies and learned is not None
+                                           and learned.sysdata) else known)
+        if wanted_any and not self.sysdata_ids:
+            say(f'[RED] {tid} necesita las fuentes del sistema de tu propia consola '
+                f'({", ".join(f"{t:016x}" for t in wanted_any)}): importá el firmware '
+                'volcado de tu consola en Configuración de KYVREN y volvé a preparar; '
+                'sin eso el juego puede fallar al arrancar. KYVREN nunca descarga firmware')
+        elif self.sysdata_ids:
+            say(f'firmware propio: extraigo {len(self.sysdata_ids)} datos del sistema '
+                f'({", ".join(f"{t:016x}" for t in self.sysdata_ids)}) de tu volcado')
 
     def universal_adjustments_load(self, tid, scratch):
         """Fase 5: the one-line exceptions this game proved it needs (porter/universal_exceptions.tsv) plus the
@@ -976,6 +994,13 @@ class PhonePort(pipeline.Port):
                 # apagado): reusarlos dejaría parches viejos o perdería los
                 # nuevos. Una preparación completa y el sello nuevo manda.
                 say('Modo Montaje: el perfil del que aprende la preparación cambió desde los módulos en caché; esta preparación es completa, para reescribir los módulos con el aprendizaje de hoy')
+                self.mount_light = None
+            if self.mount_light and not universal_learn.sysdata_stamp_matches(
+                    self.mount_light, getattr(self, 'sysdata_ids', ())):
+                # Sistema Dual Fase 4: el firmware apareció, cambió o se
+                # quitó desde los módulos en caché: una preparación completa
+                # extrae (o deja de llevar) las fuentes del sistema.
+                say('Modo Montaje: el firmware propio cambió desde los módulos en caché; esta preparación es completa, para extraer las fuentes del sistema de tu volcado')
                 self.mount_light = None
             if self.mount_light and 'fps_build' not in self.mount_light and self.fps_wanted():
                 # Sistema Dual Fase 1: the cached modules predate the automatic FPSLocker lift, so
@@ -1836,6 +1861,7 @@ class PhonePort(pipeline.Port):
                          if line and not line.startswith('#') and not line.startswith('refused\t')] if nro_tsv.is_file() else [],
                 'aoc': bool(self.aoc) or bool(aoc_mounted), 'aoc_mounted': aoc_mounted,
                 'sysdata': bool(self.sysdata),
+                'sysdata_ids': [f'{t:016x}' for t in getattr(self, 'sysdata_ids', ())] if self.sysdata else [],
                 # Sistema Dual Fase 1: whether the cached rewritten modules carry the
                 # FPSLocker config's code cuts, and for which build ('' = none applied)
                 'fps_build': getattr(self, 'fps_build', ''), 'fps_cuts': bool(getattr(self, 'fps_cuts', False)),

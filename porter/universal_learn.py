@@ -61,6 +61,23 @@ from porter import universal
 CFG_KEYS = universal.CFG_EXCEPTION_KEYS
 
 PATCH_TABLES = ('CUTS', 'STUBS', 'FRAME_STEP')
+
+# Sistema Dual Fase 4: los únicos juegos cuyo perfil en este repo pide datos
+# del sistema (android.tsv sysdata, verificado contra los 205 perfiles de la
+# rama el 2026-12-12). En el teléfono la app no lleva perfiles, así que sin
+# esta tabla el asistente de firmware no podría extraer nada en la ruta
+# universal (el scratch no declara sysdata). Solo casos con evidencia:
+# - Link's Awakening (01006BB00C6F0000): las cinco fuentes compartidas; sin
+#   ellas crashea al arrancar porque la Roboto de Android no tiene U+25A1.
+# - Kirby's Return to Dream Land Deluxe (01006B601380E000): FontStandard y
+#   FontNintendoExtension, por el mismo glifo U+25A1.
+# Si el jugador importó el perfil, su fila sysdata manda sobre esta tabla.
+KNOWN_SYSDATA = {
+    '01006BB00C6F0000': (0x0100000000000811, 0x0100000000000810,
+                         0x0100000000000814, 0x0100000000000813,
+                         0x0100000000000812),
+    '01006B601380E000': (0x0100000000000811, 0x0100000000000810),
+}
 MATCH_TABLES = ('MATCH_CUTS', 'MATCH_STUBS', 'MATCH_FRAME_STEP')
 
 
@@ -68,7 +85,8 @@ class Learned:
     """Lo que un perfil enseña a la preparación universal de su juego."""
 
     def __init__(self, title_id, name, status, profile_dir, fingerprint,
-                 patch_count, match_count, adjustments, fps_target, fps_ceiling):
+                 patch_count, match_count, adjustments, fps_target, fps_ceiling,
+                 sysdata=()):
         self.title_id = title_id
         self.name = name
         self.status = status
@@ -79,6 +97,7 @@ class Learned:
         self.adjustments = adjustments    # universal.Adjustment source='profile'
         self.fps_target = fps_target      # el cap del perfil (0 = ninguno declarado)
         self.fps_ceiling = fps_ceiling
+        self.sysdata = tuple(sysdata)   # Fase 4: títulos del sistema (android.tsv sysdata)
 
     @property
     def total_patches(self):
@@ -90,7 +109,9 @@ class Learned:
                 f'{self.total_patches} parches'
                 + (f' ({self.patch_count} por build, {self.match_count} por función)'
                    if self.match_count else '')
-                + (f', {len(self.adjustments)} ajustes' if self.adjustments else ''))
+                + (f', {len(self.adjustments)} ajustes' if self.adjustments else '')
+                + (f', {len(self.sysdata)} datos del sistema del firmware propio'
+                   if self.sysdata else ''))
 
 
 def _rows(text):
@@ -194,13 +215,20 @@ def load(profile_dir, title_id, module_builds):
         except ValueError:
             return 0
 
+    sysdata = []
+    for row in android.get('sysdata', []):
+        for value in row.split():
+            if re.fullmatch(r'[0-9a-fA-F]{16}', value):
+                title = int(value, 16)
+                if title not in sysdata:
+                    sysdata.append(title)
     digest = hashlib.sha256()
     for text in (game_text, android_text, patches_text):
         digest.update(text.encode('utf-8'))
         digest.update(b'\0')
     return Learned(tid, name, status, profile_dir, digest.hexdigest()[:16],
                    patch_count, match_count, adjustments,
-                   _int('fps_target'), _int('fps_ceiling'))
+                   _int('fps_target'), _int('fps_ceiling'), sysdata)
 
 
 def decide(choice, pack_choice, learned):
@@ -257,3 +285,32 @@ def stamp_fingerprint(learned, applies):
     fase no tiene la clave y vale como '': si hoy se aprende, la primera
     preparación montada es completa una vez, como con fps_build."""
     return learned.fingerprint if (applies and learned is not None) else ''
+
+
+def sysdata_wanted(title_id, learned, applies, firmware_given):
+    """Fase 4: los títulos del sistema a extraer del firmware propio del
+    jugador en esta preparación universal, o () si no hay firmware dado o el
+    juego no pide ninguno. El perfil aprendido manda; sin él (o apagado) vale
+    la tabla de casos conocidos con evidencia (KNOWN_SYSDATA): importar el
+    firmware ya es la elección del jugador, y sin firmware no se extrae nada
+    ni se descarga nada, nunca."""
+    if not firmware_given:
+        return ()
+    if applies and learned is not None and learned.sysdata:
+        return tuple(learned.sysdata)
+    return KNOWN_SYSDATA.get(str(title_id).upper(), ())
+
+
+def sysdata_stamp_matches(stamp, wanted):
+    """Si el sello de montaje ya refleja el sysdata que hoy se quiere. Un
+    sello anterior a la Fase 4 no trae la clave: vale solo si hoy no se
+    quiere nada y el sello tampoco traía sysdata; si el jugador importó el
+    firmware después de preparar, la próxima preparación montada es completa
+    una vez (extrae las fuentes) y después vuelve a ligera. Quitar el
+    firmware también invalida: el paquete no debe seguir llevando fuentes
+    que el jugador quitó."""
+    stamp = stamp or {}
+    have = stamp.get('sysdata_ids')
+    if have is None:
+        return not wanted and not stamp.get('sysdata')
+    return [str(t).lower() for t in have] == [f'{t:016x}' for t in wanted]

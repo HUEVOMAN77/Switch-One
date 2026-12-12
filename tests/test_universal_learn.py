@@ -178,5 +178,46 @@ class StampTest(unittest.TestCase):
                          {}.get('learn_fingerprint', ''))
 
 
+class SysdataTest(unittest.TestCase):
+    """Fase 4: las fuentes del sistema salen del firmware propio; sin
+    firmware no se extrae nada y ningún caso se inventa."""
+
+    def test_profile_sysdata_is_learned_and_validated(self):
+        root = tempfile.mkdtemp()
+        d = profile(root, android_extra=(
+            'sysdata\t0100000000000811 0100000000000810 0100000000000811\n'
+            'sysdata\tno-es-un-titulo 123\n'))
+        learned = universal_learn.load(d, TID, {'main': MAIN})
+        self.assertEqual(learned.sysdata, (0x0100000000000811, 0x0100000000000810))
+        self.assertIn('2 datos del sistema', learned.describe())
+
+    def test_known_cases_only_with_firmware(self):
+        link = '01006BB00C6F0000'
+        self.assertEqual(len(universal_learn.KNOWN_SYSDATA[link]), 5)
+        self.assertEqual(universal_learn.sysdata_wanted(link, None, False, False), ())
+        self.assertEqual(universal_learn.sysdata_wanted(link.lower(), None, False, True),
+                         universal_learn.KNOWN_SYSDATA[link])
+        # Un juego sin evidencia en el repo no pide nada, ni con firmware.
+        self.assertEqual(universal_learn.sysdata_wanted(TID, None, False, True), ())
+
+    def test_learned_profile_beats_the_known_table(self):
+        root = tempfile.mkdtemp()
+        d = profile(root, android_extra='sysdata\t0100000000000802\n')
+        learned = universal_learn.load(d, TID, {'main': MAIN})
+        self.assertEqual(universal_learn.sysdata_wanted(TID, learned, True, True),
+                         (0x0100000000000802,))
+        # Apagado el aprendizaje, el perfil no enseña; sin caso conocido, nada.
+        self.assertEqual(universal_learn.sysdata_wanted(TID, learned, False, True), ())
+
+    def test_stamp_invalidates_when_firmware_appears_or_goes(self):
+        wanted = universal_learn.KNOWN_SYSDATA['01006B601380E000']
+        old = {'sysdata': False}                      # sello anterior a la Fase 4
+        self.assertTrue(universal_learn.sysdata_stamp_matches(old, ()))
+        self.assertFalse(universal_learn.sysdata_stamp_matches(old, wanted))
+        new = {'sysdata': True, 'sysdata_ids': [f'{t:016x}' for t in wanted]}
+        self.assertTrue(universal_learn.sysdata_stamp_matches(new, wanted))
+        self.assertFalse(universal_learn.sysdata_stamp_matches(new, ()))
+
+
 if __name__ == '__main__':
     unittest.main()

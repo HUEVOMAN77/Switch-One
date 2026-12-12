@@ -505,7 +505,11 @@ class Port:
         """The profile's system data titles (android.tsv sysdata), each a RomFS from the player's firmware dump (--firmware) into <work>/sysdata/<title ID>, which the
         data pack carries and the host mounts (DM_SYSDATA, dm/host/hle_fs.c). Firmware content is never shipped with the tool: without a dump the host's stand-in is used
         (MiiModel: Mii heads that draw nothing), and the port says so. Returns the folder, or None"""
-        ids = self.ap.sysdata
+        # Sistema Dual Fase 4: en universal el scratch no declara sysdata;
+        # la preparación deja en sysdata_ids lo aprendido del perfil o el
+        # caso conocido (porter/universal_learn.py). Sin eso, la fila del
+        # perfil de siempre.
+        ids = getattr(self, 'sysdata_ids', None) or self.ap.sysdata
         out = self.work / 'sysdata'; nsp.rmtree(out)
         if not ids: return None
         need = ', '.join(f'{t:016x}' for t in ids)
