@@ -113,6 +113,7 @@ import com.nx.android.domain.porting.PortPhase
 import com.nx.android.feature.filepicker.FilePickerScreen
 import com.nx.android.feature.filepicker.PickerMode
 import com.nx.android.feature.filepicker.PickerRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -201,7 +202,17 @@ fun KyvrenRoot(
             ),
         )
     }
-    val games = library.games + mountGames
+    // Un juego que está en la biblioteca sin preparar (p. ej. Ori, que no
+    // se pudo preparar) y también en la carpeta elegida comparte clave con
+    // su entrada de montaje: las listas con clave de Compose crashean con
+    // claves duplicadas al componer. La entrada de montaje gana sobre la
+    // sin preparar (es la que puede jugar); la preparada ya ganó arriba vía
+    // visible(). distinctBy es el seguro final ante cualquier otra
+    // duplicación (dos entradas de biblioteca con el mismo title ID).
+    val mountKeys = mountGames.map { it.key }.toSet()
+    val games = (library.games.filter {
+        library.statusOf(it) == GameStatus.DONE || it.key !in mountKeys
+    } + mountGames).distinctBy { it.key }
     val mountMissing = remember(store.mountFiles) {
         MountLibrary.missingKeys(store.mountEntries) { File(it).isFile }
     }
@@ -354,36 +365,54 @@ fun KyvrenRoot(
         store.updateMountFolder(folder.absolutePath)
         mountScanning = true
         scope.launch {
-            val files = withContext(Dispatchers.IO) {
-                GameFolderScanner.scan(folder).flatMap { it.files }
-                    .distinctBy { it.absolutePath }
-            }
-            when {
-                files.isEmpty() -> {
-                    mountScanning = false
-                    store.updateMountFiles(emptyList())
-                    actions.onToast("No encontré juegos (NSP/XCI/NSZ/XCZ) en esa carpeta")
+            // Blindaje: elegir o escanear la carpeta jamás tumba la app.
+            // Cualquier fallo se dice en pantalla y la biblioteca guardada
+            // queda intacta.
+            try {
+                val files = withContext(Dispatchers.IO) {
+                    GameFolderScanner.scan(folder).flatMap { it.files }
+                        .distinctBy { it.absolutePath }
                 }
-                !environmentSetup.ready -> {
-                    mountScanning = false
-                    store.updateMountFiles(fallbackMountFiles(files, "env_not_ready"))
-                    actions.onToast("Carpeta guardada. Prepará el entorno para ver nombres e iconos reales")
-                }
-                else -> actions.onMountScan(files, prefs.keys, mountIconDir) { json ->
-                    mountScanning = false
-                    val parsed = json?.let { MountLibrary.parsePorterJson(it) }
-                    if (parsed != null) {
-                        store.updateMountFiles(parsed)
-                        val count = MountLibrary.group(parsed).size
-                        actions.onToast(
-                            if (count == 1) "1 juego listo para montar, sin preparar nada"
-                            else "$count juegos listos para montar, sin preparar nada"
-                        )
-                    } else {
-                        store.updateMountFiles(fallbackMountFiles(files, "scan_failed"))
-                        actions.onToast("No pude leer la identidad de la carpeta: muestro los nombres de archivo")
+                when {
+                    files.isEmpty() -> {
+                        mountScanning = false
+                        store.updateMountFiles(emptyList())
+                        actions.onToast("No encontré juegos (NSP/XCI/NSZ/XCZ) en esa carpeta")
+                    }
+                    !environmentSetup.ready -> {
+                        mountScanning = false
+                        store.updateMountFiles(fallbackMountFiles(files, "env_not_ready"))
+                        actions.onToast("Carpeta guardada. Prepará el entorno para ver nombres e iconos reales")
+                    }
+                    else -> actions.onMountScan(files, prefs.keys, mountIconDir) { json ->
+                        mountScanning = false
+                        try {
+                            val parsed = json?.let { MountLibrary.parsePorterJson(it) }
+                            if (parsed != null) {
+                                store.updateMountFiles(parsed)
+                                val count = MountLibrary.group(parsed).size
+                                actions.onToast(
+                                    if (count == 1) "1 juego listo para montar, sin preparar nada"
+                                    else "$count juegos listos para montar, sin preparar nada"
+                                )
+                            } else {
+                                store.updateMountFiles(fallbackMountFiles(files, "scan_failed"))
+                                actions.onToast("No pude leer la identidad de la carpeta: muestro los nombres de archivo")
+                            }
+                        } catch (e: Exception) {
+                            runCatching {
+                                store.updateMountFiles(fallbackMountFiles(files, "scan_failed"))
+                            }
+                            actions.onToast("No pude leer la identidad de la carpeta: muestro los nombres de archivo")
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                mountScanning = false
+                throw e
+            } catch (e: Exception) {
+                mountScanning = false
+                actions.onToast("No pude leer esa carpeta: tu biblioteca queda como estaba")
             }
         }
     }
@@ -419,17 +448,24 @@ fun KyvrenRoot(
             initial = File(oldPath).parentFile ?: Environment.getExternalStorageDirectory(),
             title = "Reubicar archivo",
             onPicked = { file ->
-                store.relocateMountFile(oldPath, file.absolutePath)
-                actions.onToast("Archivo reubicado")
-                if (environmentSetup.ready) {
-                    actions.onMountScan(listOf(file), prefs.keys, mountIconDir) { json ->
-                        val parsed = json?.let { MountLibrary.parsePorterJson(it) }?.firstOrNull()
-                        if (parsed != null) {
-                            store.updateMountFiles(store.mountFiles.map {
-                                if (it.path == file.absolutePath) parsed else it
-                            })
+                // Blindaje: reubicar jamás tumba la app.
+                try {
+                    store.relocateMountFile(oldPath, file.absolutePath)
+                    actions.onToast("Archivo reubicado")
+                    if (environmentSetup.ready) {
+                        actions.onMountScan(listOf(file), prefs.keys, mountIconDir) { json ->
+                            runCatching {
+                                val parsed = json?.let { MountLibrary.parsePorterJson(it) }?.firstOrNull()
+                                if (parsed != null) {
+                                    store.updateMountFiles(store.mountFiles.map {
+                                        if (it.path == file.absolutePath) parsed else it
+                                    })
+                                }
+                            }
                         }
                     }
+                } catch (e: Exception) {
+                    actions.onToast("No pude reubicar ese archivo: tu biblioteca queda como estaba")
                 }
             },
         )

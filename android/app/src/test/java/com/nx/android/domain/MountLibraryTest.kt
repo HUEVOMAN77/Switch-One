@@ -219,4 +219,14 @@ class MountLibraryTest {
         assertNull(MountLibrary.reasonText(null))
         assertTrue(MountLibrary.reasonText("codigo_nuevo")!!.isNotBlank())
     }
+
+    @Test
+    fun `an absurd version tag does not crash the folder scan`() {
+        // [v9999999999] desborda Int: sin versión legible, null, no excepción.
+        assertNull(GameFolderScanner.versionOf("Juego [0100000000AAA000][v9999999999].nsp"))
+        assertEquals(
+            listOf(131072),
+            GameFolderScanner.versionOf("Juego [0100000000AAA000][v131072].nsp"),
+        )
+    }
 }

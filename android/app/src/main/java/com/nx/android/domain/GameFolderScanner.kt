@@ -38,7 +38,10 @@ object GameFolderScanner {
     /** La versión de la etiqueta `[vN]` del nombre (`[v1.0.1]` → [1, 0, 1]); null sin etiqueta. */
     fun versionOf(name: String): List<Int>? {
         val raw = Regex("\\[v([0-9]+(?:\\.[0-9]+)*)]").find(name)?.groupValues?.get(1) ?: return null
-        return raw.split('.').map { it.toInt() }
+        // Una etiqueta absurda ([v9999999999]) no debe tumbar el escaneo
+        // con NumberFormatException: sin versión legible, null.
+        val parts = raw.split('.').map { it.toIntOrNull() ?: return null }
+        return parts
     }
 
     /**

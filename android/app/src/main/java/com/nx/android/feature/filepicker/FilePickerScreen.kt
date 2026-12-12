@@ -82,7 +82,11 @@ fun FilePickerScreen(req: PickerRequest, volumes: List<Pair<String, File>>,
     val browsed = remember(current, currentIsDir) {
         if (currentIsDir) current else current.parentFile ?: current
     }
-    val children = remember(browsed) { browsed.listFiles()?.toList().orEmpty() }
+    // Blindaje: listar una carpeta jamás tumba la app (permiso revocado,
+    // volumen que desapareció); sin listado se muestra vacío.
+    val children = remember(browsed) {
+        runCatching { browsed.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
+    }
     val entries = remember(children, req.mode, req.extensions) { buildEntries(children, req.mode, req.extensions) }
     // 当前所在的卷；在卷根时上一级不可用（卷切换走顶栏）
     val currentVolume = volumes.firstOrNull {
