@@ -480,9 +480,13 @@ private fun KyvrenTopBar() {
             val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
             val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
             battery = if (level >= 0 && scale > 0) level * 100 / scale else -1
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-            wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            // Sin ACCESS_NETWORK_STATE esto lanza SecurityException: el indicador de
+            // wifi jamás debe tumbar la app, así que cualquier fallo se lee como "sin wifi".
+            wifi = runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }.getOrDefault(false)
             delay(20_000)
         }
     }

@@ -21,6 +21,29 @@ class NxApp : Application() {
     override fun onCreate() {
         super.onCreate()
         AppProcess.markStarted()
-        if (isMainProcess) AdbPairing.attach(this, locale)
+        if (isMainProcess) {
+            installCrashLog()
+            AdbPairing.attach(this, locale)
+        }
+    }
+
+    /**
+     * El registro de crash propio: si algo tumba la app, la pila queda en un archivo que
+     * Edward puede encontrar y compartir (Android/data/<paquete>/files/crash.txt) en vez de
+     * depender del diálogo del sistema. No traga nada: escribe y deja correr el manejador
+     * anterior, así el proceso muere igual que sin esto.
+     */
+    private fun installCrashLog() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                val dir = getExternalFilesDir(null) ?: filesDir
+                java.io.File(dir, "crash.txt").writeText(
+                    "hilo: ${thread.name}\n" +
+                        android.util.Log.getStackTraceString(error)
+                )
+            }
+            previous?.uncaughtException(thread, error)
+        }
     }
 }

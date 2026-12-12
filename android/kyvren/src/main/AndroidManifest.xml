@@ -26,6 +26,10 @@
     <!-- The local play over the LAN (the host's DM_LAN): the Wi-Fi state to tell a local network from a
          mobile one, and the multicast lock, or the search broadcasts never arrive and no game finds
          another. -->
+    <!-- The top bar's Wi-Fi indicator (KyvrenRoot) asks ConnectivityManager for the active
+         network, which throws SecurityException without this permission and crashed KYVREN
+         on its first frame. Switch One never asks, so only this manifest declares it. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
