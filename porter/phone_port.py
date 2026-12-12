@@ -251,7 +251,7 @@ class Options(pipeline.Options):
     texture_transcode: bool = False    # transcode BC textures instead of decoding them on the CPU: the pack asks the host (DM_VK_TEX_TRANSCODE=1 in env.txt) and the host picks the destination per format from the ACTIVE driver's features at run time (BC7 and BC6H to ASTC, BC1-BC5 to ETC2 or EAC; BC1 with alpha and signed BC4/BC5 still decode on the CPU). Only a game that renders with NVN can use it; an OpenGL game uses the device's own driver for its textures. The host transcodes since the transcode mission (Fases 1-4), with an on-disk cache since Fase 4
     vulkan_driver_dir: Path = None     # a folder of arm64 Vulkan drivers: the pack carries them all and the game's configuration panel lets the player pick one
     romfs_zstd: bool = None            # pack the RomFS with zstd (porter/romfs_pack.py): None = the route's default (on for the universal route, the profile's android.tsv romfs row otherwise); True/False is the player's explicit choice and always wins
-    mount_romfs: str = ''              # Modo Montaje Fases 4-5: the original base dump the host mounts rom from (DM_ROMFS_MOUNT + DM_MOUNT_KEYS in the pack's env.txt); '' = the classic extracted folder. The first preparation still extracts once (modules, shaders, game.cfg come from it), then the extracted RomFS is pruned and only the modules stay in cache (porter/mount_cache.py): no zstd RomFS copy, no RomFS in the pack, no extracted fallback folder
+    mount_romfs: str = ''              # Modo Montaje Fases 4-6: the original base dump the host mounts rom from (DM_ROMFS_MOUNT + DM_MOUNT_KEYS in the pack's env.txt; Fase 6 adds the newest update and the DLC dumps of the same family to that list, the update's BKTR overlay over the base and DLC by aoc index); '' = the classic extracted folder. The first preparation still extracts once (modules, shaders, game.cfg come from it), then the extracted RomFS (and the extracted DLC, when mounted) is pruned and only the modules stay in cache (porter/mount_cache.py): no zstd RomFS copy, no RomFS in the pack, no extracted fallback folder
     universal: bool = False            # the universal layer: no profile, no porting stage -- the survey's deductions go into the pack's game.cfg, the host is the one universal libdmhost.so (build.py --universal), and the shaders are discovered in the game's own files and translated into the pack's bundle with no profile table (Fase 3; shaders() below). A profile in the repository is ignored on purpose: this path proves the game loads without it
 
 
@@ -281,29 +281,46 @@ def survey_graphics(F):
 
 
 def mount_request(dump, fam):
-    """Modo Montaje Fase 4: whether this port may mount rom from `dump`, as
-    (dump Path or None, reason). The mount serves the base program's RomFS
-    only (the update overlay is a later phase), so a port that packs an
-    update -- its modules and merged RomFS are the update's -- must not
-    mount the base under them: it stays classic and the reason says why.
-    DLC is fine beside a mount: it is served from its own aoc/ folder as
-    always. The dump must be the very base file this port packed from."""
+    """Modo Montaje Fases 4-6: whether this port may mount rom from `dump`,
+    as (dump list or None, reason). The list is the base dump first, then
+    the newest update and the DLC dumps of the same family (Fase 6: the
+    host serves the update's BKTR overlay over the base and each DLC by
+    its aoc index, the same precedence the merged extraction packs). A
+    merged dump is one file in several places and is named once. The dump
+    named must be the very base file this port packed from, and every
+    layer file must still be there; anything else stays classic and the
+    reason says why, in the preparation log and (through the pack's
+    env.txt having no mount row) on screen."""
     if not dump:
         return None, ''
     dump = Path(dump).expanduser()
     if not dump.is_file():
         return None, f'the dump to mount is not there: {dump}'
-    if fam.get('updates'):
-        return None, ('this game has an update and the mount still reads only the base game '
-                      '(the update overlay is a later phase), so mounting would serve the base '
-                      'RomFS under the update modules')
     base = fam.get('base')
     if base is None or Path(base).resolve() != dump.resolve():
         return None, f'the dump to mount is not the base file this port packed from ({base})'
-    return dump.resolve(), ''
+    layers = [dump.resolve()]
+    updates = sorted(fam.get('updates') or [], key=lambda u: u[0] or 0)
+    if updates:
+        layers.append(Path(updates[-1][1]))   # only the newest update mounts, as only it is packed
+    layers += [Path(p) for _t, _v, p in fam.get('dlc') or []]
+    out = []
+    for layer in layers:
+        if not layer.is_file():
+            return None, f'a dump of this game is not there to mount: {layer}'
+        resolved = layer.resolve()
+        if resolved not in out:
+            out.append(resolved)
+    return out, ''
 
 
-def mount_light_stamp(work, dump, title_id, version):
+def mount_env_value(dumps):
+    """The DM_ROMFS_MOUNT value for a dump list (':'-separated, as the host
+    provider splits it)."""
+    return ':'.join(str(d) for d in dumps)
+
+
+def mount_light_stamp(work, dumps, title_id, version):
     """Modo Montaje Fase 5: the mount-cache stamp of a previous mounted
     preparation, when this preparation may reuse it instead of extracting
     again -- same dump (size+mtime), same game and version, the modules in
@@ -312,7 +329,7 @@ def mount_light_stamp(work, dump, title_id, version):
     preparation runs, extraction included: the stamp only ever saves work,
     it never decides correctness."""
     stamp = mount_cache.read_stamp(work)
-    if not mount_cache.stamp_matches(stamp, dump, title_id):
+    if not mount_cache.stamp_matches(stamp, dumps, title_id):
         return None
     if stamp.get('version') != version:
         return None
@@ -328,8 +345,8 @@ def mount_light_stamp(work, dump, title_id, version):
         return None
     if not stamp.get('gl') and not any((work / 'shader' / 'pkg').rglob('*')):
         return None
-    if stamp.get('aoc') and not (work / 'aoc').is_dir():
-        return None
+    if stamp.get('aoc') and not stamp.get('aoc_mounted') and not (work / 'aoc').is_dir():
+        return None   # Fase 6: mounted DLC was pruned with the RomFS; its dumps are the stamp's
     if stamp.get('sysdata') and not (work / 'sysdata').is_dir():
         return None
     return stamp
@@ -571,8 +588,8 @@ class PhonePort(pipeline.Port):
         superset of the first, since the texture request needs the graphics check
         and the 60 fps rows need fps_unlock()."""
         rows = list(self.ap.env)
-        mount_dump, _ = mount_request(getattr(self.o, 'mount_romfs', ''), getattr(self, 'fam', {}))
-        if mount_dump: rows += [f'DM_ROMFS_MOUNT={mount_dump}', f'DM_MOUNT_KEYS={self.o.keys}']   # Modo Montaje: checked early like every other env row
+        mount_dumps, _ = mount_request(getattr(self.o, 'mount_romfs', ''), getattr(self, 'fam', {}))
+        if mount_dumps: rows += [f'DM_ROMFS_MOUNT={mount_env_value(mount_dumps)}', f'DM_MOUNT_KEYS={self.o.keys}']   # Modo Montaje: checked early like every other env row
         if getattr(self.o, 'universal', False): rows += self.universal_env()   # Fase 4 movie fast path + Fase 5 exception/recovery rows
         rows += getattr(self, 'fps_env', [])
         if self.o.texture_transcode and getattr(self, 'gl', None) is False: rows.append('DM_VK_TEX_TRANSCODE=1')
@@ -722,9 +739,9 @@ class PhonePort(pipeline.Port):
         # Modo Montaje Fase 5: a mounted game whose modules are already in cache (mount-cache.json
         # matching this dump) extracts nothing, so it must not demand a whole game's worth of free
         # disk to start; a gigabyte of margin for the pack and the caches is the honest ask.
-        mount_dump, _ = mount_request(getattr(self.o, 'mount_romfs', ''), fam)
-        if mount_dump and getattr(self.o, 'app', False) and getattr(self.o, 'universal', False) \
-                and mount_cache.stamp_matches(mount_cache.read_stamp(self.work), mount_dump, f'{self.app:016X}'):
+        mount_dumps, _ = mount_request(getattr(self.o, 'mount_romfs', ''), fam)
+        if mount_dumps and getattr(self.o, 'app', False) and getattr(self.o, 'universal', False) \
+                and mount_cache.stamp_matches(mount_cache.read_stamp(self.work), mount_dumps, f'{self.app:016X}'):
             where = self.work
             while not where.exists() and where.parent != where: where = where.parent
             free = shutil.disk_usage(where).free
@@ -901,15 +918,15 @@ class PhonePort(pipeline.Port):
         # again -- the ExeFS, the rewritten modules and the shader package of the last mounted
         # preparation are reused (the survey already re-read the modules only, no RomFS files).
         self.mount_light = None
-        mount_dump, _ = mount_request(getattr(o, 'mount_romfs', ''), self.fam)
-        if mount_dump and o.app and o.universal and not o.alias_headroom:
-            self.mount_light = mount_light_stamp(self.work, mount_dump, g.id, self.pkg_ver)
+        mount_dumps, _ = mount_request(getattr(o, 'mount_romfs', ''), self.fam)
+        if mount_dumps and o.app and o.universal and not o.alias_headroom:
+            self.mount_light = mount_light_stamp(self.work, mount_dumps, g.id, self.pkg_ver)
         if self.mount_light:
             stamp = self.mount_light
             game = self.work / 'extract' / self.pkg_ver
             self.dirs = {self.pkg_ver: game}
             self.game = self.base = game
-            self.aoc = self.work / 'aoc' if stamp.get('aoc') else None
+            self.aoc = self.work / 'aoc' if stamp.get('aoc') and not stamp.get('aoc_mounted') else None
             self.sysdata = self.work / 'sysdata' if stamp.get('sysdata') else None
             self.app_name = o.app_name or stamp.get('app_name') or g.get('name', g.id)
             self.display = stamp.get('display') or '1.0'
@@ -1559,19 +1576,26 @@ class PhonePort(pipeline.Port):
         files = {**self.fps_files, **font_files}
         host = icon = None; drivers = []
         romfs, romfs_at, zenv = self.game / 'RomFS', None, []
-        mount_dump, mount_why = mount_request(getattr(self.o, 'mount_romfs', ''), self.fam)
-        if getattr(self.o, 'mount_romfs', '') and not mount_dump:
+        mount_dumps, mount_why = mount_request(getattr(self.o, 'mount_romfs', ''), self.fam)
+        if getattr(self.o, 'mount_romfs', '') and not mount_dumps:
             say(f'[RED] Modo Montaje: rom will not be mounted: {mount_why}; the pack is the classic one (the extracted RomFS folder serves rom)')
-        mount_cache_mode = bool(mount_dump and self.o.app and self.o.universal)
-        if mount_dump:
-            say(f'Modo Montaje: rom will be read from the original dump {mount_dump} (DM_ROMFS_MOUNT in env.txt, with your prod.keys named in DM_MOUNT_KEYS); '
+        mount_cache_mode = bool(mount_dumps and self.o.app and self.o.universal)
+        # Fase 6: DLC dumps in the mount list serve their aoc index from the
+        # originals; in modules-in-cache mode the extracted aoc folder is
+        # pruned with the RomFS and the pack names the owned indices.
+        aoc_mounted = sorted({t & 0xFFF for t, _v, _p in self.fam.get('dlc') or []}) if mount_cache_mode else []
+        if mount_dumps:
+            layers = ' + '.join(str(d) for d in mount_dumps)
+            say(f'Modo Montaje: rom will be read from the original dump(s) {layers} (DM_ROMFS_MOUNT in env.txt, with your prod.keys named in DM_MOUNT_KEYS); '
                 'no zstd RomFS copy is made and the pack carries no RomFS. '
                 + ('The extracted RomFS is pruned once the pack is made and only the modules stay in cache (Fase 5), '
-                   'so there is no extracted fallback folder: do not delete or move the original dump'
+                   'so there is no extracted fallback folder: do not delete or move the original dumps'
                    if mount_cache_mode else
-                   'The extracted folder stays as the fallback if the dump cannot be mounted, '
-                   'so do not delete or move the original dump'))
-        if not mount_dump and romfs_pack.wanted(getattr(self.o, 'romfs_zstd', None), getattr(self.o, 'universal', False), getattr(self.ap, 'romfs_zstd', False)) and romfs.is_dir():   # packed copies of the files that compress, made once into the build folder; the rest stay links to the extraction (mount mode Fase 1: the universal route packs by default, --no-romfs-zstd turns it off)
+                   'The extracted folder stays as the fallback if the dumps cannot be mounted, '
+                   'so do not delete or move the original dumps'))
+            if aoc_mounted:
+                say(f'Modo Montaje: DLC {aoc_mounted} will be read from the original dumps too; the extracted aoc folder is pruned with the RomFS')
+        if not mount_dumps and romfs_pack.wanted(getattr(self.o, 'romfs_zstd', None), getattr(self.o, 'universal', False), getattr(self.ap, 'romfs_zstd', False)) and romfs.is_dir():   # packed copies of the files that compress, made once into the build folder; the rest stay links to the extraction (mount mode Fase 1: the universal route packs by default, --no-romfs-zstd turns it off)
             PROG.set(step='compressing the RomFS', done=0, total=1, unit='B')
             nf, npk, raw, out = romfs_pack.pack_tree(romfs, self.aw / 'romfs_zstd' / self.pkg_ver, self.o.jobs, progress=lambda d, t: PROG.set(step='compressing the RomFS', done=d, total=t, unit='B'))
             say(f'RomFS compressed: {npk:,} of {nf:,} files packed, {raw / 2**30:.1f} GB -> {out / 2**30:.1f} GB on the device')
@@ -1644,9 +1668,10 @@ class PhonePort(pipeline.Port):
                 raise BuildError(str(e)) from e
             say('game.cfg: the deduced constants travel in the pack (no profile); the host logs each one it applies')
         man = datapack.build(dst, profile=self.ap, version=self.pkg_ver, display=self.display, patched=self.patched, romfs=romfs, romfs_at=romfs_at, shaders=self.dmsv,
-                             romfs_mount=str(mount_dump) if mount_dump else None, mount_keys=str(self.o.keys) if mount_dump else None,
+                             romfs_mount=mount_env_value(mount_dumps) if mount_dumps else None, mount_keys=str(self.o.keys) if mount_dumps else None,
+                             aoc_mounted=aoc_mounted,
                              game_cfg=game_cfg,
-                             aoc=self.aoc, sysdata=self.sysdata, language=self.lang, languages=getattr(self, 'languages', ()), package=self.package, env=(self.universal_env() if self.o.universal else []) + self.fps_env + font_env + zenv + self.texture_env() + (['DM_VK_MT_REPLAY=1'] if self.o.mt_replay else [])                             + (['DM_MENU_BUTTON=0'] if self.o.no_menu_button else [])
+                             aoc=None if aoc_mounted else self.aoc, sysdata=self.sysdata, language=self.lang, languages=getattr(self, 'languages', ()), package=self.package, env=(self.universal_env() if self.o.universal else []) + self.fps_env + font_env + zenv + self.texture_env() + (['DM_VK_MT_REPLAY=1'] if self.o.mt_replay else [])                             + (['DM_MENU_BUTTON=0'] if self.o.no_menu_button else [])
                              + ([f'DM_VK_DRIVER={driver_lib_name(self.o.vulkan_driver)}'] if self.o.vulkan_driver else []), settings=TOUCH_SETTINGS if self.o.touch else None,
                              files=files, text=self.lists(), icon=icon, drivers=drivers, profile_h=getattr(self, 'profile_h', None),
                              exe=host if on_linux() else None,   # the launcher's line: the manifest names the ELF the launcher runs
@@ -1656,14 +1681,15 @@ class PhonePort(pipeline.Port):
         if mount_cache_mode:
             # Modo Montaje Fase 5, «módulos en caché»: the pack is whole, so the extracted RomFS
             # goes. What stays is cache the next preparation reuses without extracting (the stamp
-            # says what it is and which dump it belongs to); DLC keeps its aoc/ folder until the
-            # Fase 6 overlay, and sysdata its own.
-            freed = mount_cache.prune_extracted_romfs(self.work)
-            fp = mount_cache.dump_fingerprint(mount_dump)
+            # says what it is and which dumps it belongs to); Fase 6 prunes the extracted DLC too
+            # when its dumps are mounted, and sysdata keeps its own folder.
+            freed = mount_cache.prune_extracted_romfs(self.work, prune_aoc=bool(aoc_mounted))
+            fp = mount_cache.dump_fingerprint(mount_dumps[0])
             nro_tsv = self.patched / 'nro.tsv'
             mount_cache.write_stamp(self.work, {
                 'title_id': self.g.id, 'version': self.pkg_ver,
-                'dump': str(mount_dump), 'dump_size': fp['size'], 'dump_mtime_ns': fp['mtime_ns'],
+                'dump': str(mount_dumps[0]), 'dump_size': fp['size'], 'dump_mtime_ns': fp['mtime_ns'],
+                'dumps': [{'path': str(d), **mount_cache.dump_fingerprint(d)} for d in mount_dumps],
                 'gl': bool(getattr(self, 'gl', False)),
                 'graphics': getattr(self, 'universal_graphics', None),
                 'app_name': self.app_name, 'display': self.display,
@@ -1671,9 +1697,10 @@ class PhonePort(pipeline.Port):
                 'modules': list(self.g.words('modules')),
                 'nros': [line.split('\t')[0] for line in nro_tsv.read_text(encoding='utf-8').splitlines()
                          if line and not line.startswith('#') and not line.startswith('refused\t')] if nro_tsv.is_file() else [],
-                'aoc': bool(self.aoc), 'sysdata': bool(self.sysdata),
+                'aoc': bool(self.aoc) or bool(aoc_mounted), 'aoc_mounted': aoc_mounted,
+                'sysdata': bool(self.sysdata),
             })
-            say(f'Modo Montaje: extracted RomFS pruned, {freed / 2**30:.2f} GB freed; only the modules, '
+            say(f'Modo Montaje: extracted RomFS{" and DLC" if aoc_mounted else ""} pruned, {freed / 2**30:.2f} GB freed; only the modules, '
                 f'game.cfg, the shader bundle and the caches stay on disk (mount-cache.json in {self.work})')
         PROG.end(f'{man["files"]:,} files, {man["bytes"] / 2**30:.1f} GB')
 

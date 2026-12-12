@@ -1,9 +1,10 @@
-"""Modo Montaje Fases 4-5, porter side: --mount-romfs turns into the pack's
-DM_ROMFS_MOUNT / DM_MOUNT_KEYS env rows and the manifest's romfs_mount, a
-port that packs an update (or names a dump that is not its base) stays
-classic with the reason said, and Fase 5's modules-in-cache stamp/prune
-(porter/mount_cache.py) keeps only the modules. No keys or games: the dump
-is an empty file, the pack a stub profile.
+"""Modo Montaje Fases 4-6, porter side: --mount-romfs turns into the pack's
+DM_ROMFS_MOUNT / DM_MOUNT_KEYS env rows and the manifest's romfs_mount
+(Fase 6: the base + newest update + DLC dump list, DLC owned indices with
+no aoc folder), a dump that is not the packed base (or a missing layer)
+stays classic with the reason said, and Fase 5's modules-in-cache
+stamp/prune (porter/mount_cache.py) keeps only the modules. No keys or
+games: the dumps are empty files, the pack a stub profile.
 """
 import json
 import tempfile
@@ -12,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from porter import datapack, mount_cache
-from porter.phone_port import mount_light_stamp, mount_request
+from porter.phone_port import mount_env_value, mount_light_stamp, mount_request
 
 
 def stub_profile():
@@ -38,24 +39,34 @@ class MountRequest(unittest.TestCase):
         self.assertEqual(mount_request('', {'base': self.base, 'updates': [], 'dlc': []}),
                          (None, ''))
 
-    def test_base_dump_mounts_and_dlc_is_fine(self):
-        fam = {'base': self.base, 'updates': [], 'dlc': [(0x0100ABCD12341001, 0, self.dlc)]}
-        dump, why = mount_request(str(self.base), fam)
-        self.assertEqual(dump, self.base.resolve())
+    def test_base_dump_mounts_and_dlc_joins_the_list(self):
+        fam = {'base': self.base, 'updates': [], 'dlc': [(0x0100ABCD12341003, 0, self.dlc)]}
+        dumps, why = mount_request(str(self.base), fam)
+        self.assertEqual(dumps, [self.base.resolve(), self.dlc.resolve()])
         self.assertEqual(why, '')
 
-    def test_an_update_keeps_the_pack_classic(self):
-        fam = {'base': self.base, 'updates': [(65536, self.update)], 'dlc': []}
-        dump, why = mount_request(str(self.base), fam)
-        self.assertIsNone(dump)
-        self.assertIn('update', why)
-        self.assertIn('base', why)
+    def test_an_update_joins_the_list_newest_only(self):
+        older = Path(self.tmp.name) / 'update-old.nsp'
+        older.write_bytes(b'old')
+        fam = {'base': self.base,
+               'updates': [(65536, older), (131072, self.update)], 'dlc': []}
+        dumps, why = mount_request(str(self.base), fam)
+        self.assertEqual(dumps, [self.base.resolve(), self.update.resolve()])
+        self.assertEqual(mount_env_value(dumps),
+                         f'{self.base.resolve()}:{self.update.resolve()}')
 
-    def test_a_merged_base_plus_update_stays_classic(self):
-        fam = {'base': self.base, 'updates': [(65536, self.base)], 'dlc': []}
-        dump, why = mount_request(str(self.base), fam)
-        self.assertIsNone(dump)
-        self.assertIn('update', why)
+    def test_a_merged_base_plus_update_is_named_once(self):
+        fam = {'base': self.base, 'updates': [(65536, self.base)],
+               'dlc': [(0x0100ABCD12341003, 0, self.base)]}
+        dumps, why = mount_request(str(self.base), fam)
+        self.assertEqual(dumps, [self.base.resolve()])
+
+    def test_a_missing_layer_stays_classic_with_the_reason(self):
+        fam = {'base': self.base, 'updates': [(65536, self.update)], 'dlc': []}
+        self.update.unlink()
+        dumps, why = mount_request(str(self.base), fam)
+        self.assertIsNone(dumps)
+        self.assertIn('not there', why)
 
     def test_missing_or_foreign_dump_is_refused_with_the_reason(self):
         fam = {'base': self.base, 'updates': [], 'dlc': []}
@@ -108,6 +119,19 @@ class MountedPack(unittest.TestCase):
         self.assertNotIn('DM_ROMFS=', env)
         self.assertEqual(man['romfs_mount'], '/games/game.nsp')
 
+    def test_mounted_dlc_pack_names_owned_indices_without_aoc_folder(self):
+        # Fase 6: DLC read from the original dumps; env.txt names the owned
+        # indices (no extracted folder to list) and the manifest agrees.
+        dst, man, env = self.build_pack(
+            romfs_at=None,
+            romfs_mount='/games/game.nsp:/games/update.nsp:/games/dlc.nsp',
+            mount_keys='/switch/prod.keys', aoc_mounted=[3])
+        self.assertIn('DM_ROMFS_MOUNT=/games/game.nsp:/games/update.nsp:/games/dlc.nsp\n', env)
+        self.assertIn('DM_AOC_OWNED=3\n', env)
+        self.assertNotIn('DM_AOC_DIR', env)
+        self.assertEqual(man['dlc'], [3])
+        self.assertFalse((dst / 'aoc').exists())
+
     def test_classic_pack_has_no_mount_rows(self):
         dst, man, env = self.build_pack()
         self.assertNotIn('DM_ROMFS_MOUNT', env)
@@ -144,6 +168,30 @@ class ModulesInCache(unittest.TestCase):
             'dump': str(self.dump), 'dump_size': fp['size'],
             'dump_mtime_ns': fp['mtime_ns'], 'gl': False,
             'modules': ['main'], 'nros': [], 'aoc': False, 'sysdata': False})
+
+    def test_prune_mounted_dlc_frees_aoc_too(self):
+        aoc = self.work / 'aoc' / '3'
+        aoc.mkdir(parents=True)
+        (aoc / 'extra.bin').write_bytes(b'y' * 500)
+        freed = mount_cache.prune_extracted_romfs(self.work, prune_aoc=True)
+        self.assertEqual(freed, 1500)
+        self.assertFalse((self.work / 'aoc').exists())
+
+    def test_stamp_matches_the_whole_dump_list(self):
+        update = Path(self.tmp.name) / 'update.nsp'
+        update.write_bytes(b'update')
+        stamp = mount_cache.read_stamp(self.work)
+        # The Fase 5 stamp (base only) does not match a layered list...
+        self.assertFalse(mount_cache.stamp_matches(
+            stamp, [self.dump, update], '0100ABCD12340000'))
+        # ...and a layered stamp stops matching when any layer changes.
+        stamp['dumps'] = [{'path': str(d), **mount_cache.dump_fingerprint(d)}
+                          for d in (self.dump, update)]
+        self.assertTrue(mount_cache.stamp_matches(
+            stamp, [self.dump, update], '0100ABCD12340000'))
+        update.write_bytes(b'update, changed')
+        self.assertFalse(mount_cache.stamp_matches(
+            stamp, [self.dump, update], '0100ABCD12340000'))
 
     def test_prune_frees_romfs_and_keeps_modules(self):
         freed = mount_cache.prune_extracted_romfs(self.work)

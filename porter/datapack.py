@@ -79,7 +79,7 @@ def romfs_sizes(d):   # {path in the RomFS: size} of the pack in d, '/'-separate
     return {p.relative_to(r).as_posix(): p.stat().st_size for p in r.rglob('*') if p.is_file()} if r.is_dir() else {}
 
 
-def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, sysdata=None, language='en-US', languages=(), package=None, env=(), settings=None, files=None, text=None,
+def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, aoc_mounted=(), sysdata=None, language='en-US', languages=(), package=None, env=(), settings=None, files=None, text=None,
           icon=None, drivers=None, profile_h=None, pack_base=None, romfs_at=None, exe=None, progress=None, game_cfg=None, romfs_mount=None, mount_keys=None):
     """Write the pack to dst (replacing it). profile: the AndroidProfile; package: the app's, when not the profile's; env: more env.txt rows, after the profile's; settings: settings.txt values over the profile's;
     languages: supported Switch language codes from the NACP when language is 'system';
@@ -89,7 +89,9 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     romfs_at: a folder on the device that holds the game's RomFS (the app's mode: the build folder's own RomFS). The pack does not carry the RomFS then: its env.txt says where the host reads it from,
     and the manifest says the same, so the app knows the pack needs that folder.
     game_cfg: a universal pack's game.cfg text (porter/universal.py); the manifest then says universal, and no profile travels.
-    romfs_mount: the original dump the host mounts rom from (Modo Montaje Fase 4, DM_ROMFS_MOUNT in env.txt, the manifest's romfs_mount);
+    romfs_mount: the original dumps the host mounts rom from (Modo Montaje Fases 4-6, DM_ROMFS_MOUNT in env.txt as a
+    ':'-separated base+update+DLC list, the manifest's romfs_mount); aoc_mounted: DLC indices served from those dumps
+    (DM_AOC_OWNED in env.txt, no aoc folder in the pack);
     mount_keys: the player's prod.keys for that mount (DM_MOUNT_KEYS). The extracted RomFS folder (romfs_at), when given, stays in
     env.txt as the fallback the host reads when the dump cannot be mounted; a modules-in-cache pack (Fase 5) gives none, the
     extracted RomFS having been pruned. The pack itself carries no RomFS copy either way.
@@ -138,6 +140,7 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     if romfs_mount: rows.append(f'DM_ROMFS_MOUNT={romfs_mount}')   # Modo Montaje: rom is served from the original dump (hle_fs.c's provider)
     if romfs_mount and mount_keys: rows.append(f'DM_MOUNT_KEYS={mount_keys}')   # the player's prod.keys, read by the host at launch; never copied into the pack
     if aoc: rows.append(f'DM_AOC_DIR={base}/aoc')   # the pack's own folder
+    if aoc_mounted: rows.append('DM_AOC_OWNED=' + ','.join(str(i) for i in aoc_mounted))   # Modo Montaje Fase 6: DLC read from the original dumps, no extracted folder to list
     if sysdata: rows.append(f'DM_SYSDATA={base}/sysdata')
     rows += profile.env + list(env)
     if bad := settings_registry.check_env(rows, ('profile', 'porter'), 'env.txt '): raise ValueError('; '.join(bad))   # nxnative/dm/settings.tsv
@@ -149,7 +152,7 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     # folder (the host: runtimes/<title id>/libdmhost.so, or host/libdmhost.so inside the pack), and the runtime's
     # marker (where the game's files live: the RomFS is not in the pack).
     man = dict(title_id=profile.id, name=profile.name, package=package, version=version, display=display, language=language, requires=profile.requires,
-               files=n, bytes=b, dlc=sorted(int(p.name) for p in aoc.iterdir() if p.is_dir() and p.name.isdigit()) if aoc else [],
+               files=n, bytes=b, dlc=sorted(int(p.name) for p in aoc.iterdir() if p.is_dir() and p.name.isdigit()) if aoc else sorted(aoc_mounted),
                sysdata=sorted(p.name for p in sysdata.iterdir() if p.is_dir()) if sysdata else [], made=time.strftime('%Y-%m-%d %H:%M:%S'))
     if icon: man['icon'] = icon
     if drivers: man['drivers'] = list(drivers)

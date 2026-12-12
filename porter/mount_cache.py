@@ -14,8 +14,11 @@
 #
 # No es montaje total y no se disfraza de tal: la primera preparación
 # todavía extrae (el split de shaders camina archivos reales; leerlos del
-# montaje en Python es la Fase 6) y sin carpeta extraída ya no hay
-# fallback si el dump no se puede montar (el host lo dice en el registro).
+# montaje en Python quedó documentado como límite en la Fase 6) y sin
+# carpeta extraída ya no hay fallback si el dump no se puede montar (el
+# host lo dice en el registro). Fase 6: el sello guarda la huella de cada
+# dump de la lista (base + update + DLC) y la poda también borra el DLC
+# extraído cuando sus dumps quedan montados.
 import json
 import shutil
 from pathlib import Path
@@ -52,17 +55,30 @@ def read_stamp(work):
     return data if isinstance(data, dict) else None
 
 
-def stamp_matches(stamp, dump, title_id):
-    """Si el sello es de este juego y de este dump tal como está hoy."""
-    if not stamp or not dump:
+def stamp_matches(stamp, dumps, title_id):
+    """Si el sello es de este juego y de estos dumps tal como están hoy
+    (Fase 6: la lista entera base + update + DLC; un sello de la Fase 5,
+    con solo el dump base, vale para una lista de uno)."""
+    if not stamp or not dumps:
         return False
     if str(stamp.get('title_id', '')).upper() != str(title_id).upper():
         return False
-    try:
-        fp = dump_fingerprint(dump)
-    except OSError:
+    if isinstance(dumps, (str, Path)):
+        dumps = [dumps]
+    recorded = stamp.get('dumps')
+    if not recorded:
+        recorded = [{'path': stamp.get('dump'), 'size': stamp.get('dump_size'),
+                     'mtime_ns': stamp.get('dump_mtime_ns')}]
+    if len(recorded) != len(dumps):
         return False
-    return stamp.get('dump_size') == fp['size'] and stamp.get('dump_mtime_ns') == fp['mtime_ns']
+    for rec, dump in zip(recorded, dumps):
+        try:
+            fp = dump_fingerprint(dump)
+        except OSError:
+            return False
+        if rec.get('size') != fp['size'] or rec.get('mtime_ns') != fp['mtime_ns']:
+            return False
+    return True
 
 
 def tree_bytes(root):
@@ -74,11 +90,13 @@ def tree_bytes(root):
     return sum(p.stat().st_size for p in root.rglob('*') if p.is_file())
 
 
-def prune_extracted_romfs(work):
+def prune_extracted_romfs(work, prune_aoc=False):
     """Borra el RomFS extraído de la carpeta de construcción (todas las
     versiones) y su copia zstd si una preparación clásica anterior la dejó.
-    Quedan ExeFS, control e icono: los módulos en caché. Devuelve los
-    bytes liberados. Nunca toca el dump original ni el paquete."""
+    Con prune_aoc (Fase 6, DLC montado desde sus dumps) también borra la
+    carpeta aoc/ extraída. Quedan ExeFS, control e icono: los módulos en
+    caché. Devuelve los bytes liberados. Nunca toca los dumps originales
+    ni el paquete."""
     work = Path(work)
     freed = 0
     targets = []
@@ -86,6 +104,8 @@ def prune_extracted_romfs(work):
     if extract.is_dir():
         targets += [d / 'RomFS' for d in sorted(extract.iterdir()) if d.is_dir()]
     targets.append(work / 'android' / 'romfs_zstd')
+    if prune_aoc:
+        targets.append(work / 'aoc')
     for target in targets:
         if target.is_dir():
             freed += tree_bytes(target)
