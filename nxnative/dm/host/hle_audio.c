@@ -2,6 +2,10 @@
 // Host: real audio output = CoreAudio AudioUnit (Mac DefaultOutput / iOS RemoteIO); silent sink = consumes buffers in real time (no sound, pacing matches the real device).
 //       iOS and Android default to real audio output (the product must have sound), tests that want silence set DM_AUDIO=0 explicitly; Mac defaults to the silent sink (replay / gate checks are silent), DM_AUDIO=1 for real audio output.
 // The contents of AudioOut / AudioOutBuffer / AudioOutParameter are read and written only through the interfaces below; the host defines its own internal layout and only writes the front part of the structs.
+// Universal layer, Fase 4 (sound and video): an output the host cannot honour as asked -- a sample rate or channel count outside what the device path takes, more outputs than the registry
+// holds, a device unit that will not set up -- is refused or falls back to the silent sink with a [RED] line, never die(): a game without a profile that probes audio (Celeste's FMOD
+// opens the default 48 kHz stereo out) must keep running silent rather than take the whole app down. Rates other than 48 kHz are honoured as asked (the device stream and the silent
+// sink both pace at the output's own rate); the console's own audout is 48 kHz, so this only widens what middleware probing another rate gets.
 #include "hle.h"
 #include <AudioToolbox/AudioToolbox.h>
 #include <TargetConditionals.h>
@@ -19,7 +23,7 @@ typedef struct { void *ptr; uint64_t cap, size; } gbuf;     // The first 24 byte
 typedef struct {
     pthread_mutex_t m;
     void *event;                       // Guest SystemEvent: signaled whenever a buffer is released
-    int ch;
+    int ch, rate;                      // channels and sample rate as opened (0 in the parameter = 2 / 48000)
     _Atomic int state;
     _Atomic uint32_t vol;              // SetAudioOutVolume gain as float bits (1.0 at open), applied to the samples as they are pulled
     struct { gbuf *b; void *ptr; uint64_t size; } q[QMAX]; _Atomic uint32_t q_head, q_tail;   // Pending: written by the game side, read by the output side (see h_au_Append)
@@ -165,7 +169,7 @@ static OSStatus au_render(void *ctx, AudioUnitRenderActionFlags *f, const AudioT
         if (!a->st_calls || frames < a->st_fmin) a->st_fmin = frames; if (frames > a->st_fmax) a->st_fmax = frames; a->st_qsum += qd;
         if (++a->st_calls % 2000 == 0) { uint64_t un = atomic_load(&a->under_n), ubb = atomic_load(&a->under_b);
             LOG("audio #%d device callbacks %llu: %u–%u frames each, %.1f blocks queued on average at callback; in these 2000, %llu underruns, %.1f ms zero-padded%s", a->id, (unsigned long long)a->st_calls, a->st_fmin, a->st_fmax, a->st_qsum / 2000.0,
-                (unsigned long long)(un - a->st_u0), (ubb - a->st_ub0) / (2.0 * a->ch) / (RATE / 1000.0), un != a->st_u0 && atomic_load(&a->under_quiet) == un ? " (all before the game's first sound: silence, not a gap)" : ""); a->st_fmin = ~0u; a->st_fmax = 0; a->st_qsum = 0; a->st_u0 = un; a->st_ub0 = ubb; } }
+                (unsigned long long)(un - a->st_u0), (ubb - a->st_ub0) / (2.0 * a->ch) / (a->rate / 1000.0), un != a->st_u0 && atomic_load(&a->under_quiet) == un ? " (all before the game's first sound: silence, not a gap)" : ""); a->st_fmin = ~0u; a->st_fmax = 0; a->st_qsum = 0; a->st_u0 = un; a->st_ub0 = ubb; } }
     if (a->backend != BK_AU || !pull_begin(a)) { memset(bl->mBuffers[0].mData, 0, bl->mBuffers[0].mDataByteSize); return noErr; }   // a late callback (see pull_begin)
     pull_device(a, bl->mBuffers[0].mData, bl->mBuffers[0].mDataByteSize);
     pull_end(a);
@@ -184,7 +188,7 @@ static OSStatus au_create(aout *a) {
     AudioComponent c = AudioComponentFindNext(NULL, &d);
     a->au = NULL; if (!c || AudioComponentInstanceNew(c, &a->au)) { a->au = NULL; return -1; }
     unsigned ch = (unsigned)device_channels(a);
-    AudioStreamBasicDescription f = {.mSampleRate = RATE, .mFormatID = kAudioFormatLinearPCM,
+    AudioStreamBasicDescription f = {.mSampleRate = (Float64)a->rate, .mFormatID = kAudioFormatLinearPCM,
                                      .mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
                                      .mBytesPerPacket = 2u * ch, .mFramesPerPacket = 1, .mBytesPerFrame = 2u * ch,
                                      .mChannelsPerFrame = ch, .mBitsPerChannel = 16};
@@ -204,20 +208,20 @@ static OSStatus au_create(aout *a) {
 // left (Super Mario 3D World's save thread has 8 KB in all; Pokémon: Let's Go overflowed here at startup, PR #36). So it runs on a host thread, once per AudioOut. Not HLE_FORCE_BIG:
 // the open hooks log the game's call site through __builtin_return_address(0), which under the big-stack entry would be the trampoline
 static void *au_create_th(void *a) { return (void *)(intptr_t)au_create(a); }
-static void au_open(aout *a) {
+static OSStatus au_open(aout *a) {
     pthread_t t; void *r = NULL;
-    if (pthread_create(&t, NULL, au_create_th, a) || pthread_join(t, &r)) die("AudioUnit setup: cannot start its thread");
-    OSStatus st = (OSStatus)(intptr_t)r; if (st) die("AudioUnit setup failed (status %d)", (int)st);
+    if (pthread_create(&t, NULL, au_create_th, a) || pthread_join(t, &r)) return -1;
+    return (OSStatus)(intptr_t)r;
 }
-// Silent sink: consumes in real time at 48 kHz every 5 ms. When more than 100 ms behind (iOS suspended the whole process in the background, SIGSTOP on the Mac), restart the count from now and do not make up the missed time --
+// Silent sink: consumes in real time at the output's rate every 5 ms. When more than 100 ms behind (iOS suspended the whole process in the background, SIGSTOP on the Mac), restart the count from now and do not make up the missed time --
 // making it up would pull hundreds of times in one go (seconds' worth), releasing all of the game's buffers and logging hundreds of underruns; a suspended console does not play that stretch either
 static void *null_sink(void *p) {
     aout *a = p; uint8_t scratch[RATE / 200 * 2 * 8]; dm_host_helper_qos(QOS_CLASS_USER_INTERACTIVE);   // paces the game's audio in real time
-    uint64_t bytes = (uint64_t)RATE / 200 * 2 * a->ch, t = now_ns();
+    uint64_t bytes = (uint64_t)a->rate / 200 * 2 * a->ch, t = now_ns();   // 5 ms at the output's own rate (a 192 kHz 8-channel output is 4x the scratch: pulled in chunks below)
     while (atomic_load_explicit(&a->null_run, memory_order_acquire)) {
         t += 5000000; uint64_t now = now_ns();
         if (t > now) usleep((useconds_t)((t - now) / 1000)); else if (now - t > 100000000) t = now;
-        if (pull_begin(a)) { pull(a, scratch, bytes); pull_end(a); }
+        if (pull_begin(a)) { for (uint64_t left = bytes; left; ) { uint64_t n = left < sizeof scratch ? left : sizeof scratch; pull(a, scratch, n); left -= n; } pull_end(a); }
     }
     return NULL;
 }
@@ -308,9 +312,13 @@ static Result au_open_at(void *g, void *ev, const char *name, const uint8_t *par
     static _Atomic int nopen;
     int ch = *(const uint16_t *)(param + 4); int rate = *(const int32_t *)param;
     if (!ch) ch = 2;
-    if (rate && rate != RATE) die("AudioOut sample rate %d not supported (48 kHz only)", rate);
+    if (!rate) rate = RATE;
+    if (rate < 8000 || rate > 192000 || ch > 8) {   // outside what the device path (AAudio / AudioUnit, the silent sink's scratch) takes: refuse, do not die (Fase 4)
+        char sb[64]; LOG("[RED] audio OpenAudioOut %s refused: %d channels at %d Hz is outside the host's 1-8 channels / 8-192 kHz (call site %s)", name ? name : "(default)", ch, rate, site(lr, sb, sizeof sb));
+        return RES_FAIL;
+    }
     aout *a = calloc(1, sizeof *a);
-    pthread_mutex_init(&a->m, NULL); a->event = ev; a->ch = ch;
+    pthread_mutex_init(&a->m, NULL); a->event = ev; a->ch = ch; a->rate = rate;
     atomic_init(&a->state, STATE_STOPPED); atomic_init(&a->vol, 0x3f800000u); atomic_init(&a->backend, BK_NONE);
     atomic_init(&a->q_head, 0); atomic_init(&a->q_tail, 0);
     atomic_init(&a->rel_head, 0); atomic_init(&a->rel_tail, 0);
@@ -326,12 +334,20 @@ static Result au_open_at(void *g, void *ev, const char *name, const uint8_t *par
     dm_guest_write_prepare(g, 4); *(volatile uint32_t *)g = 1;
     pthread_mutex_lock(&g_aos_lock);
     int slot = -1; for (int i = 0; i < AOMAX; i++) if (!g_aos[i]) { slot = i; break; }
-    if (slot < 0) die("more than %d AudioOuts open at once", AOMAX);
+    if (slot < 0) {   // the registry is full: refuse this output (the game keeps the ones it has) instead of dying (Fase 4)
+        pthread_mutex_unlock(&g_aos_lock);
+        LOG("[RED] audio #%d OpenAudioOut %s refused: %d AudioOuts are already open", a->id, name ? name : "(default)", AOMAX);
+        objmap_del(g); dm_guest_write_prepare(g, 4); *(volatile uint32_t *)g = 0;
+        atomic_store_explicit(&a->notify_run, 0, memory_order_release); dispatch_semaphore_signal(a->notify_sem); pthread_join(a->notify_th, NULL);
+        dispatch_release(a->notify_sem); pthread_mutex_destroy(&a->m); free(a);
+        return RES_FAIL;
+    }
     g_aos[slot] = a;
     pthread_mutex_unlock(&g_aos_lock);
     char sb[64];
-    LOG("audio #%d OpenAudioOut %s channels %d %s%s (call site %s)", a->id, name ? name : "(default)", ch, real_audio() ? "real output" : "silent sink", ev ? "" : ", no release event (the game polls)", site(lr, sb, sizeof sb));
-    if (real_audio()) { static pthread_once_t wd = PTHREAD_ONCE_INIT; au_open(a); pthread_once(&wd, au_watchdog_start); }
+    LOG("audio #%d OpenAudioOut %s channels %d rate %d %s%s (call site %s)", a->id, name ? name : "(default)", ch, rate, real_audio() ? "real output" : "silent sink", ev ? "" : ", no release event (the game polls)", site(lr, sb, sizeof sb));
+    if (real_audio()) { static pthread_once_t wd = PTHREAD_ONCE_INIT; OSStatus st = au_open(a); pthread_once(&wd, au_watchdog_start);
+        if (st) LOG("[RED] audio #%d: the AudioUnit did not set up (status %d): this output plays to the silent sink, its buffers still released in real time", a->id, (int)st); }
     return RES_OK;
 }
 HLE_FORCE("_ZN2nn5audio12OpenAudioOutEPNS0_8AudioOutEPNS_2os11SystemEventEPKcRKNS0_17AudioOutParameterE", "connect to the audout service; host AudioUnit / silent sink",
@@ -404,7 +420,7 @@ HLE_FORCE("_ZN2nn5audio22GetAudioOutBufferCountEPKNS0_8AudioOutE", "buffers appe
     aout *a = ao(g);
     return atomic_load_explicit(&a->q_tail, memory_order_acquire) - atomic_load_explicit(&a->q_head, memory_order_acquire);
 }
-HLE_FORCE("_ZN2nn5audio21GetAudioOutSampleRateEPKNS0_8AudioOutE", "sample rate", int, h_au_Rate, const void *g) { (void)ao(g); return RATE; }
+HLE_FORCE("_ZN2nn5audio21GetAudioOutSampleRateEPKNS0_8AudioOutE", "sample rate as opened", int, h_au_Rate, const void *g) { return ao(g)->rate; }
 HLE_FORCE("_ZN2nn5audio23GetAudioOutChannelCountEPKNS0_8AudioOutE", "channel count", int, h_au_Ch, const void *g) { return ao(g)->ch; }
 HLE_FORCE("_ZN2nn5audio15GetAudioOutNameEPKNS0_8AudioOutE", "device name; the host has only the default device", const char *, h_au_Name, const void *g) { (void)g; return "DeviceOut"; }
 HLE_FORCE("_ZN2nn5audio23GetAudioOutSampleFormatEPKNS0_8AudioOutE", "sample format; PCM16 only", int, h_au_Fmt, const void *g) { (void)ao(g); return FMT_PCM16; }

@@ -514,6 +514,7 @@ class PhonePort(pipeline.Port):
         superset of the first, since the texture request needs the graphics check
         and the 60 fps rows need fps_unlock()."""
         rows = list(self.ap.env)
+        if getattr(self.o, 'universal', False): rows += universal.ENV_ROWS   # Fase 4: the movie fast path a profile would have stated
         rows += getattr(self, 'fps_env', [])
         if self.o.texture_transcode and getattr(self, 'gl', None) is False: rows.append('DM_VK_TEX_TRANSCODE=1')
         if self.o.mt_replay: rows.append('DM_VK_MT_REPLAY=1')
@@ -1385,7 +1386,7 @@ class PhonePort(pipeline.Port):
             say('game.cfg: the deduced constants travel in the pack (no profile); the host logs each one it applies')
         man = datapack.build(dst, profile=self.ap, version=self.pkg_ver, display=self.display, patched=self.patched, romfs=romfs, romfs_at=romfs_at, shaders=self.dmsv,
                              game_cfg=game_cfg,
-                             aoc=self.aoc, sysdata=self.sysdata, language=self.lang, languages=getattr(self, 'languages', ()), package=self.package, env=self.fps_env + font_env + zenv + self.texture_env() + (['DM_VK_MT_REPLAY=1'] if self.o.mt_replay else [])                             + (['DM_MENU_BUTTON=0'] if self.o.no_menu_button else [])
+                             aoc=self.aoc, sysdata=self.sysdata, language=self.lang, languages=getattr(self, 'languages', ()), package=self.package, env=(list(universal.ENV_ROWS) if self.o.universal else []) + self.fps_env + font_env + zenv + self.texture_env() + (['DM_VK_MT_REPLAY=1'] if self.o.mt_replay else [])                             + (['DM_MENU_BUTTON=0'] if self.o.no_menu_button else [])
                              + ([f'DM_VK_DRIVER={driver_lib_name(self.o.vulkan_driver)}'] if self.o.vulkan_driver else []), settings=TOUCH_SETTINGS if self.o.touch else None,
                              files=files, text=self.lists(), icon=icon, drivers=drivers, profile_h=getattr(self, 'profile_h', None),
                              exe=host if on_linux() else None,   # the launcher's line: the manifest names the ELF the launcher runs

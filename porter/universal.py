@@ -22,6 +22,17 @@ at the very draw that first needs a shader is not done: the translator is a .NET
 runs as its own process, and the host has no .NET runtime to run it in-process; the capture-then-translate path is
 the same mechanism the bundle already used for captured shaders, moved to the universal pack.
 
+Fase 4 (sound and video): nothing new is built -- the host already recreates the whole route generally (nn::audio
+AudioOut on AAudio, the AudioRenderer run in-process on the SDK's own CPU renderer, movie::Decoder with VP8/VP9 in
+libvpx, H.264 and AAC on MediaCodec, Vorbis in stb_vorbis, hardware Opus swapped for the SDK's software decoder), and
+Celeste's FMOD-through-AudioOut route needs no profile row. What a profile used to add is the movie frame's fast path:
+DM_MOVIE_FAST (bit-exact NEON NV12->RGBA and whole-GOB block-linear copies, settings.tsv) travelled only in the two
+profiles that measured it, so a universal pack's movies took the scalar path (9.9 ms a 1080p frame on an Odin 2's mid
+cores). ENV_ROWS below states it for every universal pack; the app's own switch reads the row as on and the player can
+still turn it off per game. The other profile rows stay out on purpose: DM_MOVIE_AUDIO_SLOTS fewer than the maximum
+breaks players that hold half a second of audio, DM_MOVIE_TRUST_FRAME_BUFFER writes past a stated capacity, and
+DM_AUDREN_CATCHUP_FRAMES is one game's update pattern -- each is a Fase 5 exception if a game proves it needs one.
+
 Fase 2 (base services): the one partition the survey cannot finish on the phone is a game with virtual address memory
 (sys_resource) that also sets a heap. profile_guess leaves it a 128 MB heap region and the Mac heap check grows it once it
 sees the heap request (profile_guess.heap_signals); a universal pack has no heap check, so SetHeapSize would be refused
@@ -44,6 +55,11 @@ CFG_KEYS = (
 # What the survey deduces and the pack must state (the rest keep the host's neutral defaults): identity and the memory
 # partition. A deduction missing one of these is a porter bug, not a pack: game_cfg() refuses instead of shipping a guess.
 REQUIRED = ('title_id', 'name', 'program_id', 'modules', 'mem_reserve', 'mem_alias', 'mem_stack', 'app_pool')
+
+
+# The env.txt rows every universal pack carries (Fase 4): host switches a profile would have stated, whose general
+# form is already proven bit-exact, so no profile is needed to ask for them. Held to settings.tsv by tests/test_universal.py.
+ENV_ROWS = ('DM_MOVIE_FAST=1',)
 
 
 HEAP_REGION = 0xd0000000   # 3.25 GB: the heap region profile_guess gives a game without virtual address memory that sets a heap

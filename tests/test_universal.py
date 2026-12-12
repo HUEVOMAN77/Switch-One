@@ -1,6 +1,7 @@
 # Ruta en el repo: tests/test_universal.py
-"""The universal layer: a game loads without a profile (Fase 1), its base services answer (Fase 2) and its
-shaders are discovered in its own files and translated with no profile table (Fase 3).
+"""The universal layer: a game loads without a profile (Fase 1), its base services answer (Fase 2), its
+shaders are discovered in its own files and translated with no profile table (Fase 3), and it sounds and
+plays its movies with no profile row (Fase 4).
 
 What is held together here, without a phone or a game file: the pack's game.cfg keys are exactly the host's table
 (dm/host/dm_game_cfg.c cfg_keys), the deductions a pack must state are refused when missing, only run-time keys travel,
@@ -180,6 +181,47 @@ class UniversalShaders(unittest.TestCase):
             with mock.patch.object(pipeline.Port, 'pull_captures', lambda self: None):
                 PhonePort.pull_captures(port)
             self.assertEqual((port.aw / 'captured_shaders' / '0123456789abcdef.bin').read_bytes(), b'DMSC')
+
+
+class UniversalSoundVideo(unittest.TestCase):
+    """Fase 4: sound and video with no profile."""
+
+    def test_env_rows_are_the_movie_fast_path_and_pass_the_registry(self):
+        # The one host switch a profile used to state for movies (bit-exact NEON NV12->RGBA + whole-GOB copies):
+        # a universal pack states it itself, and settings.tsv owns the row at a scope the porter may set.
+        self.assertEqual(universal.ENV_ROWS, ('DM_MOVIE_FAST=1',))
+        import sys
+        sys.path.insert(0, str(REPO / 'nxnative' / 'dm' / 'android' / 'tools'))
+        import settings_registry
+        self.assertFalse(settings_registry.check_env(list(universal.ENV_ROWS), ('profile', 'porter'), 'env.txt '))
+        phone_port = (REPO / 'porter' / 'phone_port.py').read_text(encoding='utf-8')
+        self.assertEqual(phone_port.count('universal.ENV_ROWS'), 2,
+                         'the rows are checked early and written into the pack (check_env_early + data)')
+
+    def test_pack_carries_the_env_rows(self):
+        class Profile:
+            id = ROWS['title_id']; name = ROWS['name']; package = 'org.nx2a.t01002b30028f6000'
+            env = []; settings = {}; requires = []
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            patched = root / 'patched'; patched.mkdir()
+            (patched / 'main').write_bytes(b'main')
+            dst = root / 'pack'
+            datapack.build(dst, profile=Profile(), version='v0', display='1.4.1.1',
+                           patched=patched, romfs=None, shaders=None,
+                           game_cfg=universal.game_cfg(ROWS, 'nvn'), env=list(universal.ENV_ROWS))
+            self.assertIn('DM_MOVIE_FAST=1', (dst / 'env.txt').read_text(encoding='utf-8').splitlines())
+
+    def test_audio_out_refuses_or_falls_back_instead_of_dying(self):
+        # Celeste's FMOD opens the default out; an unknown game probing another rate, too many channels, a ninth
+        # output or a device unit that will not set up must get a refusal or the silent sink, not a dead app.
+        audio = (REPO / 'nxnative' / 'dm' / 'host' / 'hle_audio.c').read_text(encoding='utf-8')
+        for gone in ('die("AudioOut sample rate', 'die("more than %d AudioOuts', 'die("AudioUnit setup'):
+            self.assertNotIn(gone, audio)
+        self.assertIn('outside the host\'s 1-8 channels / 8-192 kHz', audio)
+        self.assertIn('this output plays to the silent sink', audio)
+        self.assertIn('return ao(g)->rate', audio, 'the rate as opened is the rate reported and paced at')
+
 
 if __name__ == '__main__':
     unittest.main()

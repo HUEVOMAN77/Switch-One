@@ -92,6 +92,24 @@ class Census(unittest.TestCase):
         for name in needed:
             self.assertIn(name, self.names)
 
+    def test_sound_and_video_route_is_covered(self):
+        # Fase 4: the route a game without a profile sounds and plays movies by -- AudioOut (FMOD's output, Celeste),
+        # the AudioRenderer both open forms, movie::Decoder both constructors, and hardware Opus swapped for software.
+        needed = [
+            '_ZN2nn5audio12OpenAudioOutEPNS0_8AudioOutEPNS_2os11SystemEventEPKcRKNS0_17AudioOutParameterE',
+            '_ZN2nn5audio13StartAudioOutEPNS0_8AudioOutE',
+            '_ZN2nn5audio20AppendAudioOutBufferEPNS0_8AudioOutEPNS0_14AudioOutBufferE',
+            '_ZN2nn5audio25GetReleasedAudioOutBufferEPNS0_8AudioOutE',
+            '_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEventERKNS0_22AudioRendererParameterEPvm',
+            '_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleERKNS0_22AudioRendererParameterEPvm',
+            '_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeEi',
+            '_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeE',
+            '_ZN5movie7Decoder24SendInputBufferForDecodeEiiilj',
+            '_ZN2nn5codec19HardwareOpusDecoderC1Ei',
+        ]
+        for name in needed:
+            self.assertIn(name, self.names)
+
     def test_safe_answers_for_the_offline_services_exist(self):
         # The services answered safe instead of recreated (online, friends, store, amiibo, NFC, IR camera, parental):
         # a game asking for them gets the offline branch, not a boot failure.
