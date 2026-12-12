@@ -49,9 +49,15 @@ entradas «Listo para montar» sin paquete en disco y solo miniaturas en el sand
 Modo Montaje, Fase 4: tocar Jugar en «Listo para montar» enciende el montaje — la primera
 vez hay preparación ligera (configuración y shaders, sin copiar el RomFS) y el host lee el
 juego del archivo original; el detalle dice «Montado desde NSP» con la ruta de origen y el
-aviso de no borrar ni mover ese archivo. Un juego con actualización todavía se prepara como
-paquete clásico (el overlay es una fase posterior) y KYVREN lo dice en pantalla. Ver
-`docs/MOUNT_MODE.md` para los límites honestos: nada de esto corrió aún en un teléfono.
+aviso de no borrar ni mover ese archivo. Ver `docs/MOUNT_MODE.md` para los límites
+honestos: nada de esto corrió aún en un teléfono.
+
+Modo Montaje, Fase 6: un juego con actualización y DLC también monta — la actualización
+pisa los archivos de la base (overlay BKTR, con sus módulos) y cada DLC se lee de su
+archivo original por su índice; la versión mostrada es la de la actualización. El aviso
+tras preparar nombra todos los archivos originales (base, actualización, DLC) y pide no
+borrar ni mover ninguno. La primera preparación todavía extrae una vez; desde la segunda
+se reusan los módulos en caché.
 
 Modo Montaje, Fase 5: tras preparar un juego montado, el RomFS extraído se borra y quedan
 solo los módulos en caché, la configuración y las cachés de shaders/texturas. En

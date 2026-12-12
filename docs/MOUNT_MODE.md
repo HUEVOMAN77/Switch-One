@@ -444,3 +444,104 @@ después entra; sin capturas, el segundo arranque no prepara nada.
   preparación extraiga el RomFS) y Fase 7 (producto: compatibilidad
   honesta por modo en `universal_compat.tsv` y release solo tras un
   juego real montado en el teléfono).
+
+## Fase 6 (overlay update/DLC montado; shaders desde el montaje: límite)
+
+### Diseño y evidencia
+
+- **Capas en el lector C** (`nxnative/dm/mount/dm_mount.c`): el montaje
+  acepta una lista de dumps (base, actualización más nueva, DLC; un
+  fusionado es lista de uno) y arma capas por title ID: programa base
+  (…000), programa update (…800, el último dado gana; el porter pasa solo
+  el más nuevo) y datos DLC (content 4, índice = title ID & 0xFFF). El
+  RomFS y el ExeFS que se sirven son los del update cuando los trae, si
+  no los de la base: la misma precedencia que la extracción fusionada del
+  porter (`nx_extract` fusiona base+update y los módulos salen del
+  update). Un update solo, sin base, se rechaza con el motivo: sus rangos
+  BKTR originales no tienen de dónde leerse.
+- **BKTR completo** (`enc_type` 4, AesCtrEx): se parsean y validan las dos
+  tablas bucket-tree del `patch_info` (indirect/relocation de 20 bytes y
+  aes-ctr-ex/subsection de 16 bytes, nodos y sets de 0x4000, límites
+  estrictos de conteos, orden y rangos; formato verificado contra
+  hactool y Atmosphere). La lectura virtual camina las relocalizaciones:
+  rangos patch desde los datos del update descifrados por subsección
+  (generación propia por subsección, subsecciones sin cifrar respetadas,
+  contador desde el offset absoluto en el NCA), rangos originales desde
+  la sección de la base. El IVFC se valida en espacio virtual, como lo
+  guarda el header. Dentro de un NCZ la sección expandida es plaintext,
+  igual que nsz la guarda. Una tabla dañada se rechaza con el motivo en
+  el registro y el host cae a la carpeta extraída si la hay.
+- **Hallazgo de verificación**: el nonce CTR de sección de las Fases 3-5
+  tenía las mitades cambiadas (BE(generation)||BE(secure)); el correcto
+  es BE(secure)||BE(generation) (Atmosphere `AesCtrStorage::MakeIv`,
+  hactool). Era autoconsistente en los sintéticos pero incorrecto contra
+  un dump real; corregido en `dm_mount.c`, `porter/mount_meta.py` y el
+  builder de tests. Implicancia honesta: el montaje y la identidad de
+  biblioteca de las fases anteriores probablemente fallaban contra dumps
+  reales; nunca se probó en teléfono.
+- **DLC montado**: cada índice DLC se sirve como proveedor `aoc` sobre el
+  mismo montaje (`dm_rom_provider_aoc_open`); `MountAddOnContent` y el
+  tamaño de caché en `hle_fs.c` prefieren el proveedor montado sobre la
+  carpeta extraída. Sin carpeta extraída, el paquete nombra los índices
+  poseídos en `DM_AOC_OWNED=1,3,…` (registrado en `settings.tsv`) y
+  `hle_misc.c` los une con los de la carpeta `DM_AOC_DIR`.
+- **Porter**: `mount_request()` ya no rechaza actualizaciones: devuelve la
+  lista base + update más nuevo + DLC de la familia (fusionado nombrado
+  una vez); dump que no es la base o capa ausente sigue clásico con el
+  motivo en el registro. `DM_ROMFS_MOUNT` y el manifiesto llevan la lista
+  separada por «:». El sello de la Fase 5 guarda la huella (tamaño+mtime)
+  de cada dump de la lista y la poda también borra la carpeta `aoc/`
+  extraída cuando el DLC queda montado; la preparación ligera ya no la
+  exige en ese caso.
+- **KYVREN**: `mountBlockReason` solo bloquea sin base; la versión
+  mostrada ya era la del update (NACP). El aviso tras preparar nombra
+  todos los archivos originales y dice que no se borre ni mueva ninguno;
+  el detalle lista los orígenes. Strings en español en código.
+
+### Shaders desde el montaje: por qué no entró
+
+Descubrir shaders leyendo del montaje en Python no es viable sin riesgo
+en esta fase: `split_shaders()` ejecuta `shader_split.py` sobre carpetas
+RomFS reales y sus lectores por motor deciden por magia/extensión sobre
+todo el árbol, escanean dentro de archivos grandes y consumen carpetas
+hermanas decodificadas junto a la extracción (glslc, ue_shaders, gfpak,
+trpfs); otros pasos de la primera preparación también caminan la
+extracción (rewrite/collect_nros, check_graphics, survey). No hay FUSE
+en el proceso de la app en el teléfono y materializar candidatos no es
+seguro. **Límite explícito: la primera preparación extrae una vez**;
+desde la segunda, el sello de la Fase 5 ya evita re-extraer y
+re-caminar. El descubrimiento desde el montaje queda fuera hasta que
+`shader_split.py` acepte un FS virtual, si alguna vez conviene.
+
+### Tests
+
+Sintéticos por capas en `tests/test_mount.py` (23 tests): overlay BKTR
+con dumps separados y en un fusionado con DLC, DLC separado sin tocar
+rom, update plano, update BKTR como NSZ, proveedor con lista de dumps,
+tabla BKTR dañada rechazada con motivo. El fusionado sintético cambia un
+archivo, agrega otro y borra otro; los rangos originales ejercitados son
+reales (3.653.632 de 3.680.135 bytes virtuales) y se comparan hashes
+SHA-256 de cada archivo, rangos no alineados cruzando fronteras
+patch/original y los módulos ExeFS del update. Porter en
+`tests/test_mount_porter.py` (16 tests): lista ordenada base/update/DLC,
+fusionado sin duplicar, capa ausente clásica con motivo, env/manifiesto
+con lista, `DM_AOC_OWNED` sin carpeta `aoc`, sello con varias huellas e
+invalidación, poda de `aoc/`.
+
+### Límites honestos
+
+- Nada probado en teléfono; aquí no se compila APK ni Kotlin ni C con
+  NDK (sin JDK/NDK): el C se probó con sintéticos en el host de
+  desarrollo, Kotlin queda para Manus/CI. `universal_compat.tsv` sigue
+  sin filas de montaje: ninguna inventada.
+- Secciones sparse/compressed y AesCtrSkipLayerHash se siguen
+  rechazando con motivo; un DLC con varios data NCA por índice monta
+  solo el primero (se loguea); una ruta con «:» en el nombre no se puede
+  nombrar en la lista (el almacenamiento compartido de Android lo
+  prohíbe en nombres de archivo).
+- La primera preparación sigue extrayendo una vez (arriba). Sin carpeta
+  fallback, dumps que no montan dejan `rom` en no encontrado con el
+  motivo en el registro; la salida es re-preparar.
+- **Sigue**: Fase 7 (producto: compatibilidad honesta por modo en
+  `universal_compat.tsv`, UI de fallback visible y release solo tras un
+  juego real montado en el teléfono, con actualización y DLC).
