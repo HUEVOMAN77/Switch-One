@@ -136,6 +136,37 @@ static inline void zf_close(int fd) { (void)fd; }
 static inline int zf_size(int dfd, const char *name, struct stat *st) { (void)dfd; (void)name; (void)st; return 0; }
 #endif
 
+// Modo Montaje (KYVREN), Fase 3: DM_ROMFS_MOUNT=<dump path> (with DM_MOUNT_KEYS
+// naming the player's prod.keys) opens the original NSP/XCI/NSZ/XCZ with the
+// random-access reader in dm/mount and logs what it found, at the first rom
+// mount. This phase is the reader plus this hook only: rom keeps being served
+// from the extracted folder (DM_ROMFS, packed files included) exactly as
+// before, so nothing a game sees changes yet. Fase 4 makes this mount the rom
+// provider behind the same interface (open/stat/list/read resolving against
+// the mounted RomFS index instead of a folder, folder as fallback), which is
+// why the opened mount is kept here and handed out by dm_rom_mount().
+#if defined(__ANDROID__)
+#include "dm_mount.h"
+static dm_mount *g_rom_mount;
+static int g_rom_mount_tried;
+dm_mount *dm_rom_mount(void) {
+    if (g_rom_mount_tried) return g_rom_mount;
+    g_rom_mount_tried = 1;
+    const char *dump = getenv("DM_ROMFS_MOUNT");
+    if (!dump || !*dump) return NULL;
+    char err[512];
+    const char *paths[1] = {dump};
+    g_rom_mount = dm_mount_open(paths, 1, NULL, err, sizeof err);
+    if (g_rom_mount)
+        LOG("fs: DM_ROMFS_MOUNT %s mounted read-only (Fase 3: opened and indexed; rom still reads the folder until the Fase 4 provider)", dump);
+    else
+        LOG("[RED] fs: DM_ROMFS_MOUNT %s could not be mounted: %s -- rom keeps reading the folder", dump, err);
+    return g_rom_mount;
+}
+#else
+static inline void *dm_rom_mount(void) { return NULL; }
+#endif
+
 static const char *envdir(const char *var, const char *rel, char *buf, size_t n) {
     const char *v = getenv(var);
     if (v) return v;
@@ -410,6 +441,7 @@ static Result err_res(const char *op, const char *path) {
 HLE_FORCE("_ZN2nn2fs22QueryMountRomCacheSizeEPm", "fsp-srv; rom reads the host directory directly, the cache gets only the minimum size", Result, h_fs_QueryRomCache, size_t *out) { *out = 0x1000; return RES_OK; }
 HLE_FORCE("_ZN2nn2fs22QueryMountRomCacheSizeEPmi", "fsp-srv; the (size_t*, int) overload (RTK14: main+0x5a20 calls it with the option word 0), same minimum cache size as the size_t* one", Result, h_fs_QueryRomCache2, size_t *out, int opt) { (void)opt; *out = 0x1000; return RES_OK; }
 static Result mount_rom_host(const char *name) {
+    (void)dm_rom_mount();   // Modo Montaje Fase 3 hook: open+log the dump if DM_ROMFS_MOUNT is set (see above)
     char b[1024];
     Result r = mount(name, envdir("DM_ROMFS", "romfs", b, sizeof b), 1);
     if (r == RES_OK && getenv("DM_ROMFS_OVERLAY")) {

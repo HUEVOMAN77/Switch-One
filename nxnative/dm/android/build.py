@@ -221,6 +221,7 @@ def srcs(*globs): return [p for g in globs for p in sorted(DM.glob(g))]
 # dmhost carried to another machine cannot satisfy.
 HOST_SKIP = ('hle_movie_avc.c',) + (('hle_table.c',) if DM_LINUX else ())
 HOST = [p for p in srcs('host/*.c') if p.name not in HOST_SKIP]
+MOUNT = srcs('mount/*.c')   # Modo Montaje Fase 3: the random-access dump reader (dm/mount/dm_mount.c), generic like the rest of the non-profile host
 GFX = srcs('gfx/*.c', 'gfx/nvn/*.c', 'gfx/tex/*.c')
 ASM = srcs('host/entry.S', 'gfx/nvn/nvn_entry.S', 'gfx/nvn/nvn_thunks.S')
 VPX = srcs('third_party/libvpx/**/*.c')
@@ -271,7 +272,7 @@ def port_files():
     return out
 
 INC = ['-include', str(DM / 'android/compat/include/darwin_compat.h'), '-include', str(DM / 'android/dm_settings.h'), f'-I{DM / "android/compat/include"}', f'-I{DM / "host"}', f'-I{DM / "gfx/nvn"}', f'-I{DM / "gfx/tex"}', f'-I{DM / "gfx/nvn/include"}', f'-I{DM / "menu"}',
-       f'-I{DM / "third_party/vulkan-headers/include"}', f'-I{gen / a.game}', '-I/usr/include/SDL3', f'-I{DM / "third_party/libvpx"}', f'-I{DM / "third_party/stb_vorbis"}', f'-I{DM / "third_party/zstd"}', f'-I{DM / "android"}']
+       f'-I{DM / "third_party/vulkan-headers/include"}', f'-I{gen / a.game}', '-I/usr/include/SDL3', f'-I{DM / "third_party/libvpx"}', f'-I{DM / "third_party/stb_vorbis"}', f'-I{DM / "third_party/zstd"}', f'-I{DM / "android"}', f'-I{DM / "mount"}']
 if DM_LINUX: INC.insert(0, f'-I{DM / "linux/include"}')   # the Linux stand-ins for the Android headers (linux/include/android): first, and for Linux builds only -- Android keeps its own
 _sdl_from_pkg = False
 if DM_LINUX:
@@ -356,7 +357,7 @@ def build(files):
 # the shared gfx_vk_lsfg.c needs no build flag and stays disabled without a player-supplied DLL.
 def shape_files():
     """The sources of one shape: the host, the graphics, the front."""
-    return HOST + GFX + port_files() + ASM
+    return HOST + MOUNT + GFX + port_files() + ASM
 FILES = shape_files()
 PLAYS = srcs('android/jni_android.c')   # the app's JNI adapter: compiled always (the errors surface here too), linked only for --play
 VENDOR = []   # the menu UI's vendor C++ (third_party/cimgui) stays in the tree, unused: the Linux front drives the overlay menu now (its Turnip draw bug is unresolved)
