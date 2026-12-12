@@ -1,0 +1,170 @@
+# Modo Montaje (KYVREN): diseño y verificación
+
+Misión: jugar leyendo desde el archivo original (NSP/XCI/NSZ/XCZ) sin extraer
+todo el RomFS a disco. Hoy la ruta universal arma un paquete extrayendo y
+descomprimiendo el juego entero: el ejemplo que ya documenta
+`porter/romfs_pack.py` es 21 GB de dumps → 30,6 GB de RomFS fusionado. La
+meta es que en disco quede solo caché (shaders traducidos, capturas, guardados)
+y el juego se lea del original. Este documento es el Paso A: qué hay de verdad
+en el código de la rama `kyvren`, qué se reutiliza, qué es nuevo y cómo quedan
+las fases 2-7. La Fase 1 (alivio inmediato) va en el commit siguiente.
+
+## Verificación contra el código vivo (rama kyvren, fe7c04dd)
+
+### Lo que ya existe y se reutiliza
+
+- **Parseo de contenedores en Python** (`porter/dumps.py`): PFS0 (NSP/NSZ) y
+  HFS0 (XCI/XCZ, partición segura vía la cabecera de tarjeta), tabla de
+  secciones de cada NCZ con su clave y contador AES-CTR, re-cifrado AES-128-CTR
+  (tipos 3 y 4/BKTR), y verificación SHA-256 de cada NCA contra su nombre.
+  Ojo al alcance: esto sirve para convertir NSZ/XCZ → NSP temporal que lee
+  `nx_extract` (LibHac). **No** es un lector de NCA completo: no descifra la
+  cabecera NCA con `prod.keys`, no lee la tabla de secciones de un NCA normal
+  (solo la del NCZ, que trae las claves en claro), ni interpreta el RomFS
+  (cabecera, árbol de directorios, tabla de archivos) ni el ExeFS/NSO.
+- **RomFS comprimido por bloques** (`porter/romfs_pack.py` +
+  `nxnative/dm/host/hle_fs.c`, `zf_*`): cada archivo que comprime se guarda con
+  cabecera `NXZR`, tabla de offsets y bloques de 256 KiB (zstd o crudos). El
+  host lo lee con `DM_ROMFS_ZSTD=1` en `env.txt`: `zon()` lo activa,
+  `zf_open/zf_read/zf_block` hacen lecturas aleatorias por bloque y los
+  decodificadores salen de un pool (`zdec_get`), no de cada hilo. Es el camino
+  de lectura por bloques que el Modo Montaje debe reutilizar: un archivo del
+  RomFS montado es, para `hle_fs.c`, otro proveedor de bloques detrás de la
+  misma interfaz de lectura aleatoria.
+- **Ruta universal** (`porter/universal.py`, `porter/phone_port.py`,
+  `porter/host.py`): el survey deduce constantes y viajan en `game.cfg`
+  (lo aplica `nxnative/dm/host/dm_game_cfg.c` antes de cargar módulos); hay un
+  único host universal (`libdmhost.so`, `build.py --universal`). El paquete se
+  arma en `PhonePort.data()` con `porter/datapack.py`: `env.txt` (switches
+  `DM_*` validados contra `nxnative/dm/settings.tsv`), `game.cfg`, shaders,
+  icono y tema. **En modo app el paquete NO contiene el RomFS**: apunta con
+  `DM_ROMFS=<carpeta>` a la carpeta de construcción (`romfs_at` en el
+  manifiesto), donde quedó la extracción (o su versión zstd en
+  `<build>/android/romfs_zstd/<versión>/`). Por eso borrar el NSP original tras
+  preparar es seguro hoy, aunque la frase «el paquete contiene todo» es una
+  simplificación: lo contiene el conjunto paquete + carpeta de construcción.
+- **Shaders sin tabla de perfil**: se descubren en los archivos del juego y se
+  traducen al preparar (`porter/universal.py`, Fase 3 de la capa universal);
+  el que falta se captura en su primer uso (`captured_shaders/` en el paquete)
+  y `merge_captures()` lo mete en el siguiente paquete. Hay caché compartida
+  de capturas y de bundles junto a las carpetas de construcción
+  (`universal-shader-cache/`). Esto ya es «solo caché en disco» para gráficos.
+- **Escaneo de carpeta** (`domain/GameFolderScanner.kt`): agrupa por title ID
+  con la base primero (versión `[vN]` del nombre; sin etiqueta, versión 0).
+  Solo lee nombres: no abre dumps ni necesita `prod.keys`. Para la Fase 2
+  (biblioteca sin preparar) alcanza como lista, pero la identidad real
+  (nombre, icono, versión) exige leer NACP/control sin extraer: eso es nuevo.
+- **Registro de switches**: todo `DM_*` nuevo debe entrar en
+  `nxnative/dm/settings.tsv` (lo fuerzan `tests/test_settings.py` y la
+  validación de `env.txt` en `datapack.build`). Cualquier switch del montaje
+  (p. ej. `DM_MOUNT`, caché de bloques) nace registrado o no compila el paquete.
+- **Arquitectura**: `domain/` es Kotlin puro sin Android/Compose (las pruebas
+  corren en JVM); `checkArchitectureBoundaries` en `android/kyvren/build.gradle.kts`
+  solo vigila que `appstate/PlayerState.kt` y `data/Player.kt` sean quienes
+  preguntan si el proceso `:play` vive. El juego corre en el proceso `:play`
+  (manifiesto) con `targetSdk = 28` deliberado (W^X). Las cadenas de KYVREN
+  van en español en el código (`feature/kyvren/KyvrenRoot.kt` lo documenta:
+  así no se mueven los conteos guardados de `strings.xml` compartidos; el
+  `res/` de `:kyvren` solo lleva `app_name`).
+
+### Lo que el prompt suponía y no es así
+
+1. «El host lee zstd por bloques» — cierto, pero solo archivos `NXZR` sueltos
+   dentro de un árbol de carpetas real. No hay lector de contenedores en C:
+   `hle_fs.c` monta carpetas (`DM_ROMFS` apunta a una carpeta) y lee archivos
+   con `open/pread`. El montaje necesita un proveedor nuevo detrás de esa
+   interfaz, no un ajuste.
+2. «`romfs zstd` se decide en un sitio» — se decide por perfil
+   (`android.tsv romfs zstd` → `AndroidProfile.romfs_zstd`, default `raw`) y
+   la ruta universal fabricaba un perfil sintético sin esa fila: por eso KYVREN
+   nunca comprimía. La Fase 1 lo cambia a default en la ruta universal.
+3. «El paquete contiene todo el juego» — en modo app, no: ver arriba. El aviso
+   de la Fase 1 lo dice en lenguaje de jugador (borrar el original es seguro),
+   pero el tamaño honesto es paquete + carpeta RomFS referenciada.
+4. «Cargar el NSO en runtime» — hoy no hay binder en runtime: el enlace es de
+   preparación (rewrite/split sobre los módulos extraídos; el host universal
+   carga módulos ya preparados desde el paquete/carpeta). Montar de verdad
+   exige leer ExeFS del NCA, descomprimir NSO (LZ4 por segmentos), aplicar las
+   reescrituras que hoy hace el porter y enlazar imports contra el host en el
+   arranque. Es la fase más grande y la de más riesgo; no es un detalle.
+5. La desencriptación NCA con `prod.keys` hoy la hace `nx_extract` (LibHac,
+   .NET) al preparar. En el host C no hay AES ni lectura de `prod.keys`:
+   el montaje necesita AES-CTR/XTS propio (o reutilizar una implementación
+   vendorizada) y el parseo de cabecera NCA, key area y secciones
+   (RomFS/ExeFS, con BKTR para updates). Nada de eso existe en `nxnative/dm`.
+
+## El corazón técnico: leer desde el NSP
+
+Cadena de lectura propuesta, reutilizando el camino por bloques existente:
+
+```
+NSP (PFS0) → NCA (cabecera + key area con prod.keys) → secciones
+  → RomFS (árbol + tabla de archivos) → archivo del juego
+  → bloques: descifrar AES-CTR/XTS (+ BKTR si es update) → hle_fs.c
+```
+
+- `nxnative/dm/mount/` (nuevo, C): lector de acceso aleatorio con la misma
+  forma que `zf_*`: abrir = parsear PFS0/HFS0 y localizar los NCA por title ID;
+  cada archivo del RomFS se expone como (offset, tamaño) dentro de su sección;
+  leer = pread del bloque, descifrar, entregar. La caché de bloques LRU
+  (switch registrado, p. ej. `DM_MOUNT_BLOCK_CACHE_MB`) evita re-descifrar.
+  Para NSZ/XCZ el bloque además se descomprime zstd: ahí el pool de
+  decodificadores de `hle_fs.c` se reutiliza tal cual.
+- `hle_fs.c` gana un proveedor: si el montaje está activo, el mount de solo
+  lectura del RomFS resuelve nombres contra el índice del RomFS montado en vez
+  de contra una carpeta; el resto (guardados, DLC, mods) sigue en carpetas.
+  La interfaz que el juego ve no cambia.
+- Updates/DLC como overlay: base + update se resuelven por la tabla BKTR y el
+  árbol fusionado en memoria (índice), sin fusionar a disco. El índice es
+  pequeño frente al juego; se puede cachear en disco con huella del archivo.
+- Qué NO se reutiliza: `porter/dumps.py` es Python de preparación; su lógica
+  (PFS0/HFS0, secciones NCZ, SHA-256) es la referencia para el lector C y para
+  los tests con datos sintéticos, pero no corre en el teléfono al jugar.
+
+## El NSO en runtime (la parte dura)
+
+Hoy: el porter extrae ExeFS, reescribe/enlaza los módulos contra el host y el
+paquete lleva el resultado; el host universal solo aplica `game.cfg` y carga.
+En montaje haría falta, en el arranque y en C: leer `main`/`sdk` del ExeFS
+montado, descomprimir segmentos NSO, aplicar las mismas reescrituras que el
+rewrite hace hoy (o demostrar que el host tolera el módulo sin reescribir,
+como sugiere la ruta universal), resolver imports `nn::*` contra el host y
+mapear con los permisos que espera (targetSdk 28 lo permite). Si alguna
+reescritura resulta imprescindible y no portable a runtime, el fallback
+honesto es: RomFS montado + ExeFS preparado en caché (los módulos son una
+fracción pequeña del juego). Eso ya elimina casi todo el espacio extra.
+
+## Plan adaptado, fases 2-7
+
+2. **Biblioteca sin preparar**: escanear carpeta (ya existe) + metadatos sin
+   extracción (NACP/icono desde el NCA en Python al escanear, con caché).
+   Riesgo bajo. Sin esto, «jugar sin preparar» no tiene portada ni nombre.
+3. **Lector de contenedores en C** (`dm/mount/`): PFS0/HFS0, cabecera NCA,
+   AES-CTR/XTS, secciones, índice RomFS; tests con contenedores sintéticos
+   (sin claves ni juegos reales en el repo: claves de prueba generadas).
+   Riesgo medio: es código nuevo pero acotado y testeable fuera del teléfono.
+4. **RomFS montado en `hle_fs.c`**: proveedor detrás de la interfaz actual,
+   caché de bloques registrada en `settings.tsv`, fallback al paquete clásico
+   si el montaje falla. Riesgo medio.
+5. **ExeFS/NSO en runtime** o fallback «módulos en caché»: la fase grande.
+   Primero medir qué reescrituras son imprescindibles con un juego real.
+6. **Update/DLC overlay** (BKTR + índice fusionado) y shaders solo-caché
+   (la captura y la caché compartida ya existen; falta que la traducción
+   inicial lea del montaje en vez de la extracción).
+7. **Producto**: UI en KYVREN (jugar directo, aviso de espacio, fallback
+   visible), compatibilidad honesta por modo en `universal_compat.tsv`, y
+   solo entonces release, tras un juego real montado en el teléfono.
+
+Ninguna fase es imposible con lo verificado; la 5 es la única que puede
+obligar al fallback parcial. El orden importa: sin la 3 no hay 4, y la 2 es
+independiente y barata.
+
+## Fase 1 (este paso)
+
+- `romfs zstd` es el default de la ruta universal (antes: nunca, porque el
+  perfil sintético no traía la fila). Un OFF explícito (`--no-romfs-zstd`)
+  se respeta; los perfiles reales conservan su fila `romfs` como hasta ahora.
+- Al terminar una preparación, KYVREN avisa: «El paquete ya contiene todo el
+  juego; podés borrar o mover el archivo original», con el tamaño del
+  original y el del paquete (paquete + RomFS referenciado). Cadena en español
+  en el código, como el resto de KYVREN, sin tocar `strings.xml`.
