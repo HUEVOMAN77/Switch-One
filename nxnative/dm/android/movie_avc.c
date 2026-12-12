@@ -7,6 +7,7 @@
 // slice height and crop come from its format: Qualcomm's decoder pads rows to 128 bytes and planes to 32 rows), so a buffer goes back to the codec at once
 #include "dm.h"
 #include "hle_movie_avc.h"
+#include "dm_movie_fallback.h"   // Sistema Dual Fase 4: hardware by type, then the AOSP software (CPU) decoders by name
 #include <stdlib.h>
 #include <string.h>
 #include <media/NdkMediaCodec.h>
@@ -209,21 +210,50 @@ static void set_csd(AMediaFormat *f, const char *key, const uint8_t *nal, int n)
 static int open_codec(mavc *a) {
     close_codec(a);
     if (!a->nsps || !a->npps) { if (!a->red++) LOG("[RED] movie: AVC has no SPS / PPS, outputting black frames"); return 0; }
-    a->mc = AMediaCodec_createDecoderByType("video/avc");
-    if (!a->mc) { if (!a->red++) LOG("[RED] movie: MediaCodec has no AVC decoder, outputting black frames"); return 0; }
-    AMediaFormat *f = AMediaFormat_new();
-    AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, "video/avc");
-    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_WIDTH, 1920); AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, 1080);   // the decoder takes the real size from the SPS (an output format change)
-    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, 4 << 20);
-    set_csd(f, AMEDIAFORMAT_KEY_CSD_0, a->sps, a->nsps); set_csd(f, AMEDIAFORMAT_KEY_CSD_1, a->pps, a->npps);
-    media_status_t st = AMediaCodec_configure(a->mc, f, NULL, NULL, 0);
-    if (st == AMEDIA_OK) st = AMediaCodec_start(a->mc);
-    AMediaFormat_delete(f);
-    if (st != AMEDIA_OK) { if (!a->red++) LOG("[RED] movie: MediaCodec AVC decoder refused its configuration (%d), outputting black frames", (int)st); AMediaCodec_delete(a->mc); a->mc = NULL; return 0; }
-    char *name = NULL; AMediaCodec_getName(a->mc, &name);
-    LOG("[movie] AVC: MediaCodec decoder %s, profile %d", name ? name : "?", a->nsps > 1 ? a->sps[1] : 0);
-    if (name) AMediaCodec_releaseName(a->mc, name);
-    a->fw = a->fh = 0; a->dirty = 0; return 1;
+    // Sistema Dual Fase 4: hardware by type first (the path that already
+    // existed); if there is no decoder or it refuses its configuration, the
+    // AOSP software decoders are tried by name -- real CPU decoding -- before
+    // any black frame (dm_movie_fallback.h, DM_MOVIE_CPU_FALLBACK). The
+    // colour/SPS handling below is the same whichever decoder opens.
+    const char *const *candidates = NULL;
+    int ncandidates = dm_movie_avc_candidates(
+        dm_movie_cpu_fallback_on(getenv("DM_MOVIE_CPU_FALLBACK")), &candidates);
+    media_status_t last = AMEDIA_OK;
+    for (int i = 0; i < ncandidates; i++) {
+        a->mc = candidates[i] ? AMediaCodec_createCodecByName(candidates[i])
+                              : AMediaCodec_createDecoderByType("video/avc");
+        if (!a->mc) {
+            LOG("[movie] AVC: no %s decoder%s", candidates[i] ? candidates[i] : "video/avc",
+                i + 1 < ncandidates ? ", trying the CPU fallback" : "");
+            continue;
+        }
+        AMediaFormat *f = AMediaFormat_new();
+        AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, "video/avc");
+        AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_WIDTH, 1920); AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, 1080);   // the decoder takes the real size from the SPS (an output format change)
+        AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, 4 << 20);
+        set_csd(f, AMEDIAFORMAT_KEY_CSD_0, a->sps, a->nsps); set_csd(f, AMEDIAFORMAT_KEY_CSD_1, a->pps, a->npps);
+        media_status_t st = AMediaCodec_configure(a->mc, f, NULL, NULL, 0);
+        if (st == AMEDIA_OK) st = AMediaCodec_start(a->mc);
+        AMediaFormat_delete(f);
+        if (st != AMEDIA_OK) {
+            last = st;
+            char *name = NULL; AMediaCodec_getName(a->mc, &name);
+            LOG("[movie] AVC: decoder %s refused its configuration (%d)%s",
+                name ? name : "?", (int)st,
+                i + 1 < ncandidates ? ", trying the CPU fallback" : "");
+            if (name) AMediaCodec_releaseName(a->mc, name);
+            AMediaCodec_delete(a->mc); a->mc = NULL;
+            continue;
+        }
+        char *name = NULL; AMediaCodec_getName(a->mc, &name);
+        LOG("[movie] AVC: MediaCodec decoder %s (%s), profile %d", name ? name : "?",
+            dm_movie_avc_is_software(name) ? "CPU fallback" : "hardware",
+            a->nsps > 1 ? a->sps[1] : 0);
+        if (name) AMediaCodec_releaseName(a->mc, name);
+        a->fw = a->fh = 0; a->dirty = 0; return 1;
+    }
+    if (!a->red++) LOG("[RED] movie: no AVC decoder would open (last status %d), outputting black frames; the movie audio path is unaffected", (int)last);
+    return 0;
 }
 static void read_format(mavc *a) {
     AMediaFormat *f = AMediaCodec_getOutputFormat(a->mc); int32_t v;
