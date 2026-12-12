@@ -6,11 +6,14 @@ de cada corrida real en el teléfono de Edward (Huawei Nova 10, Snapdragon
 compatibilidad: ningún fps, ninguna fila de compatibilidad y ningún «probado
 en teléfono» sin una corrida real que lo respalde.
 
-Este documento es el Paso 0: qué existe de verdad en la rama `kyvren`
-(verificado contra el head vivo `e60729b3` el 2026-12-12, archivo por
-archivo por raw), qué se reutiliza, qué es nuevo y qué suponía mal el prompt
-de la misión. Se actualiza al cerrar cada fase; la estructura de las fases
-1-6 ya está lista abajo.
+Estado al cierre (Fase 6, 2026-12-12): las Fases 0-5 están en código en la
+rama `kyvren` (verificado contra el head vivo `02393f3b` antes de este
+cierre) y esta Fase 6 es el cierre honesto: resumen, límites y el guion de
+prueba en el teléfono. **Nada de la misión se ha compilado aquí ni ha
+corrido en el Nova 10 todavía**: compila Manus, prueba Edward, y todo
+criterio de teléfono de este documento está pendiente de una corrida real.
+Abajo queda también el Paso 0 original: qué existía de verdad en
+`kyvren@e60729b3`, qué se reutilizó y qué suponía mal el prompt.
 
 Reglas que no cambian en ninguna fase:
 
@@ -208,7 +211,7 @@ Reglas que no cambian en ninguna fase:
 9. `patch_nso.py` vive en `nxnative/dm/tools/`, no en `porter/`.
 10. La IA local sigue en la rama (ver conflicto Fase 5).
 
-## Fase 0 — Telemetría por juego (esta entrega)
+## Fase 0 — Telemetría por juego
 
 Qué se construye:
 
@@ -250,9 +253,9 @@ Límites honestos de la Fase 0:
   último summary periódico con desenlace `running`: es la verdad de lo que
   se sabe, no un «salió bien».
 
-## Fases siguientes (estructura; no implementadas aún)
+## Las fases, una por una (código en la rama; teléfono pendiente)
 
-### Fase 1 — FPS automáticos y auto-driver (esta entrega)
+### Fase 1 — FPS automáticos y auto-driver
 
 Qué se construyó:
 
@@ -326,7 +329,7 @@ Límites honestos y guion de teléfono (Edward, Nova 10):
   bajar solo sería adivinar. Queda para cuando el summary traiga corridas
   reales que lo respalden.
 
-### Fase 2 — Universal aprende de perfiles (esta entrega)
+### Fase 2 — Universal aprende de perfiles
 
 Correcciones a lo que el prompt suponía, verificadas contra el código vivo:
 
@@ -406,7 +409,7 @@ Límites honestos y guion de teléfono (Edward, Nova 10):
   Recién con una corrida así (fallaba en universal puro, arranca con learn
   ON) se escribe cualquier fila de `universal_compat.tsv`.
 
-### Fase 3 — Shaders sin tirones, Modo Turbo, caché adaptativa (esta entrega)
+### Fase 3 — Shaders sin tirones, Modo Turbo, caché adaptativa
 
 Correcciones a lo que el prompt suponía, verificadas contra el código vivo
 (head `6d9086fc`):
@@ -489,7 +492,7 @@ Límites honestos y guion de teléfono (Edward, Nova 10):
   `domain/ShaderPrecache.kt`). Un primer arranque sigue pagando sus
   compilaciones, ahora en segundo plano cuando el draw lo permite.
 
-### Fase 4 — Firmware propio y vídeo con fallback (esta entrega)
+### Fase 4 — Firmware propio y vídeo con fallback
 
 Correcciones a lo que el prompt suponía, verificadas contra el código vivo
 (head `e6e5002c`):
@@ -582,7 +585,7 @@ Límites honestos y guion de teléfono (Edward, Nova 10):
   Recién con esas corridas se escribe cualquier fila de
   `universal_compat.tsv`.
 
-### Fase 5 — Bucle stub→arreglo con el asistente + diagnóstico visible (esta entrega)
+### Fase 5 — Bucle stub→arreglo con el asistente + diagnóstico visible
 
 Correcciones a lo que el prompt suponía, verificadas contra el código vivo
 (head `552d569e`):
@@ -685,9 +688,292 @@ Límites honestos y guion de teléfono (Edward, Nova 10):
   guardados quedan. Recién con una corrida así se escribe cualquier fila
   de `universal_compat.tsv`.
 
-### Fase 6 — Cierre honesto y guion de teléfono
+### Fase 6 — Cierre honesto y guion de teléfono (este cierre)
 
-- Filas de `universal_compat.tsv` solo desde corridas reales con su
-  summary; guion de prueba en el Nova 10 juego a juego (Celeste montado
-  primero, como ya manda `docs/MOUNT_MODE.md`); límites escritos donde el
-  jugador los ve.
+#### Resumen de la misión, fase por fase
+
+- **Fase 0 — Telemetría** (`5567668a`, `bd73622e`): cada corrida escribe
+  `run-summary.json` en el paquete (desenlace, fps medio/mínimo, frametime
+  p95, driver realmente cargado, stubs llamados, imports faltantes,
+  shaders pendientes, picos de RAM y calor cuando se pueden leer), al
+  arrancar, cada 600 frames y al cerrar, para que sobreviva aunque el
+  proceso muera de golpe. Interruptor `DM_RUN_SUMMARY`. Es la base de
+  medición de todo lo demás: sin summary no hay cifra que valga.
+- **Fase 1 — FPS automáticos y auto-driver** (`b028b254`, `cbeccca8`): un
+  juego universal de 30 fps con config de FPSLocker para su build exacto
+  se prepara ya con el lift a 60, sin perfil; el OFF del jugador
+  (`fps_target=0`/`30`) gana siempre. Y si el título tiene regla con
+  evidencia en `porter/driver_rules.tsv` (29 perfiles verificados que
+  piden Turnip), la app descarga/usa el Turnip de la generación (en el
+  Nova 10, Gen6) con aviso en español; la elección manual de driver gana
+  siempre.
+- **Fase 2 — Universal aprende de perfiles** (`17584ad0`, `3cc2b8fa`,
+  `6d9086fc`): si hay un perfil probado para ese título+build, la
+  preparación universal hereda sus parches, sus ajustes `env` y sus
+  constantes de comportamiento, con precedencia usuario > excepción de
+  una línea > perfil > default. Interruptor `DM_UNIVERSAL_LEARN`
+  (`universal_learn=0` por juego). Sin perfil, el paquete no cambia.
+- **Fase 3 — Shaders sin tirones, Modo Turbo, caché adaptativa**
+  (`11ffb75b`, `c4da80dd`, `6a86aa11`, `7d5832dc`, `e6e5002c`): el prewarm
+  de pipelines que ya existía ahora deduplica registros entre corridas,
+  se pausa si el teléfono llega a calor SEVERE y guarda la caché al
+  terminar de calentar. Modo Turbo (`DM_TURBO`, prendido por defecto,
+  tarjeta en Configuración con el coste térmico dicho): ADPF + reloj GPU
+  + núcleos grandes mientras va lento, solo donde el paquete no eligió
+  otra cosa; apagado, apaga las tres piezas diga lo que diga el paquete.
+  La caché de bloques del montaje escala con la RAM libre (32/64/96 MB) y
+  el prefetch secuencial (`DM_MOUNT_PREFETCH`) llena los siguientes
+  bloques en segundo plano sin frenar las lecturas del juego.
+- **Fase 4 — Firmware propio y vídeo con fallback** (`59d0e27f`,
+  `1977e993`, `ef81a52a`, `552d569e`): tarjeta «Firmware de tu consola» en
+  Configuración para importar el volcado de la propia consola (KYVREN
+  nunca lo descarga ni lo trae), y la ruta universal por fin lo usa: los
+  casos con evidencia (Link's Awakening, Kirby's Return to Dream Land
+  Deluxe) reciben sus fuentes del sistema al preparar. Vídeo: si
+  MediaCodec no tiene decodificador hardware o rechaza la configuración,
+  se prueba el decodificador CPU de AOSP antes de entregar cuadros
+  negros (`DM_MOVIE_CPU_FALLBACK`).
+- **Fase 5 — Bucle stub→arreglo y diagnóstico visible** (`090fae5b`,
+  `49e4b6e8`, `02393f3b`): tarjeta de diagnóstico por juego con solo
+  datos reales del run-summary (qué lo limita, o «sin corrida medida» si
+  no la hay), asistente conectado con la clave que Edward escribe en la
+  app (reversión del 2026-12-12: la IA se queda), propuesta de una línea
+  `env`/`cfg`/`sdk` validada por código antes de aplicar y aplicada solo
+  con su toque («Probar arreglo» reprepara y relanza), reglas
+  deterministas sin red, receta compartible solo con metadatos,
+  compartir registro siempre visible y eliminar un juego completo con
+  confirmación (el archivo y los guardados no se tocan).
+- **Fase 6 — Este cierre**: resumen, límites, revisión de consistencia y
+  el guion consolidado de abajo. Sin código nuevo y sin filas de
+  compatibilidad: no hay corridas reales de esta misión todavía.
+
+#### Los límites que quedan, dichos plainly
+
+- **Esto no hace correr juegos que piden servicios que no existen.** Si un
+  juego necesita un servicio del sistema que el motor no implementa (los
+  stubs e imports faltantes que el summary nombra), seguirá sin arrancar
+  o cerrándose: la Fase 5 puede proponer una línea de excepción validada,
+  no inventar el servicio.
+- **Esto no hace correr juegos que dibujan con Vulkan nativo.** El motor
+  traduce el NVN de la consola a Vulkan; un juego que usa la API Vulkan
+  directamente no pasa por esa traducción y queda fuera, como antes.
+- **El motor sigue siendo el techo.** Este update acelera llegar a él
+  (FPS automáticos, aprender del perfil, firmware, arreglo con un toque,
+  montaje con prefetch) y lo empuja (Turbo, prewarm, driver automático),
+  pero la compatibilidad y el rendimiento de fondo son los del motor: un
+  juego que el motor no sostiene no lo sostiene KYVREN 1.1.
+- Nada de cifras: ningún fps, ningún p95 y ninguna mejora se afirma en
+  este documento. Todo número sale de una corrida real en el Nova 10 y
+  de su `run-summary.json`; hasta entonces, cada criterio de teléfono es
+  **pendiente de corrida real**.
+- El lift a 60 solo existe si el warehouse tiene config para el build
+  exacto del juego; sin config se juega a la velocidad propia y el log
+  lo dice. El objetivo automático es 60 fijo.
+- Aprender de un perfil solo pasa con perfil probado de ese título+build
+  (o reglas MATCH que calcen); el conteo «N parches» es lo registrado,
+  cuántos calzaron lo dice el registro del rewrite.
+- El primer arranque de un juego sigue pagando la compilación de sus
+  shaders: el prewarm calienta en el segundo arranque lo que una corrida
+  real ya necesitó, no pipelines a ciegas. Si el p95 baja o no, se mide.
+- Modo Turbo calienta y gasta batería; por eso el coste se dice en la
+  tarjeta antes de activarlo y el OFF se respeta entero. El gobernador
+  térmico pausa solo el trabajo de fondo, nunca los fps del juego.
+- El firmware es solo el volcado de la propia consola de Edward; sin él,
+  los juegos que lo piden siguen con el sustituto del host y la
+  preparación lo dice. Si el volcado no trae un título pedido, la
+  preparación se detiene con el registro: no se finge que está.
+- El fallback de vídeo cubre la apertura del decodificador; uno que abre
+  y después no entrega cuadros sigue el camino de siempre. En el Nova 10
+  lo normal es que el hardware abra y el fallback ni se toque.
+- El asistente puede proponer mal: por eso la validación es del código,
+  nada se aplica sin el toque de Edward, y sin firma conocida no hay
+  propuesta. La clave vive en su teléfono y nunca se pide en chat.
+- Eliminar un juego de la carpeta elegida lo saca de la biblioteca, pero
+  re-escanear la carpeta lo vuelve a mostrar porque el archivo sigue
+  ahí: borrar el archivo es del jugador. Los guardados no se tocan.
+- La versión de la app en la rama sigue siendo `versionName 1.0-beta`,
+  `versionCode 1`: «1.1» es el nombre de la misión, no la versión de la
+  APK. Cambiarla es decisión consciente de Edward (con el entorno
+  regenerado y verificado), no un toque de Manus al compilar.
+
+#### Revisión de cierre (contra `kyvren@02393f3b`, 2026-12-12)
+
+- Los commits de las Fases 0-5 están en la rama, en el orden de arriba,
+  sobre `e60729b3` (el arreglo de «Carpeta de juegos»). `arm` no se tocó.
+- `nxnative/dm/settings.tsv` tiene registrados los cinco interruptores
+  nuevos de la misión, en orden y con su doc: `DM_RUN_SUMMARY` (Fase 0),
+  `DM_UNIVERSAL_LEARN` (Fase 2), `DM_TURBO` y `DM_MOUNT_PREFETCH`
+  (Fase 3) y `DM_MOVIE_CPU_FALLBACK` (Fase 4). La Fase 1 no creó ningún
+  `DM_*` (el pedido de driver viaja como `NX2A_DRIVER_AUTO`, namespace de
+  la app) y la Fase 5 tampoco.
+- Ningún `DM_*` nuevo sin registrar en el código de la misión: revisados
+  los archivos de las seis fases, todo interruptor entre comillas que el
+  núcleo lee tiene su fila (lo mismo que exige `tests/test_settings.py`).
+  Los únicos nombres `DM_*` fuera del registro son constantes `enum`
+  (`DM_THERMAL_SEVERE = 3`, `DM_PREFETCH_WINDOW = 4` en
+  `dm_perf_policy.h`), claves `DM_GAME_*` de `game.cfg` y nombres de
+  prueba (`DM_X`, `DM_NO_SUCH`): no son interruptores y no llevan fila.
+- `porter/universal_compat.tsv` sigue con **cero filas**, como debe ser:
+  no hay ninguna corrida real de esta misión que respalde una fila, y no
+  se agregó ninguna inventada. Cómo se anota la primera fila real, abajo.
+- Inconsistencias de doc corregidas en este cierre: el intro que decía
+  «Paso 0… fases 1-6 ya está lista» y el título «Fases siguientes (no
+  implementadas aún)» ya no describían la rama; ahora dicen el estado
+  real. De código no se encontró ninguna que corregir en esta fase; la
+  única nota es la de la versión (`1.0-beta`) de arriba, que es decisión
+  de Edward, no un arreglo silencioso.
+
+#### Cómo se anota la primera fila real de `universal_compat.tsv`
+
+Solo desde una corrida real en el Nova 10, con su `run-summary.json` a la
+vista. Una fila, campos separados por tabulador, en el orden del archivo:
+title ID, nombre, versión del juego, teléfono, driver (`system` o
+`turnip`, el que el summary dice que cargó), modo (`package` o `mount`),
+estado (`playable` juega, `boots` llega al menú/título, `black` corre en
+negro, `closed` se cierra antes de jugar), fps (el medio medido en juego
+del summary, o `-` si no se midió), sonido y película (`yes`/`no`/
+`untested`/`none`, solo lo que se comprobó), excepción (la línea de
+`universal_exceptions.tsv` o de usuario que la corrida necesitó, o `-`),
+fecha de la corrida (`YYYY-MM-DD`) y notas (qué se jugó: título,
+prólogo, guardado…). Si una corrida posterior cambia el resultado, se
+actualiza la fila del mismo juego+teléfono+modo, no se agrega una segunda
+afirmación. Celeste montado primero, como ya manda `docs/MOUNT_MODE.md`.
+
+#### Guion de prueba consolidado (Edward, Nova 10, una sesión)
+
+Antes de empezar: instala la APK que entregue Manus encima de la actual
+(misma llave `CN=KYVREN`; si Android dice que la firma no coincide, no
+desinstales nada y avisa con captura). Anota hora, batería y qué juegos
+vas a usar. En cada paso: qué tocar, qué debe verse, qué anotar y qué
+enviar si falla. Si algo falla, lo que se envía es siempre lo mismo:
+**compartir registro** de ese juego (trae logs y `run-summary.json`),
+captura de la tarjeta o del aviso, y una línea con el paso y la hora.
+Nunca la clave del asistente ni el firmware.
+
+**Paso 1 — Juego 30→60 por FPS universal.**
+Tocar: prepara en universal (sin perfil) un juego de 30 fps con config en
+el warehouse y juega unos minutos en una zona movida.
+Debe verse: en el registro de preparación, «60 fps: automatic…» y la
+línea de escrituras; en juego, el contador por encima de 30 donde antes
+clavaba 30. Al salir, la tarjeta de diagnóstico muestra el fps medio
+medido.
+Anotar: juego, zona jugada, fps medio y p95 del summary (tarjeta o
+compartir registro).
+Si falla: si el log no dice «60 fps: automatic», envía el registro de
+preparación; si lo dice pero el contador no sube, envía compartir
+registro tras jugar. Control extra si quieres: pon `fps_target=0`,
+reprepara y confirma que el log dice que no se aplica por elección tuya.
+
+**Paso 2 — Juego que arranca por learn de perfil.**
+Tocar: prepara en universal un juego con perfil importado que en
+universal puro fallaba o iba peor, y juégalo.
+Debe verse: en el registro de preparación, «universal: aprendí del
+perfil …: N parches (A por build, B por función), M ajustes»; en el log,
+`game.cfg: universal learn on`; el juego pasa el punto donde antes
+fallaba.
+Anotar: juego, N/M de la línea, hasta dónde llegó y el desenlace del
+summary.
+Si falla: comparte el registro completo (preparación y juego) y di en
+qué punto se quedó. Control extra: `universal_learn=0` en
+`settings.txt` del paquete, reprepara y confirma «no aprendo del
+perfil …» y el comportamiento universal puro de vuelta.
+
+**Paso 3 — Arreglo del asistente con un toque y re-corrida.**
+Tocar: en Configuración, guarda endpoint, modelo y tu clave del
+asistente; abre el detalle de un juego que falla o va mal, toca «Pedir
+propuesta al asistente», lee la línea y su motivo, y si te convence toca
+«Probar arreglo».
+Debe verse: «Asistente guardado y activo» al guardar; la propuesta se
+muestra con fuente y motivo y **no** se aplica sola; tras «Probar
+arreglo», el registro de preparación trae la línea `user: …`, el juego
+reprepara/remonta y vuelve a lanzar solo.
+Anotar: la línea propuesta, el motivo, y si la re-corrida pasó el punto
+donde fallaba (desenlace del summary nuevo contra el anterior).
+Si falla: captura de la propuesta o del rechazo con su motivo, y
+compartir registro de la re-corrida. Sin red o sin asistente, la tarjeta
+debe seguir ofreciendo la regla conocida y tu excepción manual: si no
+hay firma conocida, que no proponga nada es lo correcto, no un fallo.
+
+**Paso 4 — Segundo arranque sin tirones, medido con p95.**
+Tocar: juega un juego ya jugado (el del Paso 1 sirve), sal, anota el
+`frametime_p95_ms` de esa corrida (tarjeta/compartir registro) **antes**
+de rearrancar, porque cada arranque rota el summary anterior; rearranca
+el mismo juego, misma zona, y juega lo mismo.
+Debe verse: en el log del segundo arranque, `prewarm: N recorded
+pipelines` y `prewarm: done… pipeline cache saved`.
+Anotar: p95 de la primera y de la segunda corrida, misma zona y minutos
+parecidos. La comparación honesta es esa pareja de números, no una
+sensación.
+Si falla: si no hay líneas de prewarm o el p95 no baja, envía compartir
+registro de las dos corridas (anota el primer p95 antes de rearrancar o
+se pierde).
+
+**Paso 5 — Turbo ON/OFF.**
+Tocar: con Turbo activado (Configuración, tarjeta Modo Turbo), juega el
+juego del Paso 4 y mira el log; luego desactívalo, rearranca el mismo
+juego y repite la misma zona.
+Debe verse: con ON, `Modo Turbo on` en el log; con OFF, `Modo Turbo
+off`, `ADPF off` y sin pin ni reloj GPU forzado. El OFF se respeta diga
+lo que diga el paquete.
+Anotar: fps medio y p95 del summary en cada modo, y si el teléfono se
+calentó más con ON (si llega a SEVERE, el log nombra la pausa del
+trabajo de fondo y el juego no debe bajar de fps por el gobernador).
+Si falla: compartir registro de la corrida que no diga lo esperado.
+
+**Extras de la misma sesión.**
+- **Auto-driver**: prepara Super Mario Bros. Wonder y confirma el aviso
+  «Driver automático: descargo Turnip 710 v4.6…» la primera vez y «uso
+  …» después, y en el summary el driver realmente cargado. Luego elige
+  el driver del sistema a mano para ese juego y confirma que la regla
+  no lo toca. Anota el driver del summary en los dos casos.
+- **Firmware**: en Configuración, importa el zip del volcado de tu
+  consola y confirma que la tarjeta «Firmware de tu consola» dice
+  «Importado: …» y qué juegos quedan cubiertos; prepara Link's
+  Awakening (o Kirby) y confirma en el registro «firmware propio:
+  extraigo N datos del sistema…» y que arranca pasando donde sin
+  fuentes crasheaba. Quita el firmware, reprepara y confirma la línea
+  en español de qué falta. Si el zip no trae `.nca`, debe rechazarse
+  entero, no quedar «importado» por nombre.
+- **Tarjeta de diagnóstico**: abre el detalle de un juego ya jugado y
+  confirma que dice desenlace, fps y driver reales; abre uno sin jugar
+  y confirma que dice que no hay corrida medida, sin rellenar. Juega
+  una cinemática y confirma en el log `[movie] AVC: MediaCodec decoder
+  … (hardware)`; si alguna vez dice `(CPU fallback)`, la cinemática se
+  vio por CPU en vez de en negro: anótalo.
+- **Compartir registro**: en un juego que no funciona (o sin paquete),
+  toca compartir registro: debe compartir logs+summary, o los hechos
+  como texto si no hay logs. Nunca un botón muerto.
+- **Eliminar juego**: elimina un juego de prueba con la confirmación de
+  dos toques y confirma que sale de la biblioteca y que el archivo del
+  juego y los guardados quedan intactos. Si re-escaneas la carpeta
+  vuelve a aparecer (el archivo sigue ahí): eso es lo esperado.
+
+Con esas corridas hechas, recién ahí se escribe cualquier fila de
+`universal_compat.tsv` (cómo, arriba) y se decide publicar release.
+
+#### Mensaje para Manus (copiar y pegar)
+
+El head final exacto es el commit de este cierre, hijo de `02393f3b`;
+Crack/Edward te lo pasa con el mensaje. El texto:
+
+```text
+Compila KYVREN desde el head final de la rama kyvren de
+HUEVOMAN77/Switch-One que te paso (cierre Fase 6 de la misión Sistema
+Dual, hijo de 02393f3b), checkout limpio, sin tocar nada local: si algo
+falla, se corrige en la rama kyvren y se recompila limpio, nunca con
+arreglos solo en tu copia. No toques la rama arm. Firma con la llave
+CN=KYVREN de siempre (huella SHA-256
+89:F6:17:D4:F1:3F:48:24:48:00:7F:56:74:0F:63:9C:E2:A1:4E:0A:E7:96:B5:27:E2:CF:B9:D9:91:8A:E8:B3);
+paquete com.huevoman77.kyvren. No cambies versionName/versionCode por tu
+cuenta (siguen 1.0-beta / 1 en la rama). Entrega la APK a Edward para su
+prueba en el Nova 10 y NO publiques release todavía: el release espera a
+que Edward haga las 5 verificaciones de teléfono del guion de
+docs/SISTEMA_DUAL.md (FPS universal, learn de perfil, arreglo del
+asistente, segundo arranque con p95, Turbo ON/OFF). Si después Edward
+dice que sí se publica, el release lleva los 5 archivos de esa misma
+compilación: la APK, las tres partes environment-*.pkg y el ZIP de
+perfiles, verificando que los tamaños de las tres partes coincidan byte
+por byte con el environment.json dentro de la APK y que la huella de la
+firma sea la de arriba. Reporta: head compilado, tamaño de la APK y
+huella verificada.
+```
