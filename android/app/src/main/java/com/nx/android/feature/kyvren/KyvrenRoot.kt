@@ -108,6 +108,7 @@ import com.nx.android.domain.MountCache
 import com.nx.android.domain.MountFile
 import com.nx.android.domain.MountLibrary
 import com.nx.android.domain.PreparedNotice
+import com.nx.android.domain.FirmwareAssistant
 import com.nx.android.domain.TurboMode
 import com.nx.android.domain.environment.EnvironmentSetup
 import com.nx.android.domain.porting.PortPhase
@@ -601,6 +602,15 @@ fun KyvrenRoot(
                                 )
                             },
                             onPickFolder = { pickMountFolder() },
+                            onPickFirmware = {
+                                pickerReq = PickerRequest(
+                                    mode = PickerMode.FILE,
+                                    extensions = setOf("zip"),
+                                    initial = Environment.getExternalStorageDirectory(),
+                                    title = "Elegí el firmware volcado de tu consola (zip)",
+                                    onPicked = { actions.onImportFirmware(it) },
+                                )
+                            },
                             onRescanFolder = { rescanMountFolder() },
                             mountScanning = mountScanning,
                             onPickBackground = {
@@ -679,6 +689,7 @@ fun KyvrenRoot(
                 onShareLog = { shareLog(entry) },
                 onRelocate = { detail = null; pickRelocate(entry) },
                 onMountProblem = { detail = null; preparedMountNotice = entry },
+                firmwareImported = actions.firmware(),
             )
         }
 
@@ -1445,6 +1456,7 @@ private fun KyvrenSettings(
     actions: AppActions,
     onPickKeys: () -> Unit,
     onPickFolder: () -> Unit,
+    onPickFirmware: () -> Unit,
     onRescanFolder: () -> Unit,
     mountScanning: Boolean,
     onPickBackground: () -> Unit,
@@ -1508,6 +1520,30 @@ private fun KyvrenSettings(
             else prefs.keys,
         ) {
             KyvrenRedButton("Elegir prod.keys", Icons.Filled.VpnKey) { onPickKeys() }
+        }
+
+        // Sistema Dual Fase 4: el asistente de firmware propio. El consumo
+        // ya existía (MainActivity pasa la carpeta importada al porter y
+        // extract_sysdata saca las fuentes al paquete); lo que faltaba en
+        // KYVREN era verlo, importarlo y saber qué juego lo pide. Nunca se
+        // descarga firmware: solo el volcado de la consola del jugador.
+        KyvrenSettingCard(
+            icon = Icons.Filled.Lock,
+            title = FirmwareAssistant.TITLE,
+            desc = FirmwareAssistant.description(
+                actions.firmware(), games.map { it.titleId },
+            ),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KyvrenRedButton(
+                    if (actions.firmware().isBlank()) "Importar firmware de mi consola"
+                    else "Reimportar firmware",
+                    Icons.Filled.Lock,
+                ) { onPickFirmware() }
+                if (actions.firmware().isNotBlank()) {
+                    KyvrenChip("Quitar firmware", false) { actions.onClearFirmware() }
+                }
+            }
         }
 
         KyvrenSettingCard(
@@ -1937,6 +1973,7 @@ private fun KyvrenDetail(
     onShareLog: () -> Unit,
     onRelocate: () -> Unit,
     onMountProblem: () -> Unit,
+    firmwareImported: String = "",
 ) {
     val done = library.statusOf(entry) == GameStatus.DONE
     val mount = entry.mount
@@ -2036,6 +2073,12 @@ private fun KyvrenDetail(
                         Spacer(Modifier.height(8.dp))
                         Text(reason, color = KyvMuted, fontSize = 13.sp)
                     }
+                }
+                // Sistema Dual Fase 4: si este juego pide las fuentes del
+                // sistema, se dice aquí qué falta o que ya está cubierto.
+                FirmwareAssistant.gameLine(entry.titleId, firmwareImported)?.let { line ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(line, color = KyvMuted, fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(20.dp))
                 KyvrenRedButton(

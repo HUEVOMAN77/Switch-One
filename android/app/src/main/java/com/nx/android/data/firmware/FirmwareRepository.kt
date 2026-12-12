@@ -40,6 +40,15 @@ class FirmwareRepository @Inject constructor(
         target.deleteRecursively()
         target.mkdirs()
         val n = unpackZip(zip, target)
+        // Sistema Dual Fase 4: un zip sin ningún .nca no es un firmware.
+        // Antes quedaba «importado» por nombre pero la carpeta no servía
+        // y el porter no recibía nada, sin decirlo. Como el launcher de
+        // escritorio: se rechaza entero y no queda nada a medias.
+        if (folder == null) {
+            target.deleteRecursively()
+            prefs.put(PrefsStore.FIRMWARE, "")
+            throw IllegalArgumentException("sin archivos .nca en ${zip.name}")
+        }
         prefs.put(PrefsStore.FIRMWARE, zip.name)
         return n
     }
