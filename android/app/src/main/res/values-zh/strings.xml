@@ -1573,6 +1573,8 @@
     <string name="autoprofile_title">本机自动设置</string>
     <!-- Jugar sin portear, Fase 3: el perfil automático. -->
     <string name="autoprofile_label">自动档案（实验性）</string>
+    <string name="builds_universal">无需移植直接玩（测试版，无档案）</string>
+    <string name="builds_universal_hint">通用兼容层：没有档案，也没有移植阶段。从游戏文件推导出的常量随数据包一起，唯一的通用主机直接加载游戏。着色器尚未翻译，画面可能保持黑色：运行日志会说明游戏请求了什么、缺少什么。</string>
     <string name="autoprofile_game_hint">这个游戏还没有档案，移植会先调查它的文件并猜出一份。可能无法启动：第一次启动的结果会决定下一步尝试什么。</string>
     <string name="autoprofile_guesses">调查结果</string>
     <string name="autoprofile_guesses_modules">加载的模块：%1$s</string>

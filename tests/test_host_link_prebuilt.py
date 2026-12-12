@@ -1,6 +1,6 @@
 # Ruta en el repo: tests/test_host_link_prebuilt.py
 # The phone links the host from the prebuilt objects (jugar-sin-portear,
-# Fase 2): build.py --use-prebuilt-objs compiles only the 19 per-game sources
+# Fase 2): build.py --use-prebuilt-objs compiles only the 17 per-game sources
 # and links them with the objects --prebuilt-objs built, with the same
 # LDFLAGS and strip as the full build; when the objects do not match the
 # current inputs (or there are none), it falls back to the full compile
@@ -114,7 +114,7 @@ class LinkPrebuiltTests(unittest.TestCase):
         r = link(self.ndk, GAME_B, out_use, prebuilt=self.prebuilt.parent)
         self.assertEqual(r.returncode, 0, f'the consumer link failed:\n{r.stdout}\n{r.stderr}')
         self.assertIn('using prebuilt host objects', r.stdout)
-        self.assertIn('compiled 19 per-game sources', r.stdout)
+        self.assertIn('compiled 17 per-game sources', r.stdout)
         self.assertIn('prebuilt', r.stdout)   # the adrenotools libs are copied, not rebuilt
         so_use = out_use / 'libdmhost.so'
         self.assertTrue(so_use.is_file(), 'the consumer link made no libdmhost.so')

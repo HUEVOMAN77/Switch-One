@@ -68,7 +68,14 @@ int hle_implements(const char *name) {
     return 0;
 }
 
-void stubs_report(void) { LOG("stubs=%u", g_nstub); }
+void stubs_report(void) {
+    // What the game asked for that the layer does not implement yet, by name, at load time (universal layer, Fase 1: the log
+    // must say what is missing before the game runs, not only when a stub is first called -- UNIMPL lines still mark the call).
+    LOG("stubs=%u (imports with no implementation yet; each logs UNIMPL when the game first calls it)", g_nstub);
+    unsigned show = dm_cfg.universal ? g_nstub : (g_nstub < 20 ? g_nstub : 20);   // a universal pack's log is the report: name them all
+    for (unsigned k = 0; k < show; k++) LOG("stub %u/%u: %s", k + 1, g_nstub, g_stub_name[k]);
+    if (show < g_nstub) LOG("stub ...: and %u more (a universal pack's log names every one)", g_nstub - show);
+}
 
 // ---------- Host gate dispatch ----------
 // The rewriter replaces every svc #n / mrs cntpct with a call to dm_gate; here we remember, by gate block return point (absolute address), what it originally was.

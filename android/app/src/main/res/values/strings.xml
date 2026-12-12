@@ -1599,6 +1599,8 @@
     <string name="autoprofile_title">Auto setup for this phone</string>
     <!-- Jugar sin portear, Fase 3: el perfil automático. -->
     <string name="autoprofile_label">Automatic profile (experimental)</string>
+    <string name="builds_universal">Play without porting (beta, no profile)</string>
+    <string name="builds_universal_hint">The universal layer: no profile and no porting stage. The constants deduced from the game files travel in the pack and the one universal host loads the game. Shaders are not translated yet, so the picture may stay black: the run log says what the game asks for and what is missing.</string>
     <string name="autoprofile_game_hint">This game has no profile yet, so the port surveys its files and guesses one. It may not start: the first boot tells what to try next.</string>
     <string name="autoprofile_guesses">What the survey found</string>
     <string name="autoprofile_guesses_modules">Modules loaded: %1$s</string>

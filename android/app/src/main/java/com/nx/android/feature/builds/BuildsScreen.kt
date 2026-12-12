@@ -576,6 +576,12 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
                     onChange = { cfg = cfg.copy(touch = it); lib.setConfig(f, cfg) })
                 ConfigRow(stringResource(R.string.builds_60fps), cfg.fps60,
                     onChange = { cfg = cfg.copy(fps60 = it); lib.setConfig(f, cfg) })
+                // La capa universal (Fase 1): sin perfil y sin etapa de porteo; el host universal carga el juego con
+                // las constantes deducidas de sus archivos (game.cfg del paquete). Los shaders todavía no se
+                // traducen: el registro dice qué pide el juego y qué falta.
+                ConfigRow(stringResource(R.string.builds_universal), cfg.universal,
+                    onChange = { cfg = cfg.copy(universal = it); lib.setConfig(f, cfg) })
+                Hint(stringResource(R.string.builds_universal_hint), size = 11.sp)
                 // Jugar sin portear (Fase 3): para un juego sin perfil el port experimental no es una opción que el jugador
                 // elija — el porter lo hace así siempre (BuildOptions.withExperimental lo marca solo) — así que la casilla se
                 // sustituye por la etiqueta «Perfil automático (experimental)» y lo que la encuesta adivinó.

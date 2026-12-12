@@ -129,7 +129,7 @@ static void host_preload(int argc, char **argv) {
 #ifdef DM_LINUX
     // argv[1] is the module folder; the data pack's root is DM_ROOT (the launcher sets it), and env.txt lives there
     { const char *root = getenv("DM_ROOT");
-      if (root && *root) { pack_env_apply(root); romfs_check(root); dirs_default(root); }
+      if (root && *root) { pack_env_apply(root); dm_game_cfg_load(root); romfs_check(root); dirs_default(root); }
       else LOG("[RED] DM_ROOT is not set: the data pack's env.txt (DM_ROMFS, the shared fonts) is not applied"); }
 #endif
     flags_init();
@@ -165,7 +165,7 @@ static void host_preload(int argc, char **argv) {
     }
     { const char *e = getenv("DM_GAME_ARGS_ADD");   // (env.txt on Android) more arguments after the profile's, split at spaces: an engine's settings tried without a new port
       if (e && *e) { char *s = strdup(e); for (char *t = strtok(s, " "); t && g_argc < 63; t = strtok(NULL, " ")) g_argv[g_argc++] = t; LOG("game arguments added by DM_GAME_ARGS_ADD: %s", e); } }
-    if (!n) { static const char *def[] = DM_GAME_MODULES; for (int k = 0; k < DM_GAME_NMOD && n < MAX_MOD; k++) names[n++] = def[k]; }   // default module list from the game profile's modules (Mario: main sdk)
+    if (!n) { for (int k = 0; k < dm_cfg.nmod && n < MAX_MOD; k++) names[n++] = dm_cfg.modules[k]; }   // default module list from the profile's modules (Mario: main sdk), or the pack's game.cfg on the universal host
     load_modules(argv[1], names, n);
     dm_sdk_major();   // logs the SDK version, which SDK-dependent behaviour follows (loader.c)
     uint64_t ta = now_ns();

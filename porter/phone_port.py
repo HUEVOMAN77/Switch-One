@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from porter import pipeline
-from porter import auto_profile, config, datapack, dumps, fpslocker, install, memory, paths, product_cache, profiles, profiles_layer, romfs_pack, toolchain
+from porter import auto_profile, config, datapack, dumps, fpslocker, install, memory, paths, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal
 from porter.pipeline import *   # deliberate: pipeline.py stays identical to upstream, so the fork imports it wholesale; the app mode's own constants shadow theirs below
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
@@ -250,6 +250,7 @@ class Options(pipeline.Options):
     allow_damaged: bool = False         # a damaged NSP (files failing the NCA's hash check): nx_extract writes those files as read instead of stopping (it does not repair them; the game may fail when played)
     texture_transcode: bool = False    # transcode BC textures instead of decoding them on the CPU: the pack asks the host (DM_VK_TEX_TRANSCODE=1 in env.txt) and the host picks the destination per format from the ACTIVE driver's features at run time (BC7 and BC6H to ASTC, BC1-BC5 to ETC2 or EAC; BC1 with alpha and signed BC4/BC5 still decode on the CPU). Only a game that renders with NVN can use it; an OpenGL game uses the device's own driver for its textures. The host transcodes since the transcode mission (Fases 1-4), with an on-disk cache since Fase 4
     vulkan_driver_dir: Path = None     # a folder of arm64 Vulkan drivers: the pack carries them all and the game's configuration panel lets the player pick one
+    universal: bool = False            # the universal layer (Fase 1): no profile, no porting stage -- the survey's deductions go into the pack's game.cfg, the host is the one universal libdmhost.so (build.py --universal), and no shaders are translated yet (the run log names each missing one). A profile in the repository is ignored on purpose: this path proves the game loads without it
 
 
 def linux_host_args(game, out, jobs, release=True):
@@ -602,24 +603,30 @@ class PhonePort(pipeline.Port):
         say(f'game folder: {o.folder}' + (f' (game: {o.game.name})' if o.game else ''))
         self.app, self.fam = nsp.scan_nsps(o.folder, dumps.EXTS, o.keys, o.game)
         tid = f'{self.app:016X}'
-        self.sync_profile(tid)   # the player's imported profile into dm/games, before the profile is read (a copy of an older import would hide the newer one)
+        if not o.universal:
+            self.sync_profile(tid)   # the player's imported profile into dm/games, before the profile is read (a copy of an older import would hide the newer one)
         # the build folder: where the port's own programs run and where the game is unpacked. On a phone it
         # cannot be next to the game (Android does not let an app run a program on the shared storage), so
         # NX2A_WORK points at the app's own folder.
         root = Path(os.environ.get('NX2A_WORK', '')).expanduser() if os.environ.get('NX2A_WORK') else o.folder
         self.work_root = root
         self.work = root / f'{tid}_build'
-        g, ap = profiles.by_title(self.app)
+        g, ap = (None, None) if o.universal else profiles.by_title(self.app)   # universal: the repository's profile is ignored on purpose
         self.provisional = False
         self.check_space()      # before the survey, which unpacks the game
-        if not (g and ap):
+        if o.universal:
+            g, ap = self.universal_profile(tid)
+        elif not (g and ap):
             what = f'no game profile for {tid}' if not g else f'{g.get("name", g.id)} ({g.id}) has a game profile but is not ported to Android yet (no android.tsv in {g.dir})'
             if not o.experimental: raise BuildError(f'{what}: --experimental tries it anyway (profiles: `porter profiles`)')
             g, ap = self.experimental_profile(g, tid)
         self.g, self.ap = g, ap
         self.package = o.package or ap.package
         if not re.fullmatch(r'[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+', self.package): raise BuildError(f'not a package name: {self.package}')
-        say(f'game profile: {g.id} {g.get("name", "")} (Android: {ap.status}' + (f', tested on {ap.tested}' if ap.tested else '') + ')')
+        if o.universal:
+            say(f'universal pack: {g.id} {g.get("name", "")} without a profile (constants deduced from the game files, in the pack\'s game.cfg; the one universal host)')
+        else:
+            say(f'game profile: {g.id} {g.get("name", "")} (Android: {ap.status}' + (f', tested on {ap.tested}' if ap.tested else '') + ')')
         if ap.vulkan_driver == 'turnip' and not o.vulkan_driver and not self.driver_system:   # android.tsv vulkan_driver turnip: the driver the profile was tested with
             lib = toolchain.find_turnip(self.cfg)
             if lib: o.vulkan_driver = lib.resolve(); say(f"the profile asks for Mesa's Turnip driver (vulkan_driver turnip): {lib} is packed (--vulkan-driver system: the device's driver)")
@@ -738,6 +745,42 @@ class PhonePort(pipeline.Port):
         g = game.load(tid)
         return g, android_profile.AndroidProfile(g)
 
+    def universal_profile(self, tid):
+        """The universal layer's deductions (Fase 1): the survey reads the game files and profile_guess deduces the modules,
+        the memory partition and the engine presets, exactly as the experimental port's provisional profile -- but nothing is
+        kept or reused: the scratch profile under <build folder>/universal/ is made again from the files on every run, only
+        so the extraction and rewrite tools have the deductions in the form they read. What travels is the pack's game.cfg
+        (porter/universal.py, written in data()) and the one universal host (host()); no profile goes into the pack.
+        A game whose main proves Vulkan stops here with the reason (the host replays NVN and OpenGL ES only); a game that
+        proves no graphics API goes on: loading it and reading in the log what it asks for is the point of this phase."""
+        pdir = self.work / 'universal'; d = pdir / tid
+        nsp.rmtree(pdir)   # deductions are made again from the files: a kept scratch would be a profile by another name
+        ups = [p for _, p in sorted(self.fam['updates'], key=lambda u: u[0] or 0)[-1:]]   # the survey reads the base game and the newest update
+        m = self.unpack([self.fam['base'], *ups])
+        fam = dict(self.fam, base=m[self.fam['base']], updates=[(v, m.get(p, p)) for v, p in self.fam['updates']])
+        facts = nsp.survey(self.o.folder, self.app, fam, self.o.keys, NXNATIVE, PY, self.env, work_root=self.work)
+        facts['survey'] = str(self.work / f'{tid}_survey/survey.md')
+        nsp.write_profile(d, self.app, facts)
+        graphics = survey_graphics(facts['F'])
+        summary = auto_profile.survey_summary(tid, facts, graphics, profile_guess.guess(facts['F']))
+        auto_profile.write_survey_summary(tid, facts, summary)
+        for line in auto_profile.summary_lines(summary): say(line)
+        self.universal_graphics = graphics
+        if graphics == 'vulkan':
+            raise BuildError(f"{facts['name'] or tid} renders with Vulkan: the universal host replays NVN and OpenGL ES only so far "
+                             f'(survey: {facts["survey"]})')
+        if graphics is None:
+            say(f"[RED] {auto_profile.NO_GRAPHICS_REASON}: the universal pack is still made, so the run log shows how far the game "
+                f'loads and what it asks for (survey: {facts["survey"]})')
+        text = (f'# Written by porter for a universal pack: no profile, the constants are deduced from the game files\nstatus\texperimental\n'
+                f'package\torg.nx2a.t{tid.lower()}\norientation\tlandscape\n')
+        if graphics: text += f'graphics\t{graphics}\n'
+        (d / 'android.tsv').write_text(text, encoding='utf-8')
+        self.provisional = True   # the rewrite refines the deductions (provisional_prep), as the experimental port's
+        self.use_profile_dir(pdir, first=True)
+        g = game.load(tid)
+        return g, android_profile.AndroidProfile(g)
+
     def extract(self):
         o, g = self.o, self.g
         picks = nsp.pick_nsps(self.fam, self.have, self.versions)
@@ -823,8 +866,26 @@ class PhonePort(pipeline.Port):
         self.g = game.load(self.g.id); self.ap = android_profile.AndroidProfile(self.g)
         say(f'alias region: mem_alias {grown[0]:#x} → {grown[1]:#x} (+{self.o.alias_headroom} GB, --alias-headroom): {self.g.dir}')
 
+    def fps_unlock(self):
+        if self.o.universal:   # no profile, no frame-rate knowledge: the game runs at its own rate
+            self.fps_env, self.fps_files = [], {}
+            if self.o.fps60: say('[RED] 60 fps: a universal pack has no profile to take a frame-rate cap from; the game runs at its own rate')
+            return
+        super().fps_unlock()
+
     def check_graphics(self):
         """Check graphics support and device requirements for shader preparation before rewriting or compiling."""
+        if getattr(getattr(self, 'o', None), 'universal', False):
+            # No shader stage follows (shaders() below), so none of its decoder requirements apply: only which API the game
+            # draws with, for the host's sake. Vulkan was already refused in universal_profile, from the survey.
+            src = profile_guess.build_sources(self.game / 'ExeFS', self.game / 'RomFS', self.g.words('modules'))
+            gfx = src['graphics'][0]
+            self.gl = gfx == 'gl'
+            self.oodle_why = self.ue_why = self.uel_why = self.glslc_why = ''
+            if self.gl: say(f"{self.app_name} renders with OpenGL ({src['graphics'][1]}): the Android host hands its GL calls to the device's OpenGL ES driver")
+            elif getattr(self, 'universal_graphics', None) == 'nvn': say(f'{self.app_name} renders with NVN: the universal host replays it, and the shaders it asks for are named in the run log (none are translated yet)')
+            else: say(f'[RED] {self.app_name}: the graphics API is not proven ({src["graphics"][1]}); the game loads anyway and the run log says what it asks for')
+            return
         src = profile_guess.build_sources(self.game / 'ExeFS', self.game / 'RomFS', self.g.words('modules'))
         gfx = src['graphics'][0]
         # OpenGL ES: the device's own GL driver runs it (dm/android/gl_android.c); no shaders to translate, the game compiles its GLSL ES at run time
@@ -1019,6 +1080,15 @@ class PhonePort(pipeline.Port):
         return n, avail
 
     def shaders(self):
+        if self.o.universal and not getattr(self, 'gl', False):
+            # Fase 1: no shader table, no translation stage. The pack carries no bundle; the host logs the missing bundle
+            # once and names every shader the game asks for, which is the report this phase exists to produce. Translating
+            # at first use is Fase 3.
+            self.dmsv = None
+            for st in ('shader split', 'Vulkan shaders'):
+                PROG.stage(st); PROG.end('none: a universal pack carries no shader bundle yet (the run log names each missing shader)')
+            say('[RED] shaders: none translated for a universal pack yet; the game loads and asks for its services, and the run log names every shader it needs')
+            return
         if getattr(self, 'gl', False):   # an OpenGL ES game: the driver compiles its shaders on the device
             self.dmsv = None
             for st in ('shader split', 'Vulkan shaders'): PROG.stage(st); PROG.end('none: the game renders with OpenGL ES')
@@ -1106,6 +1176,8 @@ class PhonePort(pipeline.Port):
         return build_translator(self.tools['dotnet'], self.env, self.logs)
 
     def host(self):
+        if self.o.universal:
+            return self.universal_host()
         out = self.aw / ('host-debug' if self.o.debug else 'host')
         if on_linux():   # the launcher's line: a Linux ELF the launcher runs itself (dm/linux/'s front, the machine's compiler), no NDK anywhere
             PROG.stage('host', step="the machine's own compiler")
@@ -1129,6 +1201,44 @@ class PhonePort(pipeline.Port):
         ph = out / 'gen' / self.g.id / 'game_profile.h'   # the profile the host was built from, for the data pack (porter host compares it with its checkout's)
         self.profile_h = hashlib.sha256(ph.read_bytes()).hexdigest() if ph.is_file() else None
         PROG.end(f'{self.so.stat().st_size / 2**20:.1f} MB')
+
+    def universal_host(self):
+        """The one universal host (build.py --universal): built once with neutral defaults, then reused by every universal
+        pack -- the game's constants travel in the pack's game.cfg, not in the library. The cache lives beside the build
+        folders (<work root>/universal-host) and its stamp is the per-game sources' contents plus the prebuilt objects'
+        fingerprint when they are there: a changed host source or a new environment rebuilds it, a new game does not."""
+        out = self.work_root / ('universal-host-debug' if self.o.debug else 'universal-host')
+        self.so = out / ('dmhost' if on_linux() else 'libdmhost.so')
+        self.profile_h = None   # no profile header: porter host / rebuild-runtime read the manifest's universal mark instead
+        host_objs = DM.parent.parent / 'host-objs'
+        stamp = out / 'universal-host.stamp'
+        key = hashlib.sha256()
+        for rel in ('android/build.py', 'android/host_objs.py', 'host/dm_game_cfg.h', 'host/dm_game_cfg.c'):
+            p = DM / rel
+            key.update(p.read_bytes() if p.is_file() else b'missing')
+        if host_objs.is_dir():
+            for m in sorted(host_objs.glob('*/host-objs.json')): key.update(m.read_bytes())
+        key = key.hexdigest()
+        if self.so.is_file() and stamp.is_file() and stamp.read_text().strip() == key:
+            PROG.stage('host', step='the universal host, reused')
+            PROG.end(f'{self.so.stat().st_size / 2**20:.1f} MB (one host for every game)')
+            say('host: the universal host is reused (built once; this game\'s constants travel in the pack\'s game.cfg)')
+            return
+        if on_linux():
+            PROG.stage('host', step="the universal host, the machine's own compiler")
+            cmd = [PY, DM / 'android/build.py', '--universal', '--out', out, '--jobs', str(self.o.jobs),
+                   '--os', 'linux', '--gfx', 'vk', '--exe'] + ([] if self.o.debug else ['--release'])
+        else:
+            PROG.stage('host', step='the universal host' + (' (linking the prebuilt objects)' if host_objs.is_dir() else f' (NDK {self.tools["ndk"].name})'))
+            cmd = [PY, DM / 'android/build.py', '--universal', '--out', out, '--jobs', str(self.o.jobs),
+                   '--ndk', str(self.tools['ndk']), '--play' if self.o.app else '--lib'] \
+                + (['--adrenotools'] if not prebuilt_loader() else []) \
+                + (['--use-prebuilt-objs', str(host_objs)] if host_objs.is_dir() else []) \
+                + ([] if self.o.debug else ['--release'])
+        nsp.run(cmd, self.logs / 'android_host.log', env=self.env)
+        if not self.so.is_file(): raise BuildError(f'build.py --universal made no {self.so}')
+        out.mkdir(parents=True, exist_ok=True); stamp.write_text(key + '\n')
+        PROG.end(f'{self.so.stat().st_size / 2**20:.1f} MB (one host for every game)')
 
     def apk(self):
         if self.o.app:   # the app's mode: the pack is the only artifact, the app runs the game itself
@@ -1222,14 +1332,26 @@ class PhonePort(pipeline.Port):
             # 档案随包走：构建这份宿主实际用的**整个档案目录**（实验性是派生/扩容后的副本，含
             # shader_map 等数据表——指纹按目录整体计算，缺文件会让重建误判漂移）写进包内
             # profile/<title ID>/，重建运行库时它是第一候选——导出、导入与 PC 的包因此自给自足。
-            for src in sorted(self.g.dir.iterdir()):
-                if src.is_file():
-                    files[f'profile/{self.g.id}/{src.name}'] = src
+            # A universal pack carries no profile: its constants are the pack's game.cfg (below).
+            if not self.o.universal:
+                for src in sorted(self.g.dir.iterdir()):
+                    if src.is_file():
+                        files[f'profile/{self.g.id}/{src.name}'] = src
             if theme := self.theme_files(): files.update(theme)
             if src := self.icon_png(): icon = 'icon.png'; files[icon] = src
             for d in self.drivers(): files[f'drivers/{d.name}'] = d
             if self.drivers(): drivers = sorted({f'drivers/{d.name}' for d in self.drivers()})
+        game_cfg = None
+        if self.o.universal:
+            # The deductions, refined by the rewrite (provisional_prep / refine_after_rewrite updated the scratch profile),
+            # stated for the universal host. A missing required deduction is a porter bug: say so instead of shipping it.
+            try:
+                game_cfg = universal.game_cfg(universal.rows_of(self.g), getattr(self, 'universal_graphics', None))
+            except ValueError as e:
+                raise BuildError(str(e)) from e
+            say('game.cfg: the deduced constants travel in the pack (no profile); the host logs each one it applies')
         man = datapack.build(dst, profile=self.ap, version=self.pkg_ver, display=self.display, patched=self.patched, romfs=romfs, romfs_at=romfs_at, shaders=self.dmsv,
+                             game_cfg=game_cfg,
                              aoc=self.aoc, sysdata=self.sysdata, language=self.lang, languages=getattr(self, 'languages', ()), package=self.package, env=self.fps_env + font_env + zenv + self.texture_env() + (['DM_VK_MT_REPLAY=1'] if self.o.mt_replay else [])                             + (['DM_MENU_BUTTON=0'] if self.o.no_menu_button else [])
                              + ([f'DM_VK_DRIVER={driver_lib_name(self.o.vulkan_driver)}'] if self.o.vulkan_driver else []), settings=TOUCH_SETTINGS if self.o.touch else None,
                              files=files, text=self.lists(), icon=icon, drivers=drivers, profile_h=getattr(self, 'profile_h', None),

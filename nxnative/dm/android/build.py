@@ -14,8 +14,9 @@ import host_objs   # the precompiled host objects (jugar-sin-portear, Fase 1): t
 DM = Path(__file__).resolve().parent.parent          # dm/
 ap = argparse.ArgumentParser()
 ap.add_argument('--game', default='')
+ap.add_argument('--universal', action='store_true', help='the universal host: one libdmhost.so for every game, built with neutral profile defaults (dm/host/dm_game_cfg.h); each pack\'s game.cfg states its game\'s constants at run time. No --game: there is no profile')
 ap.add_argument('--prebuilt-objs', default='', help='compile only the profile-independent objects (the host the phone links per game) into <dir>/<fingerprint>/obj/*.o with host-objs.json; --game is the stub profile the headers are generated from')
-ap.add_argument('--use-prebuilt-objs', default='', help='link with the prebuilt objects in <dir> (built by --prebuilt-objs): compile only the 19 per-game sources and link them with the objects; when the objects do not match the current inputs, fall back to the full build instead of failing')
+ap.add_argument('--use-prebuilt-objs', default='', help='link with the prebuilt objects in <dir> (built by --prebuilt-objs): compile only the 17 per-game sources and link them with the objects; when the objects do not match the current inputs, fall back to the full build instead of failing')
 ap.add_argument('--ndk', default=os.environ.get('ANDROID_NDK_HOME') or str(DM.parent.parent / 'tools/android-ndk-r27c'))
 ap.add_argument('--out')
 ap.add_argument('--api', default='31')
@@ -37,14 +38,17 @@ if a.prebuilt_objs:
     if a.gfx != 'vk': sys.exit('--prebuilt-objs covers the Vulkan form only (the null form has its own per-game set)')
     if a.os != 'android': sys.exit('--prebuilt-objs is the Android host only')
     a.release = True   # no -g: debug info records the generated header's path, so the objects would differ per game
-    if not a.game: ap.error('--prebuilt-objs needs --game <title ID>: the stub profile the headers are generated from (there is no default game)')
+    if not a.game and not a.universal: ap.error('--prebuilt-objs needs --game <title ID> (the stub profile the headers are generated from) or --universal (the neutral defaults)')
 if a.use_prebuilt_objs:
     # the consumer of --prebuilt-objs: one builds the objects, the other
     # links them -- never both in one run
     if a.prebuilt_objs: ap.error('--use-prebuilt-objs and --prebuilt-objs are exclusive: one builds the objects, the other links them')
     if a.gfx != 'vk': sys.exit('--use-prebuilt-objs covers the Vulkan form only (the null form has its own per-game set)')
     if a.os != 'android': sys.exit('--use-prebuilt-objs is the Android host only')
-if not a.game: ap.error('--game <title ID> is required')
+if a.universal:
+    if a.game and a.game != 'universal': ap.error('--universal builds the one host for every game: no --game with it')
+    a.game = 'universal'   # the neutral profile synthesized below; gen/universal/ holds its headers, as a game's folder does
+if not a.game: ap.error('--game <title ID> is required (or --universal: the one host for every game)')
 if not (a.exe or a.lib or a.play): a.exe = a.lib = True
 
 import platform as _pf, shutil as _sh, stat as _st0
@@ -147,10 +151,25 @@ out = Path(a.out) if a.out else DM / 'android/out' / (a.game + ('-release' if a.
 DBG = [] if a.release else ['-g']
 obj = out / 'obj'; gen = out / 'gen'; obj.mkdir(parents=True, exist_ok=True); (gen / a.game).mkdir(parents=True, exist_ok=True)
 
-# the game profile header, as the Makefile makes it
-subprocess.run([sys.executable, str(DM / 'games/game.py'), 'header', a.game, str(gen / a.game / 'game_profile.h')], check=True)
+# the game profile header, as the Makefile makes it. The universal host's profile is synthesized here, neutral: only the keys
+# game.py requires, at the values a typical game takes (main + sdk, the 5 GB partition of the profiles' Mario), every other
+# key at game.py's own default -- a pack's game.cfg overrides them at run time (dm/host/dm_game_cfg.c), so these are the
+# fallbacks a key the pack does not state keeps, never a game's own constants.
+_hdr_env = None
+if a.universal:
+    _prof = gen / 'universal-profile' / 'universal'; _prof.mkdir(parents=True, exist_ok=True)
+    (_prof / 'game.tsv').write_text(
+        '# The universal host\'s neutral defaults (build.py --universal): no game, no profile. A pack\'s game.cfg states the\n'
+        '# game\'s constants at run time; these are only what a key the pack does not state keeps.\n'
+        'title_id\t0000000000000000\nprogram_id\t0000000000000000\nname\tUniversal\n'
+        'build\tv0\t1.0.0\tmain=' + '0' * 40 + '\n'
+        'modules\tmain sdk\nromfs_marker\t\n'
+        'mem_reserve\t0x140000000\nmem_alias\t0xb8000000\nmem_stack\t0x10000000\napp_pool\t0xcd500000\n', encoding='utf-8')
+    (_prof / 'android.tsv').write_text('status\texperimental\n', encoding='utf-8')   # the default gamepad layout, no moves
+    _hdr_env = dict(os.environ, DM_GAMES_DIR=str(gen / 'universal-profile'), DM_GAMES_FIRST='1')
+subprocess.run([sys.executable, str(DM / 'games/game.py'), 'header', a.game, str(gen / a.game / 'game_profile.h')], check=True, env=_hdr_env)
 # and its Android keys (android.tsv): the on-screen gamepad's layout
-subprocess.run([sys.executable, str(DM / 'android/tools/android_profile.py'), 'header', a.game, str(gen / a.game / 'android_profile.h')], check=True)
+subprocess.run([sys.executable, str(DM / 'android/tools/android_profile.py'), 'header', a.game, str(gen / a.game / 'android_profile.h')], check=True, env=_hdr_env)
 # the settings registry's names (nxnative/dm/settings.tsv) for dm_settings.c: a setting outside it is logged as a typo
 def _settings_names():
     names = sorted(l.split('\t', 1)[0] for l in (DM / 'settings.tsv').read_text(encoding='utf-8').splitlines() if l.startswith('DM_'))
@@ -427,9 +446,9 @@ def _try_use_prebuilt(prebuilt_dir):
     return (manifest, fp_dir), ''
 
 if a.prebuilt_objs:
-    # the profile-independent objects only: the core minus the 19 per-game
+    # the profile-independent objects only: the core minus the 17 per-game
     # sources, plus the third-party encoders (their own flags, no profile
-    # headers at all). The phone links these with the 19 it compiles per
+    # headers at all). The phone links these with the 17 it compiles per
     # game (Fase 2); nothing is linked here, and a failure stops the run:
     # the objects must be complete, --keep-going does not apply.
     generic_core = [s for s in FILES if s.relative_to(DM).as_posix() not in host_objs.PER_GAME_SOURCES]

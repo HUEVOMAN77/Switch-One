@@ -127,6 +127,9 @@ def windows_text(header):
 
 def check_profile(package, manifest, title_id):
     """Refuses (BuildError) a port not made from this checkout's profile of title_id: its version unregistered, or its profile header's hash absent or another (a header that lacks only ADDED_DEFINES at their off value is accepted). A port made on Windows before game.py wrote the header as bytes hashed the same header with CRLF newlines (still UTF-8), and that form is accepted too."""
+    if manifest.get('universal'):
+        raise BuildError(f'{package}: a universal pack (no profile; the host is the universal one and the constants are its game.cfg): '
+                         f'update the app, or make the universal pack again from the game files')
     sys.path.insert(0, str(DM / 'games'))
     try: import game
     finally: sys.path.pop(0)

@@ -98,6 +98,26 @@ def write_marker(target: Path, marker: dict):
     os.replace(pending, target)
 
 
+def universal_build_args(output: Path, jobs=None) -> list[str]:
+    """build.py's command line for the universal host (build.py --universal): the same shapes as build_args, with no game:
+    one libdmhost.so for every universal pack, its constants in each pack's game.cfg."""
+    jobs = jobs or os.cpu_count() or 8
+    if os.environ.get('NX2A_HOST_OS') == 'linux':
+        return [sys.executable, str(DM / 'android/build.py'), '--universal', '--out', str(output), '--jobs', str(jobs),
+                '--os', 'linux', '--gfx', 'vk', '--exe', '--release']
+    ndk, _ = toolchain.find_ndk(config.load())
+    if ndk is None:
+        raise ValueError('The Android compiler is unavailable. Prepare the environment and retry.')
+    args = [sys.executable, str(DM / 'android/build.py'), '--universal',
+            '--ndk', str(ndk), '--out', str(output), '--play', '--release', '--jobs', str(jobs)]
+    host_objs = DM.parent.parent / 'host-objs'
+    if host_objs.is_dir():
+        args += ['--use-prebuilt-objs', str(host_objs)]
+    if not all((DM.parent.parent / 'tools' / 'adrenotools' / name).is_file() for name in HOOKS):
+        args.append('--adrenotools')
+    return args
+
+
 def build_args(title_id: str, output: Path, jobs=None) -> list[str]:
     """build.py's command line for the rebuilt runtime. The launcher's line (NX2A_HOST_OS=linux)
     builds the pack's Linux ELF — the very same command a full port builds its host with
@@ -206,8 +226,9 @@ def rebuild(pack, *, jobs=None, emit=print):
     title_id = manifest.get('title_id', '')
     if not isinstance(title_id, str) or not re.fullmatch(r'[0-9A-Fa-f]{16}', title_id):
         raise ValueError('Invalid game identity. Port the game again from its original files.')
-    profile, _found = find_profile(pack, title_id)
-    if profile is None:
+    universal = bool(manifest.get('universal'))   # a universal pack: no profile anywhere, the runtime is the universal host
+    profile, _found = (None, False) if universal else find_profile(pack, title_id)
+    if profile is None and not universal:
         raise ValueError('No game profile for this game. Port the game again from its original files.')
     root = Path(os.environ.get('NX2A_WORK') or tempfile.gettempdir()) / 'runtime'
     root.mkdir(parents=True, exist_ok=True)
@@ -224,12 +245,16 @@ def rebuild(pack, *, jobs=None, emit=print):
             # stage_profile fills them from the build workspace or the imported profiles layer.
             profile_root = scratch / 'profile'
             staged_profile = profile_root / title_id
-            stage_profile(profile, staged_profile, title_id, pack, emit)
-            chosen = profile_fingerprint(staged_profile)
+            if universal:
+                emit('Universal pack: rebuilding the one universal host (no profile; the constants are the pack\'s game.cfg)')
+                chosen = None
+            else:
+                stage_profile(profile, staged_profile, title_id, pack, emit)
+                chosen = profile_fingerprint(staged_profile)
             output = scratch / 'host'
             android = os.environ.get('NX2A_HOST_OS') != 'linux'   # the launcher's line builds the pack's own Linux ELF
-            args = build_args(title_id, output, jobs)
-            env = dict(os.environ, DM_GAME=title_id, DM_GAMES_DIR=str(profile_root), DM_GAMES_FIRST='1')
+            args = universal_build_args(output, jobs) if universal else build_args(title_id, output, jobs)
+            env = dict(os.environ) if universal else dict(os.environ, DM_GAME=title_id, DM_GAMES_DIR=str(profile_root), DM_GAMES_FIRST='1')
             tc_lib = toolchain.toolchain_lib_dirs()
             if tc_lib: env['LD_LIBRARY_PATH'] = str(tc_lib[0]) + os.pathsep + env.get('LD_LIBRARY_PATH', '')
             emit('Building the player runtime')
@@ -272,8 +297,8 @@ def rebuild(pack, *, jobs=None, emit=print):
                 write_marker(target / 'build.json', build_marker(chosen, romfs))
                 manifest.pop('host', None)
                 manifest.pop('host_front', None)
-                manifest['profile_h'] = chosen
-                embed_profile(pack, title_id, staged_profile)
+                if universal: manifest.pop('profile_h', None)
+                else: manifest['profile_h'] = chosen; embed_profile(pack, title_id, staged_profile)
             elif android:
                 # No runtimes folder given (the desktop tool, the upstream engine): the runtime lives in
                 # the pack's own places, the way it always has. The hooks go in first and the host last
@@ -283,9 +308,10 @@ def rebuild(pack, *, jobs=None, emit=print):
                     install(stage / name, pack / HOOK_DIR / name)
                 install(stage / 'libdmhost.so', pack / HOST)
                 manifest['host'] = HOST
-                manifest['profile_h'] = chosen   # the profile this runtime was built from (a pack without one gets it now)
+                if universal: manifest.pop('profile_h', None)
+                else: manifest['profile_h'] = chosen   # the profile this runtime was built from (a pack without one gets it now)
                 manifest.pop('host_front', None)
-                embed_profile(pack, title_id, staged_profile)
+                if not universal: embed_profile(pack, title_id, staged_profile)
             else:
                 # The launcher's line: the runtime is the pack's own executable (the manifest's 'exe',
                 # the file the launcher looks for with its exec bit) and nothing else — Linux runs the
@@ -297,8 +323,8 @@ def rebuild(pack, *, jobs=None, emit=print):
                 manifest.pop('host', None)
                 manifest.pop('host_front', None)
                 manifest['exe'] = 'host/dmhost'
-                manifest['profile_h'] = chosen
-                embed_profile(pack, title_id, staged_profile)
+                if universal: manifest.pop('profile_h', None)
+                else: manifest['profile_h'] = chosen; embed_profile(pack, title_id, staged_profile)
             pending = stage / 'manifest.json'
             with pending.open('w', encoding='utf-8') as stream:
                 json.dump(manifest, stream, indent=2)

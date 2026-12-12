@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Traducción a español latino neutro (ustedes, sin vosotros, sin vos).
-     Total: 1606 cadenas (1606 en inglés y 1606 en español).
+     Total: 1608 cadenas (1608 en inglés y 1608 en español).
      Fuente: android/app/src/main/res/values/strings.xml (rama arm).
      Las claves, los placeholders (%1$s / %1$d) y los escapes se
      conservaron tal como están en el original en inglés. -->
@@ -1635,6 +1635,8 @@
     <string name="autoprofile_title">Ajuste automático para este teléfono</string>
     <!-- Jugar sin portear, Fase 3: el perfil automático. -->
     <string name="autoprofile_label">Perfil automático (experimental)</string>
+    <string name="builds_universal">Jugar sin portear (beta, sin perfil)</string>
+    <string name="builds_universal_hint">La capa universal: sin perfil y sin etapa de porteo. Las constantes deducidas de los archivos del juego viajan en el paquete y el único host universal carga el juego. Los shaders todavía no se traducen, así que la imagen puede quedar negra: el registro dice qué pide el juego y qué falta.</string>
     <string name="autoprofile_game_hint">Este juego aún no tiene perfil, así que el port encuesta sus archivos y adivina uno. Puede que no arranque: el primer arranque dice qué probar después.</string>
     <string name="autoprofile_guesses">Lo que encontró la encuesta</string>
     <string name="autoprofile_guesses_modules">Módulos cargados: %1$s</string>

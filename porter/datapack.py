@@ -6,6 +6,7 @@
 #   shaders.dmsv   the Vulkan shaders (dm/android/tools/shader_vk.py)
 #   nintendo_ext.ttf  the button-icon font, the stand-in for the Nintendo extension shared font (dm/tools/make_ext_font.py; env.txt's DM_SHARED_FONT_EXT)
 #   standard.ttf   the player's font for the system's shared fonts, with --shared-font (env.txt's DM_SHARED_FONT)
+#   game.cfg       a universal pack only: the constants deduced from the game files (porter/universal.py), which the one universal host applies at launch (dm/host/dm_game_cfg.c)
 #   env.txt        host switches: the game language, the DLC folder, the profile's env rows, then the port's (--fps60, --mt-replay, --no-menu-button); on the device the installer adds its
 #                  DM_ROMFS row after them when the app reads its RomFS from another folder (porter/install.py, --romfs-at): that is a fact of one device, not of the pack
 #   settings.txt   the pause menu's first-launch defaults (the profile's setting rows, then the port's: --touch); the installer never replaces the player's own
@@ -76,7 +77,7 @@ def romfs_sizes(d):   # {path in the RomFS: size} of the pack in d, '/'-separate
 
 
 def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, sysdata=None, language='en-US', languages=(), package=None, env=(), settings=None, files=None, text=None,
-          icon=None, drivers=None, profile_h=None, pack_base=None, romfs_at=None, exe=None, progress=None):
+          icon=None, drivers=None, profile_h=None, pack_base=None, romfs_at=None, exe=None, progress=None, game_cfg=None):
     """Write the pack to dst (replacing it). profile: the AndroidProfile; package: the app's, when not the profile's; env: more env.txt rows, after the profile's; settings: settings.txt values over the profile's;
     languages: supported Switch language codes from the NACP when language is 'system';
     files: {name in the pack: source} (the 60 fps memory writes, fpslock.tsv; the button-icon font; subfolders for the app's mode: host/, drivers/, overlay/, icon.png);
@@ -84,6 +85,7 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     pack_base: where the pack lives on the device (the app's mode carries it in its own folder; else the app's files folder); profile_h: sha256 of the game_profile.h the host was built with (porter host);
     romfs_at: a folder on the device that holds the game's RomFS (the app's mode: the build folder's own RomFS). The pack does not carry the RomFS then: its env.txt says where the host reads it from,
     and the manifest says the same, so the app knows the pack needs that folder.
+    game_cfg: a universal pack's game.cfg text (porter/universal.py); the manifest then says universal, and no profile travels.
     Returns the manifest"""
     package = package or profile.package
     if romfs_at: romfs = None   # the RomFS is read from that folder, not from the pack
@@ -132,6 +134,7 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     if bad := settings_registry.check_env(rows, ('profile', 'porter'), 'env.txt '): raise ValueError('; '.join(bad))   # nxnative/dm/settings.tsv
     (tmp / 'env.txt').write_text('\n'.join(rows) + '\n', encoding='utf-8', newline='\n')
     if sets := {**profile.settings, **(settings or {})}: (tmp / 'settings.txt').write_text(''.join(f'{k}={v}\n' for k, v in sets.items()), encoding='utf-8', newline='\n')
+    if game_cfg: (tmp / 'game.cfg').write_text(game_cfg, encoding='utf-8', newline='\n')
     # The manifest says what the pack is: the game's identity, its version, what it needs. The rest is read where it
     # belongs: the profile (status / graphics / lan — the pack carries it in profile/<title id>/), the runtime's own
     # folder (the host: runtimes/<title id>/libdmhost.so, or host/libdmhost.so inside the pack), and the runtime's
@@ -143,6 +146,7 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     if drivers: man['drivers'] = list(drivers)
     if exe: man['exe'] = exe   # the Linux line's own executable in the pack (host/dmhost), which the launcher runs
     if profile_h: man['profile_h'] = profile_h
+    if game_cfg: man['universal'] = True   # no profile, no profile_h: the host is the universal one, the constants are game.cfg
     if parts := {p: k for p in SEEDABLE if (k := part_key(tmp, p))}: man['parts'] = parts   # the content keys install's seeding compares
     (tmp / MANIFEST).write_text(json.dumps(man, indent=2), encoding='utf-8')
     # the exported saves (the player's backups) are not the build's own: the pack is rebuilt whole, so they are put aside and put back

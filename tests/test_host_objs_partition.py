@@ -1,8 +1,9 @@
 # Ruta en el repo: tests/test_host_objs_partition.py
 # The host's precompiled objects (jugar-sin-portear, Fase 1): the partition of
-# the Android --play build into 19 per-game sources and 212 generic ones.
+# the Android --play build into 17 per-game sources and 215 generic ones.
 # A source is per-game when it, or anything it includes, USES a profile macro
-# (DM_GAME_* / DM_AOV_*); a #define of one is not a use, and the generated
+# (DM_GAME_* / DM_AOV_*); a #define or #undef of one is not a use (dm_game_cfg.h
+# undefines each macro and redefines it as a dm_cfg read, in every TU), and the generated
 # headers (game_profile.h, android_profile.h) only define them. The text
 # analysis runs everywhere (no NDK, no network); the object comparison needs
 # NDK r27c and skips without it (python -m unittest discover tests).
@@ -33,10 +34,10 @@ GAME_B = '010015100B514000'             # Super Mario Bros. Wonder
 EXPECTED_PER_GAME = frozenset({
     'android/front_android.c', 'android/gfx_vk_core.c', 'android/gfx_vk_exec.c',
     'android/gfx_vk_present.c', 'android/gfx_vk_tex.c', 'android/jni_android.c',
-    'android/overlay_theme.c', 'gfx/nvn/hle_nvn.c', 'host/dm_pacing.c',
-    'host/hle_fpslock.c', 'host/hle_fs.c', 'host/hle_oe.c', 'host/hle_os.c',
-    'host/hle_sdk16.c', 'host/hle_socket.c', 'host/hle_svc.c', 'host/hle_thread.c',
-    'host/hle_uemalloc.c', 'host/main.c',
+    'android/overlay_theme.c', 'gfx/nvn/hle_nvn.c', 'host/dm_game_cfg.c', 'host/dm_pacing.c',
+    'host/hle_fs.c', 'host/hle_oe.c', 'host/hle_os.c',
+    'host/hle_socket.c', 'host/hle_svc.c', 'host/hle_thread.c',
+    'host/main.c',
 })
 
 # the -I dirs build.py passes (INC), in order; the generated headers' dir is
@@ -53,7 +54,7 @@ VENDOR_DIRS = [DM / 'third_party' / 'etcpak', DM / 'third_party' / 'astcenc',
 
 _INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
 _MACRO = re.compile(r'\b(?:DM_GAME_[A-Z0-9_]+|DM_AOV_[A-Z0-9_]+)\b')
-_DEFINE = re.compile(r'^\s*#\s*define\s+(?:DM_GAME_[A-Z0-9_]+|DM_AOV_[A-Z0-9_]+)\b', re.M)
+_DEFINE = re.compile(r'^\s*#\s*(?:define|undef)\s+(?:DM_GAME_[A-Z0-9_]+|DM_AOV_[A-Z0-9_]+)\b', re.M)
 _SDL3_INCLUDE = re.compile(r'#\s*include\s*<SDL3/')
 _SPV_INCLUDE = re.compile(r'#\s*include\s*"([^"]+\.spv\.h)"')
 _GENERATED = {'game_profile.h', 'android_profile.h'}   # only define the macros
@@ -113,7 +114,7 @@ def _uses_profile(source):
 
 
 def core_sources():
-    """The 86 sources of the Android --play build, as build.py lists them
+    """The 87 sources of the Android --play build, as build.py lists them
     (host, gfx, the three .S files, the Android port files, jni_android.c)."""
     host = [p for p in sorted(DM.glob('host/*.c')) if p.name != 'hle_movie_avc.c']
     gfx = sorted(DM.glob('gfx/*.c')) + sorted(DM.glob('gfx/nvn/*.c')) + sorted(DM.glob('gfx/tex/*.c'))
@@ -137,7 +138,7 @@ def _macro_use_in(text):
 
 class PartitionAnalysisTests(unittest.TestCase):
     def test_partition_matches_fase0(self):
-        """The text analysis finds exactly the 19 per-game sources of Fase 0
+        """The text analysis finds exactly the 17 per-game sources of Fase 0
         §1.4 as corrected in Fase 1, and build.py's PER_GAME_SOURCES says the same."""
         per_game, generic = set(), []
         for source in core_sources():
@@ -147,10 +148,10 @@ class PartitionAnalysisTests(unittest.TestCase):
                 per_game.add(source.relative_to(DM).as_posix())
             else:
                 generic.append(source)
-        self.assertEqual(len(core_sources()), 86, 'the --play build must stay 86 sources')
+        self.assertEqual(len(core_sources()), 87, 'the --play build must stay 87 sources')
         self.assertEqual(per_game, EXPECTED_PER_GAME,
                          f'per-game set moved: extra {sorted(per_game - EXPECTED_PER_GAME)}, missing {sorted(EXPECTED_PER_GAME - per_game)}')
-        self.assertEqual(len(generic), 67)
+        self.assertEqual(len(generic), 70)
         self.assertEqual(host_objs.PER_GAME_SOURCES, EXPECTED_PER_GAME,
                          'build.py must compile exactly the analysed per-game set on the phone')
 
@@ -293,7 +294,7 @@ def run_prebuilt(ndk, game, dest):
 
 
 class PartitionObjectsTests(unittest.TestCase):
-    """The 67 core objects compiled with two real profiles are byte-identical:
+    """The 70 core objects compiled with two real profiles are byte-identical:
     the same .o serves both games (the partition is real, not just text)."""
 
     @classmethod

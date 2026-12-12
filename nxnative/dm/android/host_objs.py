@@ -5,14 +5,21 @@
 #   (the partition test); packaging/android-apk/build_assets.py --host-objs
 #   (the packer, which only copies what this manifest lists).
 # The partition comes from Fase 0 (jugar-sin-portear/fase0/NOTAS.md §1.4-1.5),
-# corrected in Fase 1 (tests/test_host_objs_partition.py): of the 86 sources
-# of the --play build, 19 USE a profile macro (DM_GAME_* / DM_AOV_*) in their
-# translation unit; the other 67 include the profile headers but use nothing
+# corrected in Fase 1 (tests/test_host_objs_partition.py): of the 87 sources
+# of the --play build, 17 USE a profile macro (DM_GAME_* / DM_AOV_*) in their
+# translation unit; the other 70 include the profile headers but use nothing
 # from them, so their objects are identical for every game (release build: no
 # -g, whose DWARF records the generated header's path). Fase 0 said 18: it
 # missed android/gfx_vk_exec.c, whose .inc files use DM_GAME_TEX_DYN_SLOTS,
 # DM_GAME_TBUF_2D_ROW, DM_GAME_ORDER_KEEP and DM_GAME_RENDER_COND -- and those
-# four are on in real profiles, so the object differs per game.
+# four are on in real profiles, so the object differs per game. The universal
+# layer's Fase 1 made the constants run-time reads (dm/host/dm_game_cfg.h) and
+# added host/dm_game_cfg.c, which captures the compiled defaults: it is a
+# per-game source. Three former per-game sources (hle_fpslock.c, hle_sdk16.c,
+# hle_uemalloc.c) now read only dm_cfg, so the partition test moved them to
+# the generic set. The other 16 stay per-game for now -- their objects may
+# already be profile-independent, but moving them is its own change, proven
+# by the partition test, not assumed here.
 # The ~145 third-party sources (VPX, ZSTD, ETCPAK, ASTCENC) take their own
 # flags without the profile headers at all, so they are generic too.
 import hashlib
@@ -34,8 +41,9 @@ MANIFEST_FORMAT = 1
 MANIFEST_NAME = 'host-objs.json'
 
 # The per-game sources, relative to nxnative/dm (posix paths): the 19 of
-# Fase 0 §1.4 as corrected in Fase 1 (gfx_vk_exec.c added). Everything else
-# in the --play build is generic.
+# Fase 0 §1.4 as corrected in Fase 1 (gfx_vk_exec.c added), plus
+# host/dm_game_cfg.c (the compiled defaults), minus the three that now read
+# only dm_cfg. Everything else in the --play build is generic.
 PER_GAME_SOURCES = frozenset({
     'android/front_android.c',
     'android/gfx_vk_core.c',
@@ -45,16 +53,14 @@ PER_GAME_SOURCES = frozenset({
     'android/jni_android.c',
     'android/overlay_theme.c',
     'gfx/nvn/hle_nvn.c',
+    'host/dm_game_cfg.c',
     'host/dm_pacing.c',
-    'host/hle_fpslock.c',
     'host/hle_fs.c',
     'host/hle_oe.c',
     'host/hle_os.c',
-    'host/hle_sdk16.c',
     'host/hle_socket.c',
     'host/hle_svc.c',
     'host/hle_thread.c',
-    'host/hle_uemalloc.c',
     'host/main.c',
 })
 

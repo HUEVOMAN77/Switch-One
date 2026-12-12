@@ -2,7 +2,9 @@
 // main+0x404bc6c) and npns (push notifications). The SDK's client code connects through sm (an abort in sm::Initialize under InitializeHipcServiceResolution, from main+0x5b8198) and talks
 // HIPC through svcSendSyncRequest; the host has neither. It hands out sessions of its own instead and answers each request in the message buffer, for the services listed in sf_served:
 // success, the output data zeroed, no objects or handles. For olsc that reads as "backup off for every user", so the game leaves the settings alone (main+0x2809c8c asks per user and
-// switches backup off where it is on). Any other service name is refused with a red line, as sm refuses a service that is not registered.
+// switches backup off where it is on). Any other service name gets the same safe answer -- a host session, empty success -- with a red line naming it (universal layer, Fase 1/2:
+// a game without a profile must not die at boot on a service nobody has recreated yet; the log says which service it asked for, and each command on it is logged once below).
+// A command that expects a handle or an object back receives none; if a game cannot live with that, its log names the service and the command to recreate first.
 // The SDK's own client functions are taken over where they reach the kernel (their calls inside sdk go through its PLT): the session manager's CreateNewSession runs natively on
 // DuplicateSession, and ConvertToDomainImpl on QueryPointerBufferSize and ConvertSessionToDomain. DM_SF_TRACE=1 dumps every request.
 // Bluetooth clients also connect at boot (Scarlet 4.0.0 aborts in InitializeBle without bt). bt and btm:u expose no remote devices: acquisition returns real, unsignalled
@@ -15,7 +17,7 @@
 
 #define SF_H0 0xd0000u   // session handles: outside the kernel handle table (0x1000 + slot, 4096 slots, hle_thread.c)
 #define SF_MAX 64
-static struct { char name[16]; int used, domain; unsigned seen; } g_sf[SF_MAX];
+static struct { char name[16]; int used, domain, served; unsigned seen; } g_sf[SF_MAX];   // served: in sf_served (recreated); else the safe empty answer
 static pthread_mutex_t g_sf_mu = PTHREAD_MUTEX_INITIALIZER;
 static const char *const sf_served[] = {"olsc:u", "bt", "btm:u"};
 int svc_thread(int num, uint64_t *regs);
@@ -35,6 +37,10 @@ static uint32_t sf_new(const char *name, int domain) {
     unsigned i = 0; while (i < SF_MAX && g_sf[i].used) i++;
     if (i == SF_MAX) die("sf: more than %d host service sessions", SF_MAX);
     strlcpy(g_sf[i].name, name, sizeof g_sf[i].name); g_sf[i].used = 1; g_sf[i].domain = domain; g_sf[i].seen = 0;
+    g_sf[i].served = 0;
+    for (size_t k = 0; k < sizeof sf_served / sizeof *sf_served; k++)
+        if (!strcmp(g_sf[i].name, sf_served[k])) g_sf[i].served = 1;
+    if (!strcmp(g_sf[i].name, "btm:core")) g_sf[i].served = 1;   // btm:u's child object, answered below
     pthread_mutex_unlock(&g_sf_mu);
     return SF_H0 + i;
 }
@@ -45,8 +51,11 @@ HLE_FORCE("_ZN2nn2sf4hipc20ConnectToHipcServiceEPNS_3svc6HandleEPKc", "connect t
           uint32_t *out, const char *name) {
     for (size_t k = 0; k < sizeof sf_served / sizeof *sf_served; k++)
         if (!strncmp(name, sf_served[k], 8)) { *out = sf_new(sf_served[k], 0); LOG("sf: %s → host session %#x", sf_served[k], *out); return RES_OK; }
-    LOG("[RED] sf: the game connects to service %.8s itself, which the host does not serve", name);
-    return 0xe15u;   // sm ResultNotRegistered
+    // Not recreated yet: the safe answer (a host session; every command empty success, logged once) instead of sm's refusal,
+    // so the game keeps loading and the log names the missing service. The name is the game's own, whole, not sm's 8 bytes.
+    *out = sf_new(name, 0);
+    LOG("[RED] sf: the game connects to service %s itself, which the host does not serve yet; answering with safe empty responses so it can continue (host session %#x)", name, *out);
+    return RES_OK;
 }
 HLE_FORCE("_ZN2nn2sf4hipc24CloseClientSessionHandleENS_3svc6HandleE", "close a session (kernel handle) → the host session", void, h_sf_Close, uint32_t h) {
     int i = sf_slot(h);
@@ -114,7 +123,8 @@ HLE_FORCE("_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm", "send a request 
         default: result = RES_FAIL; break;   // cannot connect, pair or configure a device that is absent
         }
     }
-    if (first || trace) LOG("sf: %s object %u command %u (%u data words in): result %#x, handle %#x, child %u", g_sf[i].name, obj, cmd, ndw, result, handle, child);
+    if (first || trace) LOG("sf: %s%s object %u command %u (%u data words in): result %#x, handle %#x, child %u",
+                            g_sf[i].name, g_sf[i].served ? "" : " (not served: safe empty answer)", obj, cmd, ndw, result, handle, child);
     // The response: no special header and no descriptors, so the data words start at +8 and the CMIF part at +0x10; everything after the headers up to the buffer's end reads as zero
     size_t end = size < 0x1000 ? size : 0x1000;
     memset(base, 0, end);

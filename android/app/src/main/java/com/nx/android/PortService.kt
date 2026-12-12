@@ -60,6 +60,7 @@ class PortService : Service() {
         const val DAMAGED = "damaged"
         const val TEX = "tex"
         const val VKD = "vulkanDriver"
+        const val UNI = "universal"
         const val PACK_DIR = "packDir"
         // The Intent's extras: the port's parameters, handed over from the UI to the service
         // Intent 的 extra：移植的参数，从界面交到服务手里
@@ -77,6 +78,7 @@ class PortService : Service() {
             allowDamaged: Boolean = false,
             textureTranscode: Boolean = false,
             vulkanDriver: String = "",
+            universal: Boolean = false,
         ) {
             val i = Intent(ctx, PortService::class.java)
                 .setAction(ACTION_START)
@@ -90,6 +92,7 @@ class PortService : Service() {
             if (allowDamaged) i.putExtra(DAMAGED, true)
             if (textureTranscode) i.putExtra(TEX, true)
             if (vulkanDriver.isNotBlank()) i.putExtra(VKD, vulkanDriver)
+            if (universal) i.putExtra(UNI, true)
             if (!packDir.isNullOrBlank()) i.putExtra(PACK_DIR, packDir)
             ContextCompat.startForegroundService(ctx, i)
         }
@@ -205,6 +208,7 @@ class PortService : Service() {
                 intent.getBooleanExtra(DAMAGED, false),
                 intent.getBooleanExtra(TEX, false),
                 intent.getStringExtra(VKD) ?: "",
+                intent.getBooleanExtra(UNI, false),
             ) {
                 handler.post {
                     if (runner === taskRunner) {

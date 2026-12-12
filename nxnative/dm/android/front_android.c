@@ -1784,7 +1784,7 @@ static void log_build_line(int sdk) {
     const char *kind = "debug";
 #endif
     LOG("nx2android %s (%s, from %s), %s host, game %s | device %s %s (%s), SoC %s (%s), Android %s (API %d), build %s, kernel %s, memory %.1f GB",
-        DM_BUILD_VERSION, DM_BUILD_DESCRIBE, DM_BUILD_FROM, kind, DM_GAME_ID,
+        DM_BUILD_VERSION, DM_BUILD_DESCRIBE, DM_BUILD_FROM, kind, getenv("DM_GAME_ID") ? getenv("DM_GAME_ID") : DM_GAME_ID,   // the shell's title ID: on the universal host the compiled one is only the neutral default
         prop("ro.product.manufacturer", mf), prop("ro.product.model", md), prop("ro.product.device", dv), prop("ro.soc.model", soc), prop("ro.board.platform", plat),
         prop("ro.build.version.release", rel), sdk, prop("ro.build.display.id", rom), u.release, pages > 0 && psz > 0 ? (double)pages * psz / (1 << 30) : 0.0);
 }
@@ -1928,6 +1928,7 @@ int dm_front_boot(const char *root, const char *internal, int32_t dpi, int32_t s
     snprintf(p, sizeof p, "%s/temp", internal); mkdir(p, 0700); setenv("DM_TEMP", p, 0);
     snprintf(p, sizeof p, "%s/shaders.dmsv", g_root); setenv("DM_VK_SHADERS", p, 0);
     snprintf(p, sizeof p, "%s/env.txt", g_root); env_file(p);
+    dm_game_cfg_load(g_root);   // the pack's game.cfg over the compiled profile constants (universal host: no profile, the file is the constants)
     // 上游一包一游戏，存档平铺在 internal；手机的一个进程装多个游戏，按 DM_GAME_ID（壳从启动参数设置，
     // 旧包的 env.txt 也可能带）分开——旧前端的布局，玩家的既有存档就在这些子目录里
     { const char *gid = getenv("DM_GAME_ID"); char sub[80] = "", q[800];

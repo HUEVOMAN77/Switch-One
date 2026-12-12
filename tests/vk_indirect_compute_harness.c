@@ -9,6 +9,7 @@
 #define LOG(...) do { if (0) fprintf(stderr, __VA_ARGS__); } while (0)
 #define die(...) abort()
 #define DM_GAME_TEX_DYN_SLOTS 0
+#define DM_GAME_TBUF_2D_ROW 0   // the profile constant, a dm_cfg read in the host (dm/host/dm_game_cfg.h); off here
 #define gettid() 0
 #define NSLOT 2
 #define MAIN_CBS 4

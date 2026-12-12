@@ -37,10 +37,11 @@ class PortRunner(
         allowDamaged: Boolean = false,
         textureTranscode: Boolean = false,
         vulkanDriver: String = "",
+        universal: Boolean = false,
         onEnd: () -> Unit,
     ): Thread {
         val args = portArgs(gameFile, keys, touch, fps60, experimental, aliasHeadroom,
-            sharedFont, firmware, mtReplay, lowMem, allowDamaged, textureTranscode, vulkanDriver)
+            sharedFont, firmware, mtReplay, lowMem, allowDamaged, textureTranscode, vulkanDriver, universal)
         // A file in a netdisk's folder is not there yet in its middle: the port would read it as a broken dump
         GameSource.cloudFolder(gameFile)?.let { onLine(s(R.string.runner_cloud_folder, it)) }
         return start(args, { onEnd() }, if (packDir.isNullOrBlank()) emptyMap() else mapOf("NX2A_PACK_DIR" to packDir))
@@ -71,11 +72,14 @@ class PortRunner(
                      experimental: Boolean, aliasHeadroom: Int,
                      sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
                      lowMem: Boolean = false, allowDamaged: Boolean = false,
-                     textureTranscode: Boolean = false, vulkanDriver: String = ""): List<String> {
+                     textureTranscode: Boolean = false, vulkanDriver: String = "",
+                     universal: Boolean = false): List<String> {
             val args = mutableListOf("-m", "porter.phone_cli", "port", gameFile, "-k", keys, "--progress", "json", "--app")
             if (touch) args += "--touch"
             if (fps60) args += "--fps60"
-            if (experimental) args += "--experimental"
+            // La capa universal (Fase 1): sin perfil; el experimental no aplica (no hay perfil provisional que adivinar)
+            if (universal) args += "--universal"
+            else if (experimental) args += "--experimental"
             if (aliasHeadroom >= 0) args += listOf("--alias-headroom", aliasHeadroom.toString())
             if (sharedFont.isNotBlank()) args += listOf("--shared-font", sharedFont.trim())
             if (firmware.isNotBlank()) args += listOf("--firmware", firmware.trim())

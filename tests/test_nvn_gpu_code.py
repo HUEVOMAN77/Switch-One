@@ -31,6 +31,7 @@ typedef unsigned NVNdeviceInfo;
 #define LOG(...) ((void)0)
 #define OLOG(...) ((void)0)
 static int sdk, compiler_major, compiler_minor;
+static struct { int nvn_api_major, nvn_api_minor; } dm_cfg = { -1, -1 };   // no profile device_api (dm/host/dm_game_cfg.h)
 static int dm_sdk_major(void) { return sdk; }
 static int dm_glslc_gpu_code(int *major, int *minor) {
     *major = compiler_major; *minor = compiler_minor;

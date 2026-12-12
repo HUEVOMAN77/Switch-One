@@ -98,6 +98,8 @@ data class GameConfig(
      * vieja sin este campo se lee como Auto y el port no cambia.
      */
     val vulkanDriver: String = "",
+    /** La capa universal (Fase 1): sin perfil y sin etapa de porteo; las constantes deducidas de los archivos del juego viajan en el game.cfg del paquete y el único host universal lo carga (`--universal`). Los shaders todavía no se traducen: el registro dice qué pide el juego y qué falta. */
+    val universal: Boolean = false,
 )
 
 /**
@@ -115,11 +117,12 @@ object GameConfigJson {
         .put("lowmem", c.lowMem).put("damaged", c.allowDamaged)
         .put("tex", c.textureTranscode)
         .put("vkd", c.vulkanDriver)
+        .put("uni", c.universal)
 
     fun decode(o: JSONObject): GameConfig = GameConfig(
         o.optBoolean("touch"), o.optBoolean("fps60"), o.optBoolean("exp"), o.optInt("alias", ALIAS_AUTO),
         o.optString("font", ""), o.optBoolean("mt", false), o.optBoolean("lowmem", false), o.optBoolean("damaged", false),
-        o.optBoolean("tex", false), o.optString("vkd", ""))
+        o.optBoolean("tex", false), o.optString("vkd", ""), o.optBoolean("uni", false))
 }
 
 /** Moves filename-keyed legacy options to title IDs once the library can identify their games. */

@@ -22,25 +22,17 @@
 #include <stdatomic.h>
 
 // Slot layouts: which slots the host fills and which do nothing (up to 6; 0 ends the list); the others keep the guest's own functions
-enum { UE5, UE4_27, UE5_6 };
+// (the layout names UE5 / UE4_27 / UE5_6 are dm_game_cfg.h's: the compiled table's rows name them there)
 // The builds and their offsets are the profile's ue_malloc.tsv (dm/games/game.py writes them into game_profile.h as DM_GAME_UE_MALLOC)
 static const struct { int nslot, malloc_, try_malloc, realloc_, try_realloc, free_, quantize, get_size, nothing[6]; } k_lay[] = {
     [UE5] = { 26, 6, 7, 8, 9, 10, 11, 12, { 13, 14, 15, 19 } },      // Trim, the TLS cache setup and teardown, DumpAllocatorStats
     [UE4_27] = { 21, 3, 4, 5, 6, 7, 8, 9, { 10, 11, 12, 16 } },
     [UE5_6] = { 32, 6, 7, 8, 9, 10, 13, 14, { 15, 16, 17, 18, 19, 23 } },   // Trim, the four TLS cache calls, DumpAllocatorStats
 };
-static const struct { const char *build, *what; int layout; uint64_t obj, vtable, cut; } k_ue[] = {
-#ifdef DM_GAME_UE_MALLOC
-    DM_GAME_UE_MALLOC   // the profile's ue_malloc.tsv (dm/games/game.py)
-#else
-    { NULL }
-#endif
-};
-#ifdef DM_GAME_UE_MALLOC
-#define NUE DM_GAME_UE_MALLOC_N
-#else
-#define NUE 0
-#endif
+// The profile's rows, at run time now (dm_game_cfg.h dm_ue_malloc); the compiled table is dm_cfg's default, a universal pack
+// has none (its Unreal allocator is the game's own until a row is known -- Fase 5's one-line exceptions).
+#define k_ue (dm_cfg.ue_malloc)
+#define NUE (dm_cfg.n_ue_malloc)
 enum { NSLOT = 32 };
 
 static malloc_zone_t *g_zone;

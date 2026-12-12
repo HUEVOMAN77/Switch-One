@@ -12,10 +12,11 @@ class PortRunnerTest {
                      experimental: Boolean = false,
                      sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
                      lowMem: Boolean = false, allowDamaged: Boolean = false,
-                     textureTranscode: Boolean = false, vulkanDriver: String = ""): List<String> =
+                     textureTranscode: Boolean = false, vulkanDriver: String = "",
+                     universal: Boolean = false): List<String> =
         PortRunner.portArgs("/sdcard/game.nsp", "/keys/prod.keys", touch, fps60,
             experimental, aliasHeadroom, sharedFont, firmware, mtReplay, lowMem, allowDamaged,
-            textureTranscode, vulkanDriver)
+            textureTranscode, vulkanDriver, universal)
 
     @Test
     fun `Auto passes no address space at all`() {
@@ -150,6 +151,15 @@ class PortRunnerTest {
         val i = a.indexOf("--vulkan-driver")
         assertTrue("the option is there", i >= 0)
         assertEquals("system", a[i + 1])
+    }
+
+    /** La capa universal (Fase 1): sin perfil; el experimental no viaja con ella */
+    @Test
+    fun `universal goes on the command line instead of experimental`() {
+        val a = args(-1, experimental = true, universal = true)
+        assertTrue(a.contains("--universal"))
+        assertFalse("no --experimental with --universal", a.contains("--experimental"))
+        assertFalse("no --universal by default", args(-1).contains("--universal"))
     }
 
     @Test

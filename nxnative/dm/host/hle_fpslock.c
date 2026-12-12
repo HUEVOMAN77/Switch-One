@@ -15,21 +15,14 @@
 // period, so frames at exactly 16.667 ms came 0.11 ms late each on the Mac (59.6 fps, every 150th frame shown two vsyncs). Slightly shorter, the host's present pacing sets the pace
 // (the acquire waits): Luigi's Mansion 3's display interval p99 18.69 → 16.67 ms, 60.0 fps. Not at 30: with present_interval display the presents follow every vsync and hold no
 // frame for two, so a shorter time showed some frames for one (30.4 fps); 30 writes the game's own 33.333 ms
-enum { FPS_F32, VSYNCS_I32, MS_F32, SEC_F32, FPS_I32 };
+// (the kind names FPS_F32 .. FPS_I32 are dm_game_cfg.h's: the compiled table's rows name them there)
 #define MS_MARGIN 0.5f
 static float ms_want(int fps) { return 1000.0f / (float)fps - (fps == 60 ? MS_MARGIN : 0); }
-static const struct { const char *build, *what; uint64_t ptr_off; uint32_t field; uint8_t kind, copies; uint32_t ptr2; } k_locks[] = {   // ptr2: a second pointer at that object + ptr2 (an IL2CPP class's static fields), 0 = none
-#ifdef DM_GAME_FPS_LOCKS
-    DM_GAME_FPS_LOCKS   // the profile's fps_locks.tsv (dm/games/game.py)
-#else
-    { NULL }
-#endif
-};
-#ifdef DM_GAME_FPS_LOCKS
-#define NLOCKS DM_GAME_FPS_LOCKS_N
-#else
-#define NLOCKS 0
-#endif
+// The profile's rows, at run time now (dm_game_cfg.h dm_fps_lock: ptr2 is a second pointer at that object + ptr2, an IL2CPP
+// class's static fields, 0 = none). The compiled table is dm_cfg's default; a universal pack has none and takes the imported
+// FPSLocker rows below when the porter brings them.
+#define k_locks (dm_cfg.fps_locks)
+#define NLOCKS (dm_cfg.n_fps_locks)
 
 static int rd(uint64_t a, void *out, size_t n) { vm_size_t got = 0; return a >= 0x1000 && vm_read_overwrite(mach_task_self(), (vm_address_t)a, n, (vm_address_t)out, &got) == KERN_SUCCESS && got == n; }
 // the same, for the debug reads (peek, memdump): pages mapped but not readable that way, a GPU memory pool shared with the device (Android's zero-copy pools are
@@ -130,12 +123,12 @@ static void imp_tick(uint8_t *base, int target) {
 }
 
 void dm_fps_lock_tick(void) {
-    static int state = -2, rows[NLOCKS], nrow, nlog[NLOCKS], target; static uint8_t *base; static const char *src;
+    static int state = -2, rows[64], nrow, nlog[64], target; static uint8_t *base; static const char *src;   // 64: more rows than any profile's table (the largest has 10)
     if (state == -1) return;
     if (state == -2) {
         state = -1;
         for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) {
-            for (int k = 0; k < NLOCKS; k++) if (!strcmp(g_mod[i].build_id, k_locks[k].build)) { rows[nrow++] = k; base = g_mod[i].base; }
+            for (int k = 0; k < NLOCKS && k < 64 && nrow < 64; k++) if (!strcmp(g_mod[i].build_id, k_locks[k].build)) { rows[nrow++] = k; base = g_mod[i].base; }
             if (nrow && getenv("DM_FPS_LOCKS")) LOG("main: the host's own frame limit rows for this build; %s not used", getenv("DM_FPS_LOCKS"));
             else if (!nrow) { imp_load(g_mod[i].build_id); if (g_nimp) base = g_mod[i].base; }
         }
