@@ -5,7 +5,7 @@
      Las claves, los placeholders (%1$s / %1$d) y los escapes se
      conservaron tal como están en el original en inglés. -->
 <resources>
-    <string name="app_name" translatable="false">Switch One</string>
+    <string name="app_name" translatable="false">KYVREN</string>
     <string name="app_tagline" translatable="false">NATIVE</string>
     <string name="app_tab_library">Biblioteca</string>
     <string name="app_tab_builds">Compilaciones</string>

@@ -44,6 +44,9 @@ for a in "$@"; do
     [[ $a == --bundle-payload ]] && bundle_flag="1"
     [[ $a == --force-env ]] && force_env_flag="--force-env"
 done
+# The packager reads the built app's version from this module's build file
+# (on the kyvren branch the Switch One module does not exist).
+export NX2A_APP_MODULE="$module"
 
 die() { echo "android-apk: $*" >&2; exit 1; }
 

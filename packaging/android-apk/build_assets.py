@@ -350,7 +350,7 @@ def engine_package(cache: Path) -> Path:
     return target
 
 
-# The app's own version (android/app/build.gradle.kts) and the one an engine package asks for: the shape the
+# The app's own version (the built module's build.gradle.kts) and the one an engine package asks for: the shape the
 # app reads (0.4.0-alpha03). Numbers, not strings: "0.10" is newer than "0.9".
 VERSION = re.compile(r'^v?(\d+)\.(\d+)\.(\d+)(?:-([a-z]+)(\d+))?$', re.IGNORECASE)
 LEGACY_VERSION = re.compile(r'^v?(\d+)\.(\d+)-android(?:\.\d+)?$', re.IGNORECASE)
@@ -372,10 +372,24 @@ def parse_version(text: str):
 
 
 def app_version() -> str:
-    """The version of the app this build makes"""
-    text = (REPO / 'android/app/build.gradle.kts').read_text(encoding='utf-8')
-    m = re.search(r'versionName\s*=\s*"([^"]+)"', text)
-    return m.group(1) if m else ''
+    """The version of the app this build makes.
+
+    build_apk.sh names the module it builds in NX2A_APP_MODULE (app or kyvren);
+    the version comes from that module's own build file. Without it, the first
+    module that exists wins: on the kyvren branch the Switch One module is gone
+    on purpose, and reading its build file used to stop the packager outright.
+    """
+    module = os.environ.get('NX2A_APP_MODULE', '').strip()
+    candidates = [module] if module else []
+    candidates += [m for m in ('app', 'kyvren') if m not in candidates]
+    for name in candidates:
+        gradle = REPO / 'android' / name / 'build.gradle.kts'
+        if not gradle.is_file():
+            continue
+        m = re.search(r'versionName\s*=\s*"([^"]+)"', gradle.read_text(encoding='utf-8'))
+        if m:
+            return m.group(1)
+    return ''
 
 
 # The engine's sub-agent extension (@tintinweb/pi-subagents) and the wait path of its get_subagent_result
