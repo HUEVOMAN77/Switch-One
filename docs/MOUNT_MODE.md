@@ -168,3 +168,56 @@ independiente y barata.
   juego; podés borrar o mover el archivo original», con el tamaño del
   original y el del paquete (paquete + RomFS referenciado). Cadena en español
   en el código, como el resto de KYVREN, sin tocar `strings.xml`.
+
+## Fase 2 (biblioteca desde carpeta, sin preparar nada)
+
+- En KYVREN: «Elegir carpeta de juegos» (Inicio, Juegos y Configuración;
+  selector propio en modo DIR sobre el permiso de almacenamiento que la app
+  ya usa, sin SAF) escanea con `GameFolderScanner` (nombres, hasta dos
+  niveles) y pide la identidad real al porter del entorno:
+  `python -m porter.mount_meta` directo al módulo, sin cargar `phone_cli`
+  entero, para que escanear tarde segundos. También existe como subcomando
+  `porter.phone_cli mount-meta`.
+- El camino de metadatos elegido es un lector nuevo en el porter Python
+  (`porter/mount_meta.py`), no `nx_extract`: verificado en su `Program.cs`,
+  LibHac no tiene modo «solo metadatos» (extrae ExeFS/RomFS enteros o el
+  manifiesto del RomFS). El lector parsea PFS0/HFS0 (`porter/dumps.py`),
+  descifra la cabecera NCA (AES-XTS con `header_key`, la misma cuenta que
+  `meta_title` ya hacía), y del NCA de control lee solo su sección RomFS
+  por rangos (AES-CTR: clave del key area slot 2 o title key del ticket
+  común vía `titlekek_*`, contador Generation/SecureValue del FsHeader,
+  IVFC para ubicar el RomFS) para sacar `control.nacp` (nombre con
+  preferencia de español, versión) y el icono JPEG. Nunca escribe dentro
+  del dump y no toca el NCA de programa. Un NCZ de control se expande solo
+  él (unos MB, con tope) reusando `dumps._ncz`; su clave/contador van en
+  claro en la tabla NCZ.
+- Agrupación pura en `domain/MountLibrary.kt`: base primero, update/DLC
+  adjuntos (también los de un archivo fusionado), versión mostrada la del
+  update. Las entradas aparecen en la biblioteca como «Listo para montar»,
+  sin paquete en disco; un juego ya preparado no se duplica. Tocar Jugar
+  dice honestamente que jugar directo desde el original viene en camino y
+  ofrece preparar el paquete universal como fallback. Si el archivo se
+  mueve o se borra, la entrada lo marca y ofrece «Reubicar archivo»
+  (re-identifica ese archivo solo).
+- Estado persistente en el store propio de KYVREN (`KyvrenStore`, prefs
+  `kyvren`): carpeta elegida + archivos identificados del último escaneo,
+  para no re-escanear todo al abrir. Las miniaturas quedan en el sandbox
+  (`kyvren-montaje-iconos/<title ID>.jpg`, unos KB por juego): ese es todo
+  el costo en disco de la fase.
+- Sin identificar no es un error del escaneo: sin `prod.keys`, sin
+  `header_key`, falta una clave derivada (se nombra la entrada, nunca el
+  valor), ticket personalizado, sin ticket, sección BKTR/dispersa/
+  comprimida, cifrado no CTR, archivo vacío/corrupto o entorno no listo /
+  viejo sin `mount_meta` — la entrada aparece igual con nombre de archivo
+  y motivo en español. Update/DLC sin base también se dicen como tales.
+- Límites honestos: el escaneo con identidad real necesita el entorno
+  preparado y actualizado (el `porter/` del entorno tiene que traer
+  `mount_meta.py`; con uno viejo se cae a nombres de archivo con motivo).
+  La generación de claves se resuelve probando el sufijo de master key
+  (generación−1) y validando contra el RomFS antes de aceptar. Kotlin no
+  se compiló en el entorno de trabajo (sin JDK): queda para Manus/CI y la
+  prueba en el teléfono. La fase siguiente es el lector C de montaje
+  (`nxnative/dm/mount/`): esta fase le deja la biblioteca, la identidad y
+  el formato de motivos; el lector C reusa la misma cadena
+  PFS0/HFS0 → cabecera NCA → secciones → RomFS que `mount_meta.py` ya
+  recorre en Python para el control.

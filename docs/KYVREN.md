@@ -36,9 +36,17 @@ rojo y botón Jugar, fila de portadas, Juegos Recientes y barra inferior con A A
 
 Secciones funcionales: Inicio (destacado + recientes), Juegos (biblioteca y agregar juego),
 Favoritos, Historial (con fecha), Logros (hechos reales de la consola, sin inventar logros de
-adentro de los juegos) y Configuración (fondo, prod.keys, entorno, permisos, acerca de). El
-detalle de cada juego comparte el registro igual que Switch One. Las portadas salen de los
-propios juegos (`icon.png` del paquete); la app no trae arte de Nintendo ni de terceros.
+adentro de los juegos) y Configuración (fondo, carpeta de juegos, prod.keys, entorno, permisos,
+acerca de). El detalle de cada juego comparte el registro igual que Switch One. Las portadas
+salen de los propios juegos (`icon.png` del paquete); la app no trae arte de Nintendo ni de
+terceros.
+
+Modo Montaje, Fase 2: «Elegir carpeta de juegos» conoce los juegos de la carpeta sin preparar
+nada — nombre, versión e icono reales leídos del NCA de control por el porter del entorno
+(`porter/mount_meta.py`, ver `docs/MOUNT_MODE.md`), base primero con update/DLC adjuntos,
+entradas «Listo para montar» sin paquete en disco y solo miniaturas en el sandbox. Jugar
+directo desde el archivo original todavía no está: tocar Jugar lo dice y ofrece preparar el
+paquete universal como siempre.
 
 ## Compilar
 
