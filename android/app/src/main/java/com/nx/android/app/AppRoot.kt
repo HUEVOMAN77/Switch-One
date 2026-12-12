@@ -213,6 +213,12 @@ data class AppActions(
     // Switch One: the shader precache after porting (Performance item 2; on by default; Settings turns it off)
     val precacheEnabled: () -> Boolean = { true },
     val onSetPrecacheEnabled: (Boolean) -> Unit = {},
+    // KYVREN Modo Montaje (Fase 2): identificar los dumps de la carpeta elegida
+    // con el porter del entorno (nombre/versión/icono desde el NCA de control,
+    // sin preparar nada). El resultado es la lista JSON del porter, o null si
+    // el entorno no pudo correrlo; la pantalla cae a nombres de archivo.
+    val onMountScan: (files: List<File>, keys: String, iconDir: File,
+                      onResult: (String?) -> Unit) -> Unit = { _, _, _, cb -> cb(null) },
 )
 
 /** The app's root: the guided setup until it is done, the main shell after */

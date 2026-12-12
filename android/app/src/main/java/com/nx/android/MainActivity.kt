@@ -26,6 +26,7 @@ import com.nx.android.agent.runtime.GamespecExporter
 import com.nx.android.agent.runtime.openGamespecIssue
 import com.nx.android.domain.drivers.DriverRepository
 import com.nx.android.domain.environment.EnvironmentSetup
+import com.nx.android.domain.environment.GuestProcessLauncher
 import com.nx.android.game.GameActivity
 import dagger.hilt.android.AndroidEntryPoint
 import com.nx.android.domain.porting.PortPhase
@@ -136,6 +137,8 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var paths: AppPaths
     @Inject lateinit var onboarding: OnboardingState
     @Inject lateinit var environmentSetup: EnvironmentSetup
+    /** Modo Montaje: el porter del entorno, para identificar la carpeta sin preparar nada. */
+    @Inject lateinit var guestLauncher: GuestProcessLauncher
     @Inject lateinit var drivers: DriverRepository
     @Inject lateinit var firmwareRepo: FirmwareRepository
     @Inject lateinit var envCheck: EnvCheckState
@@ -312,6 +315,7 @@ class MainActivity : ComponentActivity() {
         // Switch One: el precaché de shaders tras el porteo (prendido por defecto; Ajustes lo apaga)
         precacheEnabled = { prefs.bool(PrefsStore.PRECACHE_ENABLED, true) },
         onSetPrecacheEnabled = { on -> prefs.put(PrefsStore.PRECACHE_ENABLED, on) },
+        onMountScan = { files, keys, iconDir, onResult -> mountScan(files, keys, iconDir, onResult) },
         onShareBuildLog = { id ->
             lifecycleScope.launch {
                 val session = port.history.firstOrNull { it.id == id }
@@ -347,6 +351,42 @@ class MainActivity : ComponentActivity() {
             "${File(it.game).name} · ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(it.startedAt))}"
         } ?: locale.str(R.string.common_log) },
     )
+
+    /**
+     * KYVREN Modo Montaje (Fase 2): corre `python -m porter.mount_meta` en el
+     * entorno para identificar los dumps de la carpeta (nombre, versión e
+     * icono desde el NCA de control, sin preparar ni extraer nada) y devuelve
+     * su lista JSON en el hilo de la interfaz. Directo al módulo, sin pasar
+     * por phone_cli: escanear tiene que tardar segundos, no cargar el porter
+     * entero. Si el entorno no está listo o el comando falla (un entorno
+     * viejo sin mount_meta), devuelve null y la pantalla muestra los nombres
+     * de archivo con su motivo, sin fingir identidad.
+     */
+    private fun mountScan(files: List<File>, keys: String, iconDir: File,
+                          onResult: (String?) -> Unit) {
+        Thread {
+            val json = try {
+                if (!environmentSetup.ready || files.isEmpty()) {
+                    null
+                } else {
+                    val args = mutableListOf("-m", "porter.mount_meta",
+                        "--icon-dir", iconDir.absolutePath)
+                    if (keys.isNotBlank()) args += listOf("-k", keys)
+                    args += files.map { it.absolutePath }
+                    val proc = guestLauncher.guest(args)
+                    val out = proc.inputStream.bufferedReader().readText()
+                    val code = proc.waitFor()
+                    // La última línea que parece la lista JSON: cualquier aviso
+                    // del entorno antes de ella no rompe el escaneo.
+                    if (code == 0) out.lineSequence().lastOrNull { it.trimStart().startsWith("[") }
+                    else null
+                }
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread { onResult(json) }
+        }.start()
+    }
 
     /**
      * 导入固件包：解压到 App 的私有目录（后台线程，340 MB 的包要十几秒）。

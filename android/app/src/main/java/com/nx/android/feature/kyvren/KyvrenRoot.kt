@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
@@ -99,7 +100,11 @@ import com.nx.android.data.SaveShare
 import com.nx.android.data.StorageVolumes
 import com.nx.android.domain.GAME_FILE_EXTENSIONS
 import com.nx.android.domain.GameEntry
+import com.nx.android.domain.GameFolderScanner
+import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.GameStatus
+import com.nx.android.domain.MountFile
+import com.nx.android.domain.MountLibrary
 import com.nx.android.domain.PreparedNotice
 import com.nx.android.domain.environment.EnvironmentSetup
 import com.nx.android.domain.porting.PortPhase
@@ -169,8 +174,31 @@ fun KyvrenRoot(
     var setupDone by remember { mutableStateOf(prefs.bool(PrefsStore.OB_COMPLETED)) }
     var autoLaunchName by remember { mutableStateOf<String?>(null) }
     var pendingSource by remember { mutableStateOf<File?>(null) }
+    var mountScanning by remember { mutableStateOf(false) }
+    var mountNotice by remember { mutableStateOf<GameEntry?>(null) }
+    val mountIconDir = remember { store.mountIconDir() }
 
-    val games = library.games
+    // Modo Montaje (Fase 2): los juegos de la carpeta elegida, identificados
+    // sin preparar nada, conviven con la biblioteca preparada. Un juego ya
+    // preparado no se duplica: su tarjeta preparada es la que juega.
+    val preparedIds = library.games
+        .filter { library.statusOf(it) == GameStatus.DONE }
+        .map { it.titleId }.toSet()
+    val mountGames = MountLibrary.visible(store.mountEntries, preparedIds).map { entry ->
+        GameEntry(
+            titleId = entry.appTitleId ?: entry.key,
+            pack = null,
+            work = null,
+            sourcePath = entry.mainFile?.path,
+            mount = entry.copy(
+                icon = entry.icon?.let { File(mountIconDir, it).absolutePath }
+            ),
+        )
+    }
+    val games = library.games + mountGames
+    val mountMissing = remember(store.mountFiles) {
+        MountLibrary.missingKeys(store.mountEntries) { File(it).isFile }
+    }
     val selected = games.firstOrNull { it.key == selectedKey }
         ?: games.firstOrNull { library.statusOf(it) == GameStatus.DONE }
         ?: games.firstOrNull()
@@ -230,11 +258,103 @@ fun KyvrenRoot(
         if (pack != null && library.statusOf(entry) == GameStatus.DONE) {
             store.notePlayed(entry.titleId, entry.label)
             actions.onRun(pack.pack, entry.label)
+        } else if (entry.mount != null) {
+            // Todavía no juega por montaje: el aviso lo dice y ofrece preparar.
+            mountNotice = entry
         } else {
             val source = entry.source
             if (source != null) prepare(source, thenPlay = true)
             else actions.onToast("Este juego todavía no está preparado y no encuentro su archivo")
         }
+    }
+
+    // Escaneo de la carpeta de juegos: nombres con GameFolderScanner e
+    // identidad real con el porter (NCA de control, sin extraer nada). El
+    // resultado queda guardado en el store: al abrir no se re-escanea todo.
+    fun scanMountFolder(folder: File) {
+        if (!actions.storageOk()) {
+            actions.onToast("KYVREN necesita acceso a tus archivos para leer tu carpeta de juegos")
+            actions.onAskStorage()
+            return
+        }
+        if (mountScanning) return
+        store.setMountFolder(folder.absolutePath)
+        mountScanning = true
+        scope.launch {
+            val files = withContext(Dispatchers.IO) {
+                GameFolderScanner.scan(folder).flatMap { it.files }
+                    .distinctBy { it.absolutePath }
+            }
+            when {
+                files.isEmpty() -> {
+                    mountScanning = false
+                    store.setMountFiles(emptyList())
+                    actions.onToast("No encontré juegos (NSP/XCI/NSZ/XCZ) en esa carpeta")
+                }
+                !environmentSetup.ready -> {
+                    mountScanning = false
+                    store.setMountFiles(fallbackMountFiles(files, "env_not_ready"))
+                    actions.onToast("Carpeta guardada. Prepará el entorno para ver nombres e iconos reales")
+                }
+                else -> actions.onMountScan(files, prefs.keys, mountIconDir) { json ->
+                    mountScanning = false
+                    val parsed = json?.let { MountLibrary.parsePorterJson(it) }
+                    if (parsed != null) {
+                        store.setMountFiles(parsed)
+                        val count = MountLibrary.group(parsed).size
+                        actions.onToast(
+                            if (count == 1) "1 juego listo para montar, sin preparar nada"
+                            else "$count juegos listos para montar, sin preparar nada"
+                        )
+                    } else {
+                        store.setMountFiles(fallbackMountFiles(files, "scan_failed"))
+                        actions.onToast("No pude leer la identidad de la carpeta: muestro los nombres de archivo")
+                    }
+                }
+            }
+        }
+    }
+
+    fun pickMountFolder() {
+        pickerReq = PickerRequest(
+            mode = PickerMode.DIR,
+            extensions = emptySet(),
+            initial = store.mountFolder.takeIf { it.isNotBlank() }?.let { File(it) }
+                ?: Environment.getExternalStorageDirectory(),
+            title = "Elegí tu carpeta de juegos",
+            onPicked = { scanMountFolder(it) },
+        )
+    }
+
+    fun rescanMountFolder() {
+        val folder = store.mountFolder
+        if (folder.isBlank()) pickMountFolder() else scanMountFolder(File(folder))
+    }
+
+    // Reubicar un archivo movido o borrado: la entrada lo sigue y se
+    // re-identifica ese archivo solo, sin re-escanear la carpeta entera.
+    fun pickRelocate(entry: GameEntry) {
+        val oldPath = entry.mount?.mainFile?.path ?: return
+        pickerReq = PickerRequest(
+            mode = PickerMode.FILE,
+            extensions = GAME_FILE_EXTENSIONS,
+            initial = File(oldPath).parentFile ?: Environment.getExternalStorageDirectory(),
+            title = "Reubicar archivo",
+            onPicked = { file ->
+                store.relocateMountFile(oldPath, file.absolutePath)
+                actions.onToast("Archivo reubicado")
+                if (environmentSetup.ready) {
+                    actions.onMountScan(listOf(file), prefs.keys, mountIconDir) { json ->
+                        val parsed = json?.let { MountLibrary.parsePorterJson(it) }?.firstOrNull()
+                        if (parsed != null) {
+                            store.setMountFiles(store.mountFiles.map {
+                                if (it.path == file.absolutePath) parsed else it
+                            })
+                        }
+                    }
+                }
+            },
+        )
     }
 
     fun pickGame() {
@@ -266,6 +386,7 @@ fun KyvrenRoot(
 
     BackHandler(enabled = pickerReq == null) {
         when {
+            mountNotice != null -> mountNotice = null
             detail != null -> detail = null
             confirmAdd != null -> confirmAdd = null
             section != KyvSection.INICIO -> section = KyvSection.INICIO
@@ -289,6 +410,7 @@ fun KyvrenRoot(
                             onPlay = { play(it) },
                             onDetail = { detail = it },
                             onAdd = { pickGame() },
+                            onPickFolder = { pickMountFolder() },
                             onSeeAll = { section = KyvSection.JUEGOS },
                         )
                         KyvSection.JUEGOS -> KyvrenGames(
@@ -296,11 +418,15 @@ fun KyvrenRoot(
                             games = games,
                             library = library,
                             store = store,
-                            emptyText = "Todavía no hay juegos. Agregá el primero y KYVREN lo prepara sin perfil.",
+                            emptyText = "Todavía no hay juegos. Agregá el primero o elegí tu carpeta de juegos: " +
+                                "KYVREN los conoce sin preparar nada.",
                             onSelect = { selectedKey = it.key; section = KyvSection.INICIO },
                             onPlay = { play(it) },
                             onDetail = { detail = it },
                             onAdd = { pickGame() },
+                            onPickFolder = { pickMountFolder() },
+                            mountScanning = mountScanning,
+                            mountMissing = mountMissing,
                         )
                         KyvSection.FAVORITOS -> KyvrenGames(
                             title = "Favoritos",
@@ -312,6 +438,9 @@ fun KyvrenRoot(
                             onPlay = { play(it) },
                             onDetail = { detail = it },
                             onAdd = null,
+                            onPickFolder = null,
+                            mountScanning = false,
+                            mountMissing = mountMissing,
                         )
                         KyvSection.HISTORIAL -> KyvrenHistory(store, games) { entry ->
                             selectedKey = entry.key
@@ -333,6 +462,9 @@ fun KyvrenRoot(
                                     onPicked = { actions.onSetKeys(it.absolutePath) },
                                 )
                             },
+                            onPickFolder = { pickMountFolder() },
+                            onRescanFolder = { rescanMountFolder() },
+                            mountScanning = mountScanning,
                             onPickBackground = {
                                 pickerReq = PickerRequest(
                                     mode = PickerMode.FILE,
@@ -398,6 +530,7 @@ fun KyvrenRoot(
                 entry = entry,
                 library = library,
                 store = store,
+                mountMissing = entry.mount?.key?.let { it in mountMissing } == true,
                 onClose = { detail = null },
                 onPlay = { detail = null; play(entry) },
                 onRebuild = {
@@ -406,6 +539,23 @@ fun KyvrenRoot(
                         ?: actions.onToast("No encuentro el archivo del juego para rehacerlo")
                 },
                 onShareLog = { shareLog(entry) },
+                onRelocate = { detail = null; pickRelocate(entry) },
+            )
+        }
+
+        mountNotice?.let { entry ->
+            KyvrenMountNotice(
+                entry = entry,
+                mountMissing = entry.mount?.key?.let { it in mountMissing } == true,
+                onClose = { mountNotice = null },
+                onPrepare = { thenPlay ->
+                    mountNotice = null
+                    val source = entry.mount?.mainFile?.path?.let { File(it) }
+                        ?.takeIf { it.isFile }
+                    if (source != null) prepare(source, thenPlay = thenPlay)
+                    else actions.onToast("No encuentro el archivo del juego")
+                },
+                onRelocate = { mountNotice = null; pickRelocate(entry) },
             )
         }
 
@@ -616,7 +766,9 @@ private fun KyvrenHint(button: String, label: String) {
 /** Portada de un juego: su propio icono del paquete; sin paquete, arte propio con su inicial. */
 @Composable
 private fun KyvrenCover(entry: GameEntry, modifier: Modifier = Modifier) {
-    val bmp: ImageBitmap? by rememberGameIcon(entry.pack?.icon?.absolutePath, 512)
+    val bmp: ImageBitmap? by rememberGameIcon(
+        entry.pack?.icon?.absolutePath ?: entry.mount?.icon, 512
+    )
     Box(modifier.clip(RoundedCornerShape(12.dp)).background(KyvPanel)) {
         if (bmp != null) {
             Image(
@@ -662,6 +814,7 @@ private fun KyvrenHome(
     onPlay: (GameEntry) -> Unit,
     onDetail: (GameEntry) -> Unit,
     onAdd: () -> Unit,
+    onPickFolder: () -> Unit,
     onSeeAll: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(end = 18.dp)) {
@@ -674,11 +827,15 @@ private fun KyvrenHome(
                 Text("Tu consola, sin ports ni perfiles", color = KyvWhite, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "Agregá tu primer juego y KYVREN lo prepara con la capa universal.",
+                    "Elegí tu carpeta de juegos y KYVREN los conoce sin preparar nada, " +
+                        "o agregá uno y lo prepara con la capa universal.",
                     color = KyvMuted, fontSize = 16.sp,
                 )
                 Spacer(Modifier.height(22.dp))
-                KyvrenRedButton("Agregar un juego", Icons.Filled.Add) { onAdd() }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    KyvrenRedButton("Elegir carpeta de juegos", Icons.Filled.Folder) { onPickFolder() }
+                    KyvrenRedButton("Agregar un juego", Icons.Filled.Add) { onAdd() }
+                }
             }
         } else {
             Row(
@@ -717,10 +874,26 @@ private fun KyvrenHome(
                             Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = KyvWhite, modifier = Modifier.size(22.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                if (library.statusOf(selected) == GameStatus.DONE) "Jugar" else "Preparar y jugar",
+                                when {
+                                    library.statusOf(selected) == GameStatus.DONE -> "Jugar"
+                                    selected.mount != null -> "Listo para montar"
+                                    else -> "Preparar y jugar"
+                                },
                                 color = KyvWhite, fontSize = 17.sp, fontWeight = FontWeight.Bold,
                             )
                         }
+                    }
+                    if (selected.mount != null) {
+                        Text(
+                            "LISTO PARA MONTAR",
+                            color = KyvWhite,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                                .background(KyvRed, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
                     }
                     if (selected.pack?.universal == true) {
                         Text(
@@ -775,6 +948,26 @@ private fun KyvrenHome(
                             }
                             Spacer(Modifier.height(7.dp))
                             Text("Sin perfil, directo", color = KyvMuted, fontSize = 13.sp, maxLines = 1)
+                        }
+                    }
+                    item {
+                        Column(Modifier.width(148.dp)) {
+                            Box(
+                                Modifier.fillMaxWidth().height(190.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(KyvPanel)
+                                    .border(1.dp, KyvRed.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                                    .clickable { onPickFolder() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(Icons.Filled.Folder, contentDescription = null, tint = KyvRed, modifier = Modifier.size(40.dp))
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("Carpeta de juegos", color = KyvWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            Spacer(Modifier.height(7.dp))
+                            Text("Sin preparar nada", color = KyvMuted, fontSize = 13.sp, maxLines = 1)
                         }
                     }
                 }
@@ -844,13 +1037,24 @@ private fun KyvrenGames(
     onPlay: (GameEntry) -> Unit,
     onDetail: (GameEntry) -> Unit,
     onAdd: (() -> Unit)?,
+    onPickFolder: (() -> Unit)?,
+    mountScanning: Boolean,
+    mountMissing: Set<String>,
 ) {
     Column(Modifier.fillMaxSize().padding(end = 18.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(4.dp).height(26.dp).background(KyvRed))
             Spacer(Modifier.width(10.dp))
             Text(title, color = KyvWhite, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            if (mountScanning) {
+                Spacer(Modifier.width(14.dp))
+                Text("Leyendo tu carpeta…", color = KyvMuted, fontSize = 14.sp)
+            }
             Spacer(Modifier.weight(1f))
+            if (onPickFolder != null) {
+                KyvrenRedButton("Elegir carpeta de juegos", Icons.Filled.Folder) { onPickFolder() }
+                Spacer(Modifier.width(10.dp))
+            }
             if (onAdd != null) KyvrenRedButton("Agregar juego", Icons.Filled.Add) { onAdd() }
         }
         Spacer(Modifier.height(16.dp))
@@ -904,6 +1108,12 @@ private fun KyvrenGames(
                                             "Listo · sin perfil"
                                         library.statusOf(entry) == GameStatus.DONE -> "Listo"
                                         library.statusOf(entry) == GameStatus.PORTING -> "Preparando…"
+                                        entry.mount != null && entry.mount.key in mountMissing ->
+                                            "Archivo no encontrado"
+                                        entry.mount != null -> buildString {
+                                            append("Listo para montar")
+                                            entry.mount.version?.let { append(" · versión $it") }
+                                        }
                                         else -> "Sin preparar"
                                     },
                                     color = KyvMuted, fontSize = 12.5.sp,
@@ -1051,6 +1261,9 @@ private fun KyvrenSettings(
     envBuild: EnvBuildState,
     actions: AppActions,
     onPickKeys: () -> Unit,
+    onPickFolder: () -> Unit,
+    onRescanFolder: () -> Unit,
+    mountScanning: Boolean,
     onPickBackground: () -> Unit,
 ) {
     Column(
@@ -1079,6 +1292,26 @@ private fun KyvrenSettings(
                     store.setBackground(KyvrenStore.BG_BLACK)
                 }
                 KyvrenChip("Mi imagen", store.background == KyvrenStore.BG_CUSTOM) { onPickBackground() }
+            }
+        }
+
+        KyvrenSettingCard(
+            icon = Icons.Filled.Folder,
+            title = "Carpeta de juegos",
+            desc = when {
+                mountScanning -> "Leyendo tu carpeta: nombre, versión e icono de cada juego, sin preparar nada."
+                store.mountFolder.isBlank() ->
+                    "Elegí la carpeta donde guardás tus juegos y KYVREN los conoce sin preparar nada: " +
+                        "solo quedan las miniaturas en KYVREN."
+                else -> "${store.mountFolder} · ${store.mountEntries.size} juegos listos para montar. " +
+                    "El escaneo queda guardado; re-escaneá cuando agregues juegos."
+            },
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KyvrenRedButton("Elegir carpeta de juegos", Icons.Filled.Folder) { onPickFolder() }
+                if (store.mountFolder.isNotBlank()) {
+                    KyvrenRedButton("Reescanear", Icons.Filled.Refresh) { onRescanFolder() }
+                }
             }
         }
 
@@ -1435,12 +1668,15 @@ private fun KyvrenDetail(
     entry: GameEntry,
     library: LibraryState,
     store: KyvrenStore,
+    mountMissing: Boolean,
     onClose: () -> Unit,
     onPlay: () -> Unit,
     onRebuild: () -> Unit,
     onShareLog: () -> Unit,
+    onRelocate: () -> Unit,
 ) {
     val done = library.statusOf(entry) == GameStatus.DONE
+    val mount = entry.mount
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
         contentAlignment = Alignment.Center,
@@ -1468,16 +1704,54 @@ private fun KyvrenDetail(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     buildString {
-                        append(if (done) "Listo para jugar" else "Sin preparar")
+                        when {
+                            done -> append("Listo para jugar")
+                            mount != null && mountMissing -> append("Archivo no encontrado")
+                            mount != null -> append("Listo para montar · sin paquete en disco")
+                            else -> append("Sin preparar")
+                        }
                         if (entry.pack?.universal == true) append(" · sin perfil (capa universal)")
                         if (entry.pack?.display?.isNotBlank() == true) append(" · versión ${entry.pack.display}")
+                        if (mount?.version != null) append(" · versión ${mount.version}")
+                        if (mount != null && mount.updateCount > 0) {
+                            append(" · ${mount.updateCount} actualización")
+                            if (mount.updateCount > 1) append("es")
+                        }
+                        if (mount != null && mount.dlcCount > 0) append(" · ${mount.dlcCount} DLC")
                     },
                     color = KyvMuted, fontSize = 14.sp,
                 )
-                Text("ID ${entry.titleId}", color = KyvMuted, fontSize = 12.5.sp)
+                Text(
+                    if (mount != null && mount.appTitleId == null) "Sin identificar todavía"
+                    else "ID ${entry.titleId}",
+                    color = KyvMuted, fontSize = 12.5.sp,
+                )
+                if (mount != null) {
+                    Spacer(Modifier.height(8.dp))
+                    mount.files.forEach { f ->
+                        Text(
+                            when (f.kind) {
+                                "base" -> "Base · ${f.fileName}"
+                                "update" -> "Actualización · ${f.fileName}"
+                                "dlc" -> "DLC · ${f.fileName}"
+                                else -> f.fileName
+                            },
+                            color = KyvMuted, fontSize = 12.5.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    MountLibrary.reasonText(mount.reason)?.let { reason ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(reason, color = KyvMuted, fontSize = 13.sp)
+                    }
+                }
                 Spacer(Modifier.height(20.dp))
                 KyvrenRedButton(
-                    if (done) "Jugar" else "Preparar y jugar",
+                    when {
+                        done -> "Jugar"
+                        mount != null -> "Jugar"
+                        else -> "Preparar y jugar"
+                    },
                     Icons.Filled.PlayArrow,
                 ) { onPlay() }
                 Spacer(Modifier.height(16.dp))
@@ -1489,16 +1763,123 @@ private fun KyvrenDetail(
                     if (done) {
                         KyvrenChip("Compartir registro", false) { onShareLog() }
                     }
-                    if (entry.source != null) {
+                    if (mount != null && mountMissing) {
+                        KyvrenChip("Reubicar archivo", false) { onRelocate() }
+                    }
+                    if (mount == null && entry.source != null) {
                         KyvrenChip("Rehacer paquete", false) { onRebuild() }
                     }
                 }
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    "Si algo falla al jugar, compartí el registro: dice qué pidió el juego y qué faltó.",
+                    if (mount != null) {
+                        "Está en tu carpeta, sin paquete en disco: en KYVREN solo queda su miniatura."
+                    } else {
+                        "Si algo falla al jugar, compartí el registro: dice qué pidió el juego y qué faltó."
+                    },
                     color = KyvMuted, fontSize = 12.5.sp,
                 )
             }
         }
     }
 }
+
+/**
+ * Jugar en una entrada de carpeta, todavía sin montaje: se dice plainly y se
+ * ofrece la ruta actual (preparar el paquete universal), sin fingir que ya
+ * juega directo desde el archivo original.
+ */
+@Composable
+private fun KyvrenMountNotice(
+    entry: GameEntry,
+    mountMissing: Boolean,
+    onClose: () -> Unit,
+    onPrepare: (thenPlay: Boolean) -> Unit,
+    onRelocate: () -> Unit,
+) {
+    val mount = entry.mount
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.width(560.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(28.dp),
+        ) {
+            Text(entry.label, color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                when {
+                    mountMissing ->
+                        "Este archivo ya no está donde estaba. Reubicalo y la entrada lo sigue " +
+                            "sin perder su nombre ni su icono."
+                    mount != null && !mount.hasBase ->
+                        "Esto no es el juego base: falta el juego base en la carpeta para poder jugarlo."
+                    else ->
+                        "Está listo para montar: KYVREN ya lo conoce sin preparar nada y sin " +
+                            "ocupar disco. Jugar directo desde el archivo original viene en camino " +
+                            "(Modo Montaje); todavía no está listo en esta versión. Por ahora podés " +
+                            "preparar el paquete universal como siempre: la primera vez tarda unos " +
+                            "minutos y después entra directo."
+                },
+                color = KyvMuted, fontSize = 14.sp,
+            )
+            MountLibrary.reasonText(mount?.reason)?.let { reason ->
+                Spacer(Modifier.height(8.dp))
+                Text(reason, color = KyvMuted, fontSize = 13.sp)
+            }
+            Spacer(Modifier.height(24.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (mountMissing) {
+                    KyvrenRedButton("Reubicar archivo", Icons.Filled.Folder) { onRelocate() }
+                } else if (mount?.hasBase == true) {
+                    KyvrenRedButton("Preparar y jugar", Icons.Filled.PlayArrow) { onPrepare(true) }
+                    Text(
+                        "Solo preparar",
+                        color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(Color(0xFF23232B))
+                            .clickable { onPrepare(false) }
+                            .padding(horizontal = 20.dp, vertical = 13.dp),
+                    )
+                }
+                Text(
+                    "Cerrar",
+                    color = KyvMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .clickable { onClose() }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Sin entorno o sin respuesta del porter, la carpeta se lista por nombre de
+ * archivo (la etiqueta [title ID] y [vN] agrupan base/update) con el motivo
+ * a la vista. Nunca se inventa un nombre ni un icono.
+ */
+private fun fallbackMountFiles(files: List<File>, reason: String): List<MountFile> =
+    files.map { file ->
+        val tag = GameIdentity.titleIdIn(file.name)
+        val version = GameFolderScanner.versionOf(file.name)
+        val kind = when {
+            tag == null -> "unknown"
+            version == null || version.all { it == 0 } -> "base"
+            else -> "update"
+        }
+        MountFile(
+            path = file.absolutePath,
+            titleId = tag,
+            appTitleId = tag,
+            kind = kind,
+            name = null,
+            version = null,
+            icon = null,
+            reason = reason,
+            titles = listOfNotNull(tag),
+        )
+    }
