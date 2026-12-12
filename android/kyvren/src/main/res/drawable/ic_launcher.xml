@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- El icono oficial de KYVREN (el de los mandos, elegido por Edward) como vector:
+     cuadrado rojo con franja diagonal y las dos mitades de mando en blanco. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#E30613"
+        android:pathData="M24,0h60a24,24 0,0 1,24 24v60a24,24 0,0 1,-24 24h-60a24,24 0,0 1,-24 -24v-60a24,24 0,0 1,24 -24z" />
+    <path
+        android:fillColor="#B00010"
+        android:pathData="M108,30 L108,108 L46,108 L108,44z" />
+    <path
+        android:fillColor="#8F000C"
+        android:pathData="M108,58 L108,108 L74,108 L108,74z" />
+    <!-- mando izquierdo -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38,30h12v48h-12a10,10 0,0 1,-10 -10v-28a10,10 0,0 1,10 -10z" />
+    <!-- mando derecho -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M58,34h12a10,10 0,0 1,10 10v28a10,10 0,0 1,-10 10h-12z" />
+    <!-- botones: anillo rojo con centro blanco -->
+    <path
+        android:fillColor="#E30613"
+        android:pathData="M39,36m-5.5,0a5.5,5.5 0,1 1,11 0a5.5,5.5 0,1 1,-11 0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M39,36m-2.8,0a2.8,2.8 0,1 1,5.6 0a2.8,2.8 0,1 1,-5.6 0" />
+    <path
+        android:fillColor="#E30613"
+        android:pathData="M69,72m-5.5,0a5.5,5.5 0,1 1,11 0a5.5,5.5 0,1 1,-11 0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M69,72m-2.8,0a2.8,2.8 0,1 1,5.6 0a2.8,2.8 0,1 1,-5.6 0" />
+</vector>

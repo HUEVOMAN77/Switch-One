@@ -79,6 +79,9 @@ android {
         // check compares the two, so the app can tell which release is newer than the one running.
         versionCode = 25
         versionName = "0.4.1-alpha05"
+        // Qué app es esta compilación: el mismo código arma Switch One (:app) y KYVREN (:kyvren);
+        // MainActivity monta la interfaz que toca según este campo.
+        buildConfigField("String", "APP_IDENTITY", "\"switchone\"")
         ndk { abiFilters += listOf("arm64-v8a") }
     }
 

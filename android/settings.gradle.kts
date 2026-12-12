@@ -23,3 +23,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "nx2android-phone"
 include(":app")
+// KYVREN: la app nueva de la capa universal, módulo hermano que comparte el código de :app
+include(":kyvren")

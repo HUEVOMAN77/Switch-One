@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Primer plano del icono adaptativo de KYVREN: los mandos blancos sobre el rojo de fondo. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M40,32h11v44h-11a9,9 0,0 1,-9 -9v-26a9,9 0,0 1,9 -9z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M57,36h11a9,9 0,0 1,9 9v26a9,9 0,0 1,-9 9h-11z" />
+    <path
+        android:fillColor="#E30613"
+        android:pathData="M41,38m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M41,38m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
+    <path
+        android:fillColor="#E30613"
+        android:pathData="M67,70m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M67,70m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
+</vector>

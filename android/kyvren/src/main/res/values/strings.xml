@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- KYVREN: el nombre de la app nueva. Este res va primero en el sourceSet del módulo
+         :kyvren, así que gana sobre el app_name compartido de Switch One. -->
+    <string name="app_name" translatable="false">KYVREN</string>
+</resources>
