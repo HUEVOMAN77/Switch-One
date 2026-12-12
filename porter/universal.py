@@ -268,6 +268,88 @@ def exceptions_for(title_id, text=None):
             if a.title_id == title_id]
 
 
+# Sistema Dual Fase 5: the lines the player approved in KYVREN's diagnostic card (proposed by the
+# assistant, by a known rule, or written by the player; validated in the app before saving, and
+# validated again here). They live in the pack as universal-user.tsv, so a repreparation reads them
+# from the previous pack, applies them last (usuario > excepción > perfil > default) and writes them
+# back into the new pack. The cap counts the shipped table's lines plus the player's together: the
+# assistant proposing does not grow the layer a fourth line.
+USER_EXCEPTIONS_FILE = 'universal-user.tsv'
+
+
+def parse_user_exceptions(text, title_id, already=0):
+    """The player's approved lines for one game, checked line by line: (adjustments, errors).
+
+    Local state must not block a pack (like the recovery file), so a bad, duplicate or over-cap line
+    is dropped with its error named and the rest still apply; the shipped table, by contrast, is a
+    porter bug and stops the pack whole. `already` is how many exception lines the game already has
+    from the shipped table: the MAX_EXCEPTION_LINES cap is shared."""
+    out, errors, seen = [], [], set()
+    for n, raw in enumerate((text or '').splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        try:
+            parsed = parse_adjustments(raw, 'user')
+        except ValueError as e:
+            errors.append(str(e))
+            continue
+        adj = parsed[0]
+        if adj.title_id != title_id:
+            errors.append(f'user line {n}: {adj.title_id} is not this game ({title_id}): dropped')
+            continue
+        if (adj.kind, adj.key) in seen:
+            errors.append(f'user line {n}: {title_id} already has a {adj.kind} line for {adj.key}: dropped')
+            continue
+        if already + len(out) >= MAX_EXCEPTION_LINES:
+            errors.append(f'user line {n}: {title_id} already has {MAX_EXCEPTION_LINES} exception lines '
+                          f'(shipped table plus the player\'s): dropped, fix the layer instead')
+            continue
+        seen.add((adj.kind, adj.key))
+        out.append(adj)
+    return out, errors
+
+
+def find_user_exceptions(pack_root, title_id):
+    """The player's lines from the previous pack, found by its manifest (the pack's name comes from
+    the NACP and is not known when the preparation decides, as with universal_learn.find_pack_choice).
+    No pack or no file: ('', None). Returns (text, pack folder)."""
+    import json
+    from pathlib import Path
+    root = Path(pack_root) if pack_root else None
+    if root is None or not root.is_dir():
+        return '', None
+    tid = str(title_id).upper()
+    for manifest in sorted(root.glob('*-data/manifest.json')):
+        try:
+            data = json.loads(manifest.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if str(data.get('title_id', '')).upper() == tid:
+            try:
+                return (manifest.parent / USER_EXCEPTIONS_FILE).read_text(encoding='utf-8'), manifest.parent
+            except OSError:
+                return '', manifest.parent
+    return '', None
+
+
+def user_exceptions_text(adjustments):
+    """The player's lines as the pack file carries them, written back on every repreparation."""
+    lines = ['# Excepciones de una línea aprobadas por el jugador en KYVREN (Sistema Dual Fase 5).',
+             '# Formato: title ID, tipo (env/cfg/sdk), valor, motivo. Máximo 3 por juego',
+             '# contando la tabla con evidencia; el porter las valida y las aplica al repreparar.']
+    lines += [a.line() for a in adjustments]
+    return '\n'.join(lines) + '\n'
+
+
+def user_exceptions_fingerprint(adjustments):
+    """The mount stamp's record of the player's lines: a changed set makes the next mounted
+    preparation a full one once (an sdk line keeps its NRO only when the modules are rewritten)."""
+    import hashlib
+    body = '\n'.join(a.line() for a in adjustments)
+    return hashlib.sha256(body.encode('utf-8')).hexdigest()[:16] if body else ''
+
+
 def apply_adjustments(rows, adjustments):
     """The exception and recovery lines applied over the deduced rows: (rows, env rows, notes, online SDK wanted).
     A cfg line states its key over the deduction, an env line is an env.txt row, an sdk line wants the game's own

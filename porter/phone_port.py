@@ -942,6 +942,7 @@ class PhonePort(pipeline.Port):
             adjustments = universal.exceptions_for(tid)
         except (OSError, ValueError) as e:
             raise BuildError(f'the universal exceptions table is broken: {e}') from e
+        shipped_count = len(adjustments)
         self.universal_recovery_file = self.work / 'universal-recovery.tsv'
         self.universal_recovery_seen = set()
         try:
@@ -957,6 +958,30 @@ class PhonePort(pipeline.Port):
             # después y ganan en apply_adjustments (usuario > excepción >
             # perfil > default universal).
             adjustments = list(self.learned.adjustments) + adjustments
+        # Sistema Dual Fase 5: las líneas que el jugador aprobó en la
+        # tarjeta de diagnóstico (propuesta del asistente, regla conocida
+        # o su mano), guardadas en el paquete anterior. Van últimas: el
+        # usuario gana. Se validan otra vez aquí —formato, tope compartido
+        # con la tabla y, para env, alcance profile en settings.tsv— y
+        # una línea mala se cae con su motivo, sin frenar el paquete: es
+        # estado local, como la recuperación.
+        self.universal_user = []
+        user_text, _user_pack = universal.find_user_exceptions(
+            self.pack_dir_root() if self.o.app else self.o.out, tid)
+        if user_text:
+            user_lines, user_errors = universal.parse_user_exceptions(
+                user_text, tid, already=shipped_count)
+            for error in user_errors:
+                say(f'[RED] línea aprobada por el jugador no aplicada: {error}')
+            for adj in user_lines:
+                if adj.kind == 'env':
+                    bad = settings_registry.check_env([adj.value], ('profile',), 'user exception ')
+                    if bad:
+                        say(f'[RED] línea aprobada por el jugador no aplicada: {"; ".join(bad)}')
+                        continue
+                self.universal_user.append(adj)
+            adjustments = adjustments + self.universal_user
+        self.universal_user_fp = universal.user_exceptions_fingerprint(self.universal_user)
         self.universal_adjustments = adjustments
         for adj in adjustments:
             say(f'universal {adj.describe()}')
@@ -994,6 +1019,13 @@ class PhonePort(pipeline.Port):
                 # apagado): reusarlos dejaría parches viejos o perdería los
                 # nuevos. Una preparación completa y el sello nuevo manda.
                 say('Modo Montaje: el perfil del que aprende la preparación cambió desde los módulos en caché; esta preparación es completa, para reescribir los módulos con el aprendizaje de hoy')
+                self.mount_light = None
+            if self.mount_light and self.mount_light.get('user_fingerprint', '') != getattr(self, 'universal_user_fp', ''):
+                # Sistema Dual Fase 5: las líneas aprobadas por el jugador
+                # cambiaron desde los módulos en caché (una sdk conserva su
+                # NRO solo si los módulos se reescriben): una preparación
+                # completa y el sello nuevo manda.
+                say('Modo Montaje: las excepciones aprobadas por el jugador cambiaron desde los módulos en caché; esta preparación es completa, para aplicarlas enteras')
                 self.mount_light = None
             if self.mount_light and not universal_learn.sysdata_stamp_matches(
                     self.mount_light, getattr(self, 'sysdata_ids', ())):
@@ -1835,7 +1867,7 @@ class PhonePort(pipeline.Port):
                                        **({'universal_learn': '1' if self.learn_applies else '0'}
                                           if getattr(self, 'o', None) is not None and getattr(self.o, 'universal', False)
                                           and getattr(self, 'learned', None) is not None else {})} or None,
-                             files=files, text=self.lists(), icon=icon, drivers=drivers, profile_h=getattr(self, 'profile_h', None),
+                             files=files, text={**self.lists(), **({universal.USER_EXCEPTIONS_FILE: universal.user_exceptions_text(self.universal_user)} if getattr(self, 'universal_user', None) else {})}, icon=icon, drivers=drivers, profile_h=getattr(self, 'profile_h', None),
                              exe=host if on_linux() else None,   # the launcher's line: the manifest names the ELF the launcher runs
                              pack_base=str(dst) if self.o.app else None,   # the app's mode: the pack lives in the app's own folder, not in the app's files folder
                              progress=lambda what, done, total: PROG.set(step=f'linking {what}', done=done, total=total, unit='B'))
@@ -1869,6 +1901,10 @@ class PhonePort(pipeline.Port):
                 # si el perfil cambia, la próxima preparación montada es
                 # completa (extract) en vez de reusar módulos viejos.
                 'learn_fingerprint': getattr(self, 'learn_stamp_fp', ''),
+                # Sistema Dual Fase 5: la huella de las líneas aprobadas
+                # por el jugador; si cambia, la próxima preparación
+                # montada es completa una vez.
+                'user_fingerprint': getattr(self, 'universal_user_fp', ''),
             })
             say(f'Modo Montaje: extracted RomFS{" and DLC" if aoc_mounted else ""} pruned, {freed / 2**30:.2f} GB freed; only the modules, '
                 f'game.cfg, the shader bundle and the caches stay on disk (mount-cache.json in {self.work})')
