@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Build the phone app: the payload (the rootfs, the build tools, the tool's tree) and the APK.
 #
-#   bash packaging/android-apk/build_apk.sh [debug|release] [--bundle-payload] [--force-env] [--no-payload]
+#   bash packaging/android-apk/build_apk.sh [debug|release] [--bundle-payload] [--force-env] [--no-payload] [--kyvren]
+#
+# --kyvren builds the KYVREN app (the :kyvren module: same engine and environment, its own
+# package, signing and console interface) instead of Switch One (:app). The environment parts
+# are the same three release assets either way.
 #
 # The steps:
 #   1. the rootfs from the nixport payload release (the patched glibc, Python and the rest of the runtime)
@@ -32,7 +36,10 @@ payload_flag=""
 bundle_flag=""
 # --force-env: pack the environment parts again whatever the fingerprint says
 force_env_flag=""
+# --kyvren: the KYVREN app module instead of Switch One
+module="app"
 for a in "$@"; do
+    [[ $a == --kyvren ]] && module="kyvren"
     [[ $a == --no-payload ]] && payload_flag="-PnoPayload"
     [[ $a == --bundle-payload ]] && bundle_flag="1"
     [[ $a == --force-env ]] && force_env_flag="--force-env"
@@ -185,10 +192,10 @@ fi
 echo ">> the APK"
 # The old APK goes first: the packaging task writes the new zip over the old file, and a smaller build
 # would leave the old bytes in it (a 380 MB APK that holds 215 MB of content).
-rm -f "$root/android/app/build/outputs/apk/$variant/"*.apk
+rm -f "$root/android/$module/build/outputs/apk/$variant/"*.apk
 cd "$root/android"
-./gradlew ":app:assemble$("$py" -c "print('Debug' if '$variant' == 'debug' else 'Release')")" $payload_flag --console=plain
-apk=$(ls -t "$root/android/app/build/outputs/apk/$variant"/*.apk | head -1)
+./gradlew ":$module:assemble$("$py" -c "print('Debug' if '$variant' == 'debug' else 'Release')")" $payload_flag --console=plain
+apk=$(ls -t "$root/android/$module/build/outputs/apk/$variant"/*.apk | head -1)
 echo
 echo "APK: $apk ($(du -m "$apk" | cut -f1) MB)"
 if [[ -z $payload_flag && -z $bundle_flag ]]; then
