@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -103,6 +104,7 @@ import com.nx.android.domain.GameEntry
 import com.nx.android.domain.GameFolderScanner
 import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.GameStatus
+import com.nx.android.domain.MountCache
 import com.nx.android.domain.MountFile
 import com.nx.android.domain.MountLibrary
 import com.nx.android.domain.PreparedNotice
@@ -266,6 +268,20 @@ fun KyvrenRoot(
     fun play(entry: GameEntry) {
         val pack = entry.pack
         if (pack != null && library.statusOf(entry) == GameStatus.DONE) {
+            // Modo Montaje (Fase 5): capturas de shaders sin traducir se
+            // traducen una vez con la preparación ligera (módulos en caché,
+            // sin re-extraer) y quedan en la caché compartida; después entra
+            // solo. Sin capturas pendientes, el arranque es directo.
+            val mountSource = pack.romfsMount.takeIf { it.isNotBlank() }?.let { File(it) }
+            if (mountSource != null && mountSource.isFile && !port.running &&
+                MountCache.pendingCaptures(pack.pack)
+            ) {
+                actions.onToast(
+                    "Shaders nuevos capturados jugando: los traduzco una vez y quedan en caché"
+                )
+                prepare(mountSource, thenPlay = true, mountPath = mountSource.absolutePath)
+                return
+            }
             store.notePlayed(entry.titleId, entry.label)
             actions.onRun(pack.pack, entry.label)
         } else if (entry.mount != null) {
@@ -474,6 +490,9 @@ fun KyvrenRoot(
                         KyvSection.CONFIGURACION -> KyvrenSettings(
                             prefs = prefs,
                             store = store,
+                            games = games,
+                            mountIconDir = mountIconDir,
+                            portRunning = port.running,
                             environmentSetup = environmentSetup,
                             envBuild = envBuild,
                             actions = actions,
@@ -1295,6 +1314,9 @@ private fun KyvrenAchievements(store: KyvrenStore, games: List<GameEntry>, libra
 private fun KyvrenSettings(
     prefs: PrefsStore,
     store: KyvrenStore,
+    games: List<GameEntry>,
+    mountIconDir: File,
+    portRunning: Boolean,
     environmentSetup: EnvironmentSetup,
     envBuild: EnvBuildState,
     actions: AppActions,
@@ -1395,6 +1417,59 @@ private fun KyvrenSettings(
         ) {
             if (!actions.storageOk()) {
                 KyvrenRedButton("Dar acceso", Icons.Filled.CheckCircle) { actions.onAskStorage() }
+            }
+        }
+
+        // Modo Montaje (Fase 5): la caché en disco, visible y borrable.
+        var cacheBreakdown by remember { mutableStateOf<MountCache.Breakdown?>(null) }
+        var cacheConfirm by remember { mutableStateOf(false) }
+        val cacheScope = rememberCoroutineScope()
+        LaunchedEffect(games) {
+            cacheBreakdown = withContext(Dispatchers.IO) {
+                MountCache.breakdown(MountCache.roots(games, mountIconDir))
+            }
+        }
+        KyvrenSettingCard(
+            icon = Icons.Filled.Delete,
+            title = "Caché de montaje",
+            desc = cacheBreakdown?.let { b ->
+                "Total: ${PreparedNotice.formatBytes(b.total)} · módulos en caché " +
+                    "${PreparedNotice.formatBytes(b.modules)} · shaders compartidos " +
+                    "${PreparedNotice.formatBytes(b.sharedShaders)} · capturas " +
+                    "${PreparedNotice.formatBytes(b.captures)} · texturas transcodificadas " +
+                    "${PreparedNotice.formatBytes(b.textures)} · miniaturas " +
+                    "${PreparedNotice.formatBytes(b.icons)}. En GPU sin BC (Mali) las texturas " +
+                    "transcodificadas quedan en disco y esta caché puede crecer; en Adreno con " +
+                    "BC no se transcodifica nada. Limpiarla no borra juegos ni guardados: la " +
+                    "próxima preparación re-extrae los módulos y las capturas se vuelven a capturar."
+            } ?: "Midiendo la caché de los juegos montados…",
+        ) {
+            KyvrenRedButton(
+                when {
+                    portRunning -> "Esperá a que termine la preparación"
+                    cacheConfirm -> "Tocá de nuevo para limpiar la caché"
+                    else -> "Limpiar caché de montaje"
+                },
+                Icons.Filled.Delete,
+            ) {
+                if (!portRunning) {
+                    if (!cacheConfirm) {
+                        cacheConfirm = true
+                    } else {
+                        cacheConfirm = false
+                        cacheScope.launch {
+                            val freed = withContext(Dispatchers.IO) {
+                                MountCache.clear(MountCache.roots(games, mountIconDir))
+                            }
+                            cacheBreakdown = withContext(Dispatchers.IO) {
+                                MountCache.breakdown(MountCache.roots(games, mountIconDir))
+                            }
+                            actions.onToast(
+                                "Caché de montaje limpia: ${PreparedNotice.formatBytes(freed)} liberados"
+                            )
+                        }
+                    }
+                }
             }
         }
 
