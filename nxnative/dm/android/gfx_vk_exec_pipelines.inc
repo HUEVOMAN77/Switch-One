@@ -129,6 +129,14 @@ static VkPipeline graphics_pipeline(const pkey *k, VkPipelineLayout layout) {
 // ---- pipeline prewarm: every pipeline the game needed is recorded (DM_ROOT/vk_pipelines.bin) and made again at the next boot on background
 // threads, before the game reaches it, so a scene seen once never stalls a frame on a pipeline compile again (the driver's compile, not the
 // pipeline cache's lookup, is the cost: tens of milliseconds per pipeline on Adreno). DM_VK_NOPREWARM=1 turns it off.
+// Sistema Dual Fase 3: the records are deduplicated at start (the merge between runs: what any earlier run recorded stays recorded, once),
+// the threads pause while the thermal governor says SEVERE+ and can be cancelled outright (dm_prewarm_cancel, on pause/destroy), and when
+// the last thread finishes the pipeline cache is saved, so the warmed pipelines persist even if the process is killed right after. The
+// decisions are dm_perf_policy.h; the thermal reading is perf_android.c's (weak here: no perf module, no reading, work allowed).
+#include "dm_perf_policy.h"
+__attribute__((weak)) int dm_thermal_status(void) { return -1; }
+static _Atomic int g_pw_cancel;
+void dm_prewarm_cancel(void) { atomic_store(&g_pw_cancel, 1); }
 #define PIPE_MAGIC 0x33455050u   // "PPE3"; geometry effects/rasterization now have separate pipeline keys
 // debug_mode shifted the key's fields without changing its padded size; PPE1 prewarm records otherwise decoded as 76 colour targets and crashed Adreno at startup.
 static FILE *g_prec;
@@ -153,25 +161,44 @@ static void pipe_record(const pkey *k) {   // (under g_pipe_mu: only queued here
     pthread_cond_signal(&g_precq_cv); pthread_mutex_unlock(&g_precq_mu);
 }
 static pkey *g_pw; static size_t g_pw_n; static volatile size_t g_pw_next, g_pw_done;
+static _Atomic int g_pw_threads;
 static void *prewarm_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk prewarm");
     setpriority(PRIO_PROCESS, 0, 10);   // below the game's threads: prewarm uses idle cores
     for (;;) {
+        if (atomic_load(&g_pw_cancel)) break;
+        // thermal governor: at SEVERE+ the background compiles wait (checked between
+        // pipelines, so a compile already in the driver finishes); the game's own
+        // on-demand pipelines are not gated by this. Cancellable while waiting.
+        while (!dm_background_allowed(dm_thermal_status())) {
+            if (atomic_load(&g_pw_cancel)) goto out;
+            struct timespec ts = {1, 0}; nanosleep(&ts, NULL);
+        }
         size_t i = __atomic_fetch_add(&g_pw_next, 1, __ATOMIC_RELAXED); if (i >= g_pw_n) break;
         const pkey *k = &g_pw[i];
         pthread_mutex_lock(&g_pipe_mu); int have = nvn_hm_get(&g_pipes, k) != NULL; pthread_mutex_unlock(&g_pipe_mu);
-        if (have) continue;
-        vkshader_t *stg[3] = {0}; int ok = 1;
-        for (int s = 0; s < 3; s++) if (k->key[s] && !(s == 1 && k->raster_discard)) { stg[s] = vk_shader(k->key[s], s); if (!stg[s]) ok = 0; }
-        if (!ok || !stg[0]) continue;
-        VkDescriptorSetLayout dsl[5] = {0}; int nsets = 0;
-        for (int s = 0; s < 3; s++) if (stg[s]) { dsl[stg[s]->set] = stg[s]->dsl; if (stg[s]->set + 1 > nsets) nsets = stg[s]->set + 1; }
-        VkPipeline p = build_pipeline(k, vk_pipeline_layout(dsl, nsets), stg);
-        pthread_mutex_lock(&g_pipe_mu);
-        if (!nvn_hm_get(&g_pipes, k)) nvn_hm_put(&g_pipes, k, p); else if (p != (void *)1) vkDestroyPipeline(V.dev, p, NULL);
-        pthread_mutex_unlock(&g_pipe_mu);
+        if (!have) {
+            vkshader_t *stg[3] = {0}; int ok = 1;
+            for (int s = 0; s < 3; s++) if (k->key[s] && !(s == 1 && k->raster_discard)) { stg[s] = vk_shader(k->key[s], s); if (!stg[s]) ok = 0; }
+            if (ok && stg[0]) {
+                VkDescriptorSetLayout dsl[5] = {0}; int nsets = 0;
+                for (int s = 0; s < 3; s++) if (stg[s]) { dsl[stg[s]->set] = stg[s]->dsl; if (stg[s]->set + 1 > nsets) nsets = stg[s]->set + 1; }
+                VkPipeline p = build_pipeline(k, vk_pipeline_layout(dsl, nsets), stg);
+                pthread_mutex_lock(&g_pipe_mu);
+                if (!nvn_hm_get(&g_pipes, k)) nvn_hm_put(&g_pipes, k, p); else if (p != (void *)1) vkDestroyPipeline(V.dev, p, NULL);
+                pthread_mutex_unlock(&g_pipe_mu);
+            }
+        }
         size_t d = __atomic_add_fetch(&g_pw_done, 1, __ATOMIC_RELAXED);
         if (d == g_pw_n || d % 500 == 0) VKLOG("prewarm: %zu of %zu pipelines", d, g_pw_n);
+    }
+out:
+    if (atomic_fetch_sub(&g_pw_threads, 1) == 1 && !atomic_load(&g_pw_cancel)) {
+        // the warmed set is complete: persist the pipeline cache now (the burst/timer
+        // saves in gfx_vk_pipeline_cache.inc remain), so a kill right after boot does
+        // not lose the merge this run just made.
+        void vk_pipeline_cache_save(void); vk_pipeline_cache_save();
+        VKLOG("prewarm: done, %zu pipelines recorded for this game; pipeline cache saved", g_pw_n);
     }
     return NULL;
 }
@@ -185,12 +212,19 @@ static void prewarm_start(void) {
         if (n > 0) { g_pw = malloc((size_t)n * sizeof(pkey)); g_pw_n = fread(g_pw, sizeof(pkey), (size_t)n, f); }
     }
     if (f) fclose(f);
-    // rewrite the file with the records read (dropping a torn last record), then append to it
+    // merge between runs: deduplicate what earlier runs recorded (a pipeline met again
+    // was appended again), then rewrite the file with the unique set and append to it
+    size_t read_n = g_pw_n;
+    if (g_pw_n) g_pw_n = dm_dedup_records(g_pw, g_pw_n, sizeof(pkey));
     g_prec = fopen(path, "wb"); if (g_prec) { fwrite(hdr, sizeof hdr, 1, g_prec); if (g_pw_n) fwrite(g_pw, sizeof(pkey), g_pw_n, g_prec); fflush(g_prec); }
+    if (read_n != g_pw_n) VKLOG("prewarm: %zu recorded pipelines, %zu duplicates merged away", g_pw_n, read_n - g_pw_n);
     if (!g_pw_n || getenv("DM_VK_NOPREWARM")) { VKLOG("prewarm: %zu pipelines recorded%s", g_pw_n, g_pw_n ? ", off (DM_VK_NOPREWARM)" : ""); return; }
     long nc = sysconf(_SC_NPROCESSORS_ONLN); int nt = nc >= 8 ? 3 : nc >= 4 ? 2 : 1;
     VKLOG("prewarm: %zu recorded pipelines on %d threads", g_pw_n, nt);
-    for (int i = 0; i < nt; i++) { pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED); pthread_create(&t, &a, prewarm_thread, NULL); pthread_attr_destroy(&a); }
+    atomic_store(&g_pw_threads, nt);
+    for (int i = 0; i < nt; i++) { pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&t, &a, prewarm_thread, NULL)) atomic_fetch_sub(&g_pw_threads, 1);
+        pthread_attr_destroy(&a); }
 }
 // ---- what each thread is building, for the crash dump. Issue #64: Super Mario Bros. Wonder crashed in the Adreno 750's shader compiler (libllvm-qgl.so, driver 512.762)
 // at its title scene, with no log line to say which pipeline or which thread; and a pipeline that crashes is never recorded for the prewarm, so every run met it again.

@@ -258,6 +258,7 @@ static void go_background(void) { if (!atomic_load(&g_running) || atomic_exchang
     hold_sync(); dm_gfx_suspend(1); shake_sensor(0); }
 static void go_foreground(void) { if (!atomic_load(&g_running) || !atomic_exchange(&g_bg, 0)) return; dm_gfx_suspend(0); hold_sync(); dm_focus_set(2); shake_sensor(1); }
 void dm_perf_gpu_release(void);   // perf_android.c: the GPU's clock control back to its governor (DM_GPU_TURBO)
+__attribute__((weak)) void dm_prewarm_cancel(void) {}   // gfx_vk_exec_pipelines.inc: stop the pipeline prewarm (Sistema Dual Fase 3)
 // The clock control goes back after go_background: its dm_gfx_suspend waits for the presents in progress, and one of them could otherwise set the GPU's power control again
 static void on_pause(ANativeActivity *a) { (void)a; go_background(); dm_perf_gpu_release(); }
 // Back in front, the game is out of focus until the window has the input focus again (Android sends it after onResume): without this it stayed OutOfFocus for good,
@@ -314,7 +315,7 @@ static void activity_game_mode(ANativeActivity *a) {
     dm_perf_game_mode(mode);   // absent service / older Android keeps the standard policy
 }
 static void on_resume(ANativeActivity *a) { if (g_quit) { act_finish(a); return; } immersive(a); activity_game_mode(a); go_foreground(); }
-static void on_destroy(ANativeActivity *a) { (void)a; dm_perf_gpu_release(); _exit(0); }   // one game per process
+static void on_destroy(ANativeActivity *a) { (void)a; dm_prewarm_cancel(); dm_perf_gpu_release(); _exit(0); }   // one game per process
 
 // ---- input ----
 static AInputQueue *g_queue; static _Atomic(ALooper *) g_ilooper;
@@ -1440,7 +1441,7 @@ static void pad_mark_used(int32_t device, int p) {   // p: the player its input 
 void dm_front_pause(void) { go_background(); dm_perf_gpu_release(); }
 void dm_front_resume(void) { go_foreground(); }
 void dm_front_focus(int focused) { if (atomic_load(&g_running) && !atomic_load(&g_bg)) dm_focus_set(focused ? 1 : 2); }
-void dm_front_destroy(void) { dm_perf_gpu_release(); _exit(0); }   // one game per process
+void dm_front_destroy(void) { dm_prewarm_cancel(); dm_perf_gpu_release(); _exit(0); }   // one game per process
 int dm_front_quit_pending(void) { return g_quit; }
 void dm_front_window_created(ANativeWindow *w) { pthread_mutex_lock(&g_win_mu); g_win = w; pthread_mutex_unlock(&g_win_mu); }
 void dm_front_window_destroyed(void) { pthread_mutex_lock(&g_win_mu); g_win = NULL; pthread_mutex_unlock(&g_win_mu); vk_window_lost(); }
