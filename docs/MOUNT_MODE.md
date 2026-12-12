@@ -545,3 +545,122 @@ invalidación, poda de `aoc/`.
 - **Sigue**: Fase 7 (producto: compatibilidad honesta por modo en
   `universal_compat.tsv`, UI de fallback visible y release solo tras un
   juego real montado en el teléfono, con actualización y DLC).
+
+## Fase 7 (producto: huecos cerrados, compatibilidad por modo, guion de teléfono)
+
+Revisión de la experiencia completa en código, sin rediseñar la interfaz
+aprobada (tablero negro/rojo, menú Inicio/Juegos/Favoritos/Historial/
+Logros/Configuración). Lo que ya estaba bien y no se tocó: la carpeta
+elegida y el último escaneo persisten en el store de KYVREN; el detalle
+dice «Montado desde NSP» con los orígenes y la versión mostrada es la de
+la actualización; Configuración muestra la «Caché de montaje» con tamaño,
+desglose, limpiar con confirmación y el texto honesto Mali/Adreno; los
+guardados siguen por title ID, intactos en todos los caminos; la ruta de
+paquete universal clásica (agregar juego, preparar sin montar) no cambió.
+
+Huecos reales encontrados y corregidos, con cambios mínimos:
+
+1. **Montado ya preparado con el original movido**: Jugar lanzaba igual y
+   el host respondía rom no encontrado. Ahora la grilla y el detalle dicen
+   «Archivo no encontrado», Jugar no lanza y un aviso nombra el archivo
+   que falta y ofrece reubicar la base (re-preparar montado desde la ruta
+   nueva, reusando los módulos en caché del sello de la Fase 5) o, si la
+   base sigue ahí y falta la actualización/DLC, re-preparar el montaje o
+   preparar el paquete clásico. Guardados intactos.
+2. **Actualización o DLC movido en la carpeta**: solo se marcaba si
+   faltaba el archivo principal; montar sin esa capa habría servido otra
+   versión o caído a clásico en silencio. Ahora cualquier archivo que
+   falta marca la entrada, reubicar apunta a ese archivo, y el aviso
+   ofrece también el paquete clásico desde la base, con el motivo a la
+   vista.
+3. **Fallback clásico invisible**: si el porter rechazaba el montaje, el
+   paquete quedaba clásico pero el aviso solo decía que el original se
+   podía borrar. Ahora, si se pidió montar y el paquete no montó, el
+   aviso dice «No se pudo montar desde el archivo original: quedó el
+   paquete clásico» y que el motivo está en el registro de la
+   preparación. El juego igual juega, desde la extracción.
+4. **Carpeta elegida borrada o movida**: re-escanearla vaciaba la
+   biblioteca guardada con un «no encontré juegos». Ahora se dice que la
+   carpeta ya no está, la biblioteca guardada queda como estaba y
+   Configuración lo muestra hasta elegirla de nuevo.
+
+Compatibilidad por modo: `porter/universal_compat.tsv` gana la columna
+`mode` (`package` = paquete clásico, `mount` = leído del dump original),
+validada en `porter/universal.py`; el mismo juego en el mismo teléfono
+puede llevar una fila de cada modo y un duplicado del mismo modo se
+rechaza. **Sin filas nuevas**: ninguna corrida real todavía, nada
+inventado. La compatibilidad no cambia por montar: el motor sigue siendo
+el techo; una fila `mount` prueba además el lector de dumps.
+
+### Estado final de la misión
+
+Hecho en código (Fases 1-7, rama `kyvren`): biblioteca desde carpeta sin
+preparar con identidad real; lector NSP/XCI/NSZ/XCZ en el host C con
+overlay BKTR base+actualización y DLC por índice; preparación montada sin
+copia del RomFS, módulos en caché con sello y poda, repreparación sin
+re-extraer; caché medible y borrable en Configuración; fallback clásico
+visible con motivo; reubicación de archivos movidos; esquema de
+compatibilidad por modo. Límites que quedan, honestos: la primera
+preparación todavía extrae una vez (descubrir shaders leyendo del montaje
+quedó fuera en la Fase 6); el nonce CTR corregido en la Fase 6 nunca se
+probó contra un dump real; aquí no se compila APK ni Kotlin (sin
+JDK/NDK) y nada corrió en un teléfono.
+
+Espera teléfono, y solo eso: compilar con Manus (mensaje abajo), correr
+el guion de prueba con Celeste montado, y recién con un juego real
+montado en el teléfono de Edward, release. Sin release público hasta
+entonces.
+
+### Guion de prueba en teléfono para Edward
+
+1. Instalá el APK de KYVREN que compile Manus (misma llave de siempre,
+   CN=KYVREN: instala encima sin borrar nada). Completá el primer
+   arranque si lo pide: acceso a archivos, entorno y tu `prod.keys`.
+2. En Juegos o Configuración tocá «Elegir carpeta de juegos» y elegí la
+   carpeta donde tenés Celeste (con su actualización y DLC en la misma
+   carpeta, si los tenés). Tiene que aparecer con su nombre, icono y
+   versión reales, como «Listo para montar», sin preparar nada. Si tiene
+   actualización, anotá la versión que muestra: es la de la
+   actualización.
+3. Tocá Jugar en Celeste. La primera vez hay una preparación ligera
+   (extrae una vez; puede tardar unos minutos) y después entra solo.
+   Verificá: llega al título, podés jugar el prólogo, se escucha el
+   sonido y podés guardar la partida.
+4. Salí y abrí el detalle de Celeste: tiene que decir «Montado desde
+   NSP», con la ruta de origen y la misma versión del paso 2. No borres
+   ni muevas ese archivo: el juego se lee de ahí.
+5. En Configuración mirá «Caché de montaje» y anotá el total y el
+   desglose. Eso es todo lo que el montaje deja en disco además del
+   paquete; el NSP sigue siendo el juego.
+6. Tocá Jugar otra vez: el segundo arranque tiene que ser directo, sin
+   preparar nada (solo si se capturaron shaders nuevos jugando, los
+   traduce una vez y entra). Tu guardado tiene que seguir ahí.
+7. Si querés, probá también un juego con actualización y DLC desde la
+   carpeta, y mover el NSP de Celeste a otra carpeta: KYVREN tiene que
+   decir «Archivo no encontrado» y ofrecer reubicarlo, sin perder el
+   guardado.
+8. Si algo falla: no borres el NSP ni limpies la caché. Abrí el detalle
+   del juego, tocá «Compartir registro» y mandá ese archivo, contando en
+   qué paso falló, qué decía la pantalla, la versión de Celeste y si
+   tenía actualización o DLC.
+9. Contame cómo fue: si jugó, FPS aproximados, sonido sí o no y el
+   tamaño de la caché del paso 5. Con eso se anota la primera fila real
+   de compatibilidad en modo montaje y se decide el release.
+
+### Mensaje para Manus
+
+```text
+Compilá KYVREN desde la rama kyvren de HUEVOMAN77/Switch-One, en su head
+más reciente (el cierre de la Fase 7 del Modo Montaje).
+Comando: bash packaging/android-apk/build_apk.sh release --kyvren
+Llave: la de KYVREN (el secreto KYVREN_KEYSTORE_B64 ya está configurado);
+verificá que el certificado diga CN=KYVREN antes de entregar. No uses la
+llave de Switch One ni una clave debug.
+Entregá solo el APK para probar en el teléfono. NO publiques release
+todavía: el release espera a que un juego real corra montado en el
+teléfono. Si igual subís un release de prueba, tiene que llevar también
+las tres partes environment-*.pkg, porque releases/latest alimenta el
+entorno de KYVREN y de Switch One.
+Al entregar decí: el head exacto que compilaste, si el certificado dice
+CN=KYVREN, y cualquier error de compilación completo (Kotlin incluido).
+```

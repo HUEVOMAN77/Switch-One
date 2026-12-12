@@ -67,6 +67,36 @@ crecer; en Adreno con BC no se transcodifica nada). Si jugando se capturaron sha
 nuevos, tocar Jugar los traduce una vez con la preparación ligera y después entra; sin
 capturas, el segundo arranque es directo, sin re-preparar.
 
+## Modo Montaje: cómo se usa
+
+En palabras simples: en vez de extraer el juego entero a disco, KYVREN lo lee directo de tu
+archivo original (NSP/XCI/NSZ/XCZ).
+
+1. En Juegos o Configuración, «Elegir carpeta de juegos»: KYVREN conoce los juegos de esa
+   carpeta sin preparar nada (nombre, versión e icono reales, base con su actualización y DLC
+   adjuntos) y quedan como «Listo para montar». La carpeta elegida queda guardada.
+2. Tocá Jugar. La primera vez hay una preparación ligera que todavía extrae una vez
+   (configuración, módulos y shaders; puede tardar unos minutos); desde la segunda, el
+   arranque es directo y los módulos quedan en caché. El detalle dice «Montado desde NSP» con
+   los archivos de origen y la versión de la actualización.
+3. **Conservá los archivos originales**: a diferencia del paquete clásico, acá el NSP (y su
+   actualización y DLC) ES el juego; si lo movés, KYVREN lo marca como «Archivo no encontrado»
+   y ofrece reubicarlo o preparar el paquete clásico. Tus guardados no se pierden.
+4. En disco solo queda caché (módulos, shaders, capturas, texturas, miniaturas): en
+   Configuración, «Caché de montaje» dice cuánto ocupa y permite limpiarla sin borrar juegos
+   ni guardados.
+5. Si un juego no se puede montar, KYVREN lo dice y prepara el paquete clásico de siempre,
+   que juega desde la extracción. Montar no cambia la compatibilidad: el motor sigue siendo
+   el techo, igual que en el paquete clásico.
+
+Modo Montaje, Fase 7 (producto): un original movido ya no lanza a un rom vacío (se nombra lo
+que falta y se ofrece reubicar o el paquete clásico), una actualización o DLC movido también
+se marca, el fallback a paquete clásico se dice en pantalla con su motivo en el registro, y
+re-escanear una carpeta borrada ya no vacía la biblioteca guardada. La tabla de compatibilidad
+(`porter/universal_compat.tsv`) distingue modo paquete/montaje, todavía sin filas: ninguna
+corrida real aún. El guion de prueba en teléfono y el estado final de la misión están en
+`docs/MOUNT_MODE.md`; sin release hasta que un juego real corra montado en un teléfono.
+
 ## Compilar
 
 ```bash
@@ -83,7 +113,8 @@ Switch One. Un release nuevo marcado como latest tiene que llevar también las t
 
 ## Estado
 
-Beta. La capa universal y esta interfaz todavía no corrieron juntas en un teléfono real: la
-primera prueba es instalar KYVREN, completar el primer arranque (archivos, entorno, prod.keys),
-agregar Celeste y jugar sin perfil. Si algo falla, el registro del juego (detalle → Compartir
+Beta. La capa universal, esta interfaz y el Modo Montaje todavía no corrieron juntos en un
+teléfono real: la primera prueba es el guion de `docs/MOUNT_MODE.md` (instalar KYVREN,
+completar el primer arranque —archivos, entorno, prod.keys—, elegir la carpeta de juegos y
+jugar Celeste montado desde su NSP). Si algo falla, el registro del juego (detalle → Compartir
 registro) dice qué pidió el juego y qué faltó.

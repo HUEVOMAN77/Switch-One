@@ -29,6 +29,20 @@ partes de los releases) y tiene sus propios paquetes, guardados y ajustes.
 Cada quien trae sus juegos y sus `prod.keys`: el repo no lleva código ni claves
 de Nintendo.
 
+## Modo Montaje
+
+KYVREN puede jugar leyendo directo de tu archivo original (NSP/XCI/NSZ/XCZ), sin extraer el
+juego entero a disco: elegí tu carpeta de juegos, los juegos aparecen como «Listo para
+montar» con su nombre, versión e icono reales, y tocá Jugar. La primera vez hay una
+preparación ligera que todavía extrae una vez; después el arranque es directo y en disco solo
+queda caché, medible y borrable en Configuración («Caché de montaje»). A diferencia del
+paquete clásico, **el archivo original se conserva**: es el juego, y si lo movés KYVREN
+ofrece reubicarlo o preparar el paquete clásico. Si un juego no se puede montar, cae al
+paquete clásico y lo dice. Montar no cambia la compatibilidad: el motor sigue siendo el
+techo. Detalle y límites honestos en [docs/MOUNT_MODE.md](docs/MOUNT_MODE.md) y
+[docs/KYVREN.md](docs/KYVREN.md); todavía no corrió en un teléfono real y no hay release
+hasta que un juego real corra montado.
+
 ## Compilar
 
 ```bash
