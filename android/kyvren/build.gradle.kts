@@ -115,6 +115,7 @@ android {
             // que ningún tipo+nombre+calificador puede existir en ambos: el arte de icono de
             // Switch One se borró del res compartido en esta rama.
             java.srcDirs("src/main/java", "../app/src/main/java")
+            kotlin.directories.add("../app/src/main/java")
             res.srcDirs("src/main/res", "../app/src/main/res")
             assets.srcDirs("src/main/assets", "../app/src/main/assets")
             // The list of the games the porter knows: copied into the assets by the task above
