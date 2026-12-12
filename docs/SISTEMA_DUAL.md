@@ -250,18 +250,79 @@ Límites honestos de la Fase 0:
 
 ## Fases siguientes (estructura; no implementadas aún)
 
-### Fase 1 — FPS automáticos y auto-driver
+### Fase 1 — FPS automáticos y auto-driver (esta entrega)
 
-- Quitar el rechazo universal de `--fps60`: buscar la config de
-  FPSLocker-Warehouse por title ID + build ID real del main (el summary de
-  la Fase 0 ya trae ese build ID de la corrida anterior; la preparación lo
-  lee del módulo). Sin config o config no convertible: se juega a la
-  velocidad propia y se dice. Objetivo 30/60 según lo que la corrida
-  anterior midió, nunca por encima de lo que el teléfono sostuvo.
-- `porter/driver_rules.tsv` nuevo: reglas deterministas
-  (GPU/familia → driver recomendado) con su evidencia; la app sugiere, el
-  jugador manda. Sin regla que aplique: driver del sistema, como hoy en el
-  Nova 10.
+Qué se construyó:
+
+- FPS automáticos en universal: la preparación (paquete clásico universal y
+  Modo Montaje, los dos pasan por `PhonePort.fps_unlock`) ya no rechaza el
+  lift. Reutiliza entero el camino que existía (`pipeline.Port.fps_unlock`:
+  build ID real del main extraído, config de FPSLocker-Warehouse de ese
+  build exacto, caché por build en `<build>/android/fpslock/<build>.yaml`
+  — existía de verdad, se verificó —, conversión `porter/fpslocker.py`
+  ALL_FPS → `fpslock.tsv` por `DM_FPS_LOCKS`, MASTER_WRITE → cuts del
+  rewriter, config no aplicable rechazada entera). Sin config o no
+  convertible: se juega a la velocidad propia y el log de preparación lo
+  dice, como antes en la ruta clásica.
+- El OFF explícito gana siempre (`porter/fps_auto.py`): `--no-fps-auto`, o
+  `fps_target=0` (el límite propio del juego) / `fps_target=30` en el
+  `settings.txt` del pack anterior; ese valor se escribe de vuelta en el
+  pack nuevo (antes repreparar lo borraba). Un `--fps60` explícito de hoy
+  gana sobre la fila vieja. La ruta clásica no cambia: sin `--fps60` no hay
+  lift.
+- Corrección de ruta: el pipeline escribía `DM_FPS_LOCKS` apuntando a
+  `/sdcard/Android/data/<package>/files/fpslock.tsv` (la instalación
+  clásica); el pack de la app vive en su carpeta de ports y el host abre la
+  fila tal cual (`hle_fpslock.c`), así que en modo app la fila ahora nombra
+  el pack real. Esto también arregla el `--fps60` clásico dentro de la app.
+- Montaje ligero: el sello `mount-cache.json` ahora registra `fps_build` /
+  `fps_cuts`. Un sello anterior a esta fase no dice si los módulos en caché
+  llevan los cuts MASTER_WRITE, así que la primera preparación montada con
+  lift automático es completa una vez (nunca medio config: escrituras sin
+  cuts) y las ligeras vuelven después.
+- Auto-driver: `porter/driver_rules.tsv` (title ID, build `*` o prefijo,
+  driver, gpu, evidencia obligatoria) sembrada solo con los 29 perfiles de
+  esta rama cuyo `android.tsv` pide `vulkan_driver turnip`, verificados uno
+  por uno contra la rama viva el 2026-12-12. El porter deja el pedido en el
+  pack (`NX2A_DRIVER_AUTO=turnip`, namespace de la app como
+  `NX2A_EXTERNAL_DISPLAY`; ningún `DM_*` nuevo) y la app decide al arrancar
+  (`domain/drivers/AutoDriver.kt`, puro y testeado en JVM): la elección
+  manual (`DM_VK_DRIVER`, vacía = sistema a propósito) gana siempre; solo
+  en Adreno; el Turnip es el de la generación (en la 642L Gen6, el
+  Turnip 710 v4.6 del catálogo, descargado con `DriverCatalog.download` si
+  falta), con aviso de una línea en español en la página de carga. La fila
+  que la app misma escribió por defecto con el Turnip incluido Gen8 en un
+  teléfono no-Gen8 no cuenta como elección manual y la regla la corrige; y
+  con regla en no-Gen8 el default Gen8 ya no se escribe.
+- Tests: `tests/test_fps_auto.py` (decisión, OFF gana, conversión y rechazo
+  entero), `tests/test_driver_rules.py` (tabla, matching por build) y
+  `AutoDriverTest.kt` en `android/kyvren/src/test` (manual gana, Gen6 ≠
+  Gen8). Verdes en Python; el JVM lo corre Manus al compilar (aquí no hay
+  JDK, no se compila APK ni Kotlin).
+
+Límites honestos y guion de teléfono (Edward, Nova 10):
+
+- Nada de esto ha corrido en el teléfono: ni el 30→60 real ni el
+  auto-Turnip real están probados. Guion: (1) preparar un juego universal
+  de 30 fps con config en el warehouse y mirar el log de preparación
+  («60 fps: automatic…» y la línea de escrituras) y luego el contador en
+  juego y el `run-summary.json` (fps medio); (2) poner `fps_target=0`,
+  repreparar y confirmar que el log dice que no se aplica por elección del
+  jugador; (3) preparar Super Mario Bros. Wonder (regla Turnip) y confirmar
+  el aviso «Driver automático: descargo Turnip 710 v4.6…» la primera vez y
+  «uso …» después, y en el summary el driver realmente cargado; (4) elegir
+  el driver del sistema a mano para ese juego y confirmar que la regla no
+  lo toca. Recién con esas corridas se escribe cualquier fila de
+  `universal_compat.tsv`.
+- La siembra de reglas es la de los perfiles verificados ese día: si la
+  rama gana un perfil `vulkan_driver turnip` nuevo, la tabla no lo sabe
+  hasta que alguien agregue su línea con evidencia (el test fija el conteo
+  en 29 a propósito, para que el cambio sea consciente).
+- El objetivo automático es 60 fijo (las filas llevan 30 también y el
+  jugador puede bajarlo en el juego): la idea anterior de elegir 30/60
+  según la corrida previa no se implementó; sin medición en el teléfono,
+  bajar solo sería adivinar. Queda para cuando el summary traiga corridas
+  reales que lo respalden.
 
 ### Fase 2 — Universal aprende de perfiles
 
