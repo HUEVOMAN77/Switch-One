@@ -211,10 +211,10 @@ fun KyvrenRoot(
         if (source != null && port.phase == PortPhase.DONE && port.dataPath.isNotBlank()) {
             pendingSource = null
             val mounted = withContext(Dispatchers.IO) {
-                PreparedNotice.mountedFrom(File(port.dataPath))
+                PreparedNotice.mountedFiles(File(port.dataPath))
             }
-            if (mounted != null) {
-                // Montado desde NSP: el original ES el juego; nunca decir que se borre.
+            if (mounted.isNotEmpty()) {
+                // Montado desde NSP: los originales SON el juego; nunca decir que se borren.
                 actions.onToast(PreparedNotice.mountedMessage(mounted))
             } else {
                 val packBytes = withContext(Dispatchers.IO) { PreparedNotice.packBytes(File(port.dataPath)) }
@@ -272,7 +272,10 @@ fun KyvrenRoot(
             // traducen una vez con la preparación ligera (módulos en caché,
             // sin re-extraer) y quedan en la caché compartida; después entra
             // solo. Sin capturas pendientes, el arranque es directo.
-            val mountSource = pack.romfsMount.takeIf { it.isNotBlank() }?.let { File(it) }
+            // Fase 6: romfsMount es la lista base:actualización:DLC; la
+            // preparación ligera se relanza desde el dump base.
+            val mountSource = pack.romfsMount.takeIf { it.isNotBlank() }
+                ?.substringBefore(':')?.let { File(it) }
             if (mountSource != null && mountSource.isFile && !port.running &&
                 MountCache.pendingCaptures(pack.pack)
             ) {
@@ -285,9 +288,10 @@ fun KyvrenRoot(
             store.notePlayed(entry.titleId, entry.label)
             actions.onRun(pack.pack, entry.label)
         } else if (entry.mount != null) {
-            // Modo Montaje (Fase 4): Jugar enciende el montaje. La primera
-            // vez hay preparación ligera (cfg + shaders, sin copia zstd del
-            // RomFS) y rom se lee del dump original; después, el paquete
+            // Modo Montaje (Fases 4-6): Jugar enciende el montaje. La
+            // primera vez hay preparación ligera (cfg + shaders, sin copia
+            // zstd del RomFS) y rom se lee de los dumps originales (base +
+            // actualización overlay + DLC, Fase 6); después, el paquete
             // montado entra directo por la rama de arriba. Guardados por
             // title ID, igual que siempre.
             val mount = entry.mount ?: return
@@ -1842,14 +1846,20 @@ private fun KyvrenDetail(
                     color = KyvMuted, fontSize = 12.5.sp,
                 )
                 entry.pack?.romfsMount?.takeIf { it.isNotBlank() }?.let { origin ->
+                    // Fase 6: origen es la lista base:actualización:DLC.
+                    val origins = origin.split(':').filter { it.isNotBlank() }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Origen: $origin",
+                        "Origen: " + origins.joinToString(", "),
                         color = KyvMuted, fontSize = 12.5.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "No borres ni muevas ese archivo: el juego se lee de ahí.",
+                        if (origins.size <= 1) {
+                            "No borres ni muevas ese archivo: el juego se lee de ahí."
+                        } else {
+                            "No borres ni muevas ninguno de esos archivos: el juego se lee de ahí."
+                        },
                         color = KyvMuted, fontSize = 12.5.sp,
                     )
                 }

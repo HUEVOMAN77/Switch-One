@@ -12,9 +12,11 @@ import java.io.File
  * acá esa lista de archivos se agrupa por juego: base primero, update y DLC
  * adjuntos. Estas entradas se muestran como «Listo para montar» y, desde la
  * Fase 4, tocar Jugar enciende el montaje: preparación ligera (cfg +
- * shaders) con `--mount-romfs`, y el host lee rom del dump original. Si el
- * montaje no puede (actualización adjunta: el overlay es una fase
- * posterior), el paquete queda clásico y el motivo queda en el registro.
+ * shaders) con `--mount-romfs`, y el host lee rom del dump original.
+ * Desde la Fase 6 la actualización y los DLC adjuntos montan con la base
+ * (overlay BKTR + DLC por índice aoc): la versión mostrada es la del
+ * update y sus archivos ganan. Si el montaje no puede, el paquete queda
+ * clásico y el motivo queda en el registro y en pantalla.
  *
  * Puro Kotlin, sin Android ni Compose: las pruebas corren en la JVM. Las
  * cadenas van en español en el código, como el resto de KYVREN, para no
@@ -147,25 +149,17 @@ object MountLibrary {
 
     /**
      * Por qué esta entrada no puede montarse todavía, o null si puede.
-     * Códigos: "sin_base" (falta el juego base) y "con_actualizacion" (el
-     * montaje lee solo la base; el overlay base+actualización es la Fase 6,
-     * así que montar serviría el RomFS base bajo los módulos del update).
-     * Con actualización Jugar no se bloquea: prepara el paquete clásico y
-     * el porter deja el motivo en el registro.
+     * Único código: "sin_base" (falta el juego base). Desde la Fase 6 una
+     * actualización adjunta ya no bloquea: monta como overlay sobre la
+     * base (BKTR) con sus módulos, y los DLC montan por su índice aoc.
      */
-    fun mountBlockReason(entry: MountEntry): String? = when {
-        !entry.hasBase -> "sin_base"
-        entry.updateCount > 0 -> "con_actualizacion"
-        else -> null
-    }
+    fun mountBlockReason(entry: MountEntry): String? =
+        if (!entry.hasBase) "sin_base" else null
 
     /** El motivo de no montar, en lenguaje de jugador. */
     fun mountBlockText(code: String?): String? = when (code) {
         null -> null
         "sin_base" -> "Falta el juego base en la carpeta para poder jugarlo."
-        "con_actualizacion" ->
-            "Este juego tiene una actualización y el montaje todavía lee solo el juego base: " +
-                "se prepara el paquete clásico, como siempre."
         else -> "Este juego todavía no se puede montar: se prepara el paquete clásico."
     }
 

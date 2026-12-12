@@ -41,24 +41,39 @@ object PreparedNotice {
             "(original: ${formatBytes(sourceBytes)} · paquete: ${formatBytes(packBytes)})"
 
     /**
-     * El dump original del que el paquete monta rom (`DM_ROMFS_MOUNT=` de
-     * env.txt, Modo Montaje Fase 4), o null si el paquete es clásico. Es la
-     * verdad del paquete ya hecho: si el porter rechazó el montaje (p. ej.
-     * juego con actualización), no hay fila y el aviso es el clásico.
+     * Los dumps originales de los que el paquete monta rom
+     * (`DM_ROMFS_MOUNT=` de env.txt, Modo Montaje Fases 4-6: lista
+     * separada por «:», base primero, después actualización y DLC), o
+     * lista vacía si el paquete es clásico. Es la verdad del paquete ya
+     * hecho: si el porter rechazó el montaje, no hay fila y el aviso es
+     * el clásico.
      */
-    fun mountedFrom(pack: File): String? {
+    fun mountedFiles(pack: File): List<String> {
         val env = File(pack, "env.txt")
-        if (!env.isFile) return null
+        if (!env.isFile) return emptyList()
         val line = env.useLines { lines ->
             lines.firstOrNull { it.startsWith("DM_ROMFS_MOUNT=") }
-        } ?: return null
-        return line.removePrefix("DM_ROMFS_MOUNT=").trim().takeIf { it.isNotEmpty() }
+        } ?: return emptyList()
+        return line.removePrefix("DM_ROMFS_MOUNT=").trim()
+            .split(':').map { it.trim() }.filter { it.isNotEmpty() }
     }
 
-    /** El aviso de un paquete montado: el original es el juego, no se borra. */
-    fun mountedMessage(sourcePath: String): String =
-        "Montado desde NSP: el juego se lee de $sourcePath. " +
-            "No borres ni muevas ese archivo original."
+    /** El dump base montado, o null si el paquete es clásico. */
+    fun mountedFrom(pack: File): String? = mountedFiles(pack).firstOrNull()
+
+    /** El aviso de un paquete montado: los originales son el juego, no se borran. */
+    fun mountedMessage(sourcePaths: List<String>): String =
+        if (sourcePaths.size <= 1) {
+            "Montado desde NSP: el juego se lee de ${sourcePaths.firstOrNull().orEmpty()}. " +
+                "No borres ni muevas ese archivo original."
+        } else {
+            "Montado desde NSP con su actualización y DLC: el juego se lee de " +
+                sourcePaths.joinToString(", ") +
+                ". No borres ni muevas ninguno de esos archivos originales."
+        }
+
+    /** El aviso de un paquete montado de un solo dump. */
+    fun mountedMessage(sourcePath: String): String = mountedMessage(listOf(sourcePath))
 
     /** La carpeta RomFS que el paquete referencia (`DM_ROMFS=` de env.txt), o null. */
     fun romfsAt(pack: File): File? {

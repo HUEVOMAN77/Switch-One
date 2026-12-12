@@ -144,7 +144,7 @@ class MountLibraryTest {
     }
 
     @Test
-    fun `fase 4 play decision mounts the base and refuses an update honestly`() {
+    fun `fase 6 play decision mounts base update and dlc`() {
         val baseOnly = MountLibrary.group(listOf(file("/juegos/base.nsp"))).single()
         assertNull(MountLibrary.mountBlockReason(baseOnly))
         assertNull(MountLibrary.mountBlockText(null))
@@ -154,20 +154,21 @@ class MountLibraryTest {
             file("/juegos/dlc.nsp", kind = "dlc", titleId = "0100000000AAB001",
                 name = null, version = null, icon = null),
         )).single()
-        assertNull(MountLibrary.mountBlockReason(withDlc))   // el DLC va por su carpeta aoc/
+        assertNull(MountLibrary.mountBlockReason(withDlc))   // el DLC monta por su índice aoc
 
         val withUpdate = MountLibrary.group(listOf(
             file("/juegos/base.nsp"),
-            file("/juegos/update.nsp", kind = "update", titleId = "0100000000AAA800"),
+            file("/juegos/update.nsp", kind = "update", titleId = "0100000000AAA800",
+                version = "1.2.0"),
         )).single()
-        assertEquals("con_actualizacion", MountLibrary.mountBlockReason(withUpdate))
-        assertTrue(MountLibrary.mountBlockText("con_actualizacion")!!.contains("clásico"))
+        assertNull(MountLibrary.mountBlockReason(withUpdate))   // Fase 6: overlay BKTR
+        assertEquals("1.2.0", withUpdate.version)   // la versión mostrada es la del update
 
         val merged = MountLibrary.group(listOf(
             file("/juegos/fusionado.nsp",
                 titles = listOf("0100000000AAA000", "0100000000AAA800")),
         )).single()
-        assertEquals("con_actualizacion", MountLibrary.mountBlockReason(merged))
+        assertNull(MountLibrary.mountBlockReason(merged))   // fusionado también monta
 
         val noBase = MountLibrary.group(listOf(
             file("/juegos/update.nsp", kind = "update", titleId = "0100000000AAA800"),
