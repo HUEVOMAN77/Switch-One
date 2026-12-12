@@ -98,6 +98,30 @@ class KyvrenStore(context: Context) {
         prefs.edit().putInt(KEY_LAUNCHES, launches).apply()
     }
 
+    /**
+     * Eliminar un juego por completo de KYVREN (Fase 5): fuera de la
+     * carpeta montada, de favoritos y del historial. El archivo del juego
+     * y los guardados no se tocan; el paquete lo borra la limpieza de la
+     * biblioteca compartida.
+     */
+    fun forgetGame(titleId: String, mountKey: String?) {
+        updateMountFiles(mountFiles.filterNot { file ->
+            (mountKey != null && (file.appTitleId?.equals(titleId, ignoreCase = true) == true ||
+                "path:${file.path}" == mountKey)) ||
+                file.appTitleId?.equals(titleId, ignoreCase = true) == true
+        })
+        if (isFavorite(titleId)) {
+            favorites = favorites - titleId
+            writeStrings(KEY_FAVORITES, favorites)
+        }
+        history = history.filterNot { it.titleId.equals(titleId, ignoreCase = true) }
+        val arr = JSONArray()
+        history.forEach {
+            arr.put(JSONObject().put("t", it.titleId).put("n", it.name).put("a", it.at))
+        }
+        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
+    }
+
     fun updateBackground(kind: String) {
         backgroundMode = kind
         prefs.edit().putString(KEY_BACKGROUND, kind).apply()

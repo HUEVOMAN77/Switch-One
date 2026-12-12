@@ -43,6 +43,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.nx.android.R
 import com.nx.android.agent.runtime.AgentEngineStore
+import com.nx.android.agent.runtime.AgentModelStore
+import com.nx.android.data.AssistantFixClient
 import com.nx.android.agent.runtime.AgentSetup
 import com.nx.android.agent.ui.AgentConversationState
 import com.nx.android.appstate.LibraryState
@@ -146,6 +148,9 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var update: UpdateState
     @Inject lateinit var agentEngine: AgentEngineStore
     @Inject lateinit var agentSetup: AgentSetup
+    /** Fase 5: el asistente conectado a KYVREN (Edward revirtió quitar la IA). */
+    @Inject lateinit var agentModels: AgentModelStore
+    @Inject lateinit var assistantFix: AssistantFixClient
     /** 攻关档案的导出：打包器在环境里跑 */
     @Inject lateinit var exporter: GamespecExporter
     /** 助手的会话：整个 App 一份——首页的抽屉、竖屏的聊天页与游戏里的抽屉看的都是它 */
@@ -215,7 +220,8 @@ class MainActivity : ComponentActivity() {
             if (BuildConfig.APP_IDENTITY == "kyvren") {
                 // KYVREN: la misma máquina (biblioteca, motor, entorno), otra cara — el tablero
                 // de consola negro y rojo. Todo juego va por la capa universal sin perfil.
-                KyvrenRoot(prefs, locale, library, port, onboarding, environmentSetup, envBuild, actions)
+                KyvrenRoot(prefs, locale, library, port, onboarding, environmentSetup, envBuild, actions,
+                    agentModels, assistantFix)
             } else AppRoot(prefs, locale, port, library, onboarding, drivers, environmentSetup, actions,
                 launchTab, launchBuildId, agentSetup, agentConversation, pageState,
                 agentFullOpen = agentFullOpen, onAgentFull = { agentFullOpen = it },
@@ -235,8 +241,10 @@ class MainActivity : ComponentActivity() {
                     else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
         }
-        // the assistant's own facts (the engine that is installed, the models that are configured)
-        if (BuildConfig.APP_IDENTITY != "kyvren") Thread {
+        // the assistant's own facts (the engine that is installed, the models that are configured).
+        // KYVREN también lo refresca desde la Fase 5: Edward revirtió su decisión de quitar
+        // la IA y la tarjeta de diagnóstico usa el asistente conectado.
+        Thread {
             agentSetup.refresh()
         }.start()
         // The app brought another environment: it is built again, with a progress the player can see.

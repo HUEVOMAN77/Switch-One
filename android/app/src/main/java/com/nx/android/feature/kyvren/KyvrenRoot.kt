@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -87,6 +88,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nx.android.R
+import com.nx.android.agent.runtime.AgentModelStore
+import com.nx.android.data.AssistantFixClient
+import com.nx.android.data.StubFixStore
+import com.nx.android.domain.StubFix
 import com.nx.android.app.AppActions
 import com.nx.android.appstate.EnvBuildState
 import com.nx.android.appstate.LibraryState
@@ -167,6 +172,8 @@ fun KyvrenRoot(
     environmentSetup: EnvironmentSetup,
     envBuild: EnvBuildState,
     actions: AppActions,
+    assistantModels: AgentModelStore,
+    assistant: AssistantFixClient,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -502,8 +509,28 @@ fun KyvrenRoot(
         )
     }
 
+    // Compartir registro siempre visible (Fase 5), también en un juego que
+    // no funciona o ni siquiera tiene paquete: sin logs que empaquetar se
+    // comparten los hechos del juego como texto, nunca un botón muerto.
+    fun shareText(title: String, text: String) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        context.startActivity(Intent.createChooser(intent, title))
+    }
+
     fun shareLog(entry: GameEntry) {
-        val pack = entry.pack ?: return
+        val pack = entry.pack
+        if (pack == null) {
+            shareText(
+                "Registro de ${entry.label}",
+                "Juego: ${entry.label}\nID: ${entry.titleId}\n" +
+                    "Estado: sin paquete en KYVREN todavía (no hay corrida que registrar).\n",
+            )
+            return
+        }
         scope.launch {
             val bundle = withContext(Dispatchers.IO) {
                 GameLog.bundle(
@@ -512,9 +539,106 @@ fun KyvrenRoot(
                     pack.pack, SaveShare.packagesDir(context),
                 )
             }
-            if (bundle == null) actions.onToast("Este juego todavía no tiene registro")
-            else context.startActivity(
+            if (bundle == null) {
+                shareText(
+                    "Registro de ${entry.label}",
+                    "Juego: ${entry.label}\nID: ${entry.titleId}\n" +
+                        "Versión: ${pack.display}\nEstado: ${pack.status}\n" +
+                        "Todavía no hay registro de corrida en el paquete.\n",
+                )
+            } else context.startActivity(
                 Intent.createChooser(SaveShare.intent(context, bundle), "Compartir el registro")
+            )
+        }
+    }
+
+    fun pickFirmware() {
+        pickerReq = PickerRequest(
+            mode = PickerMode.FILE,
+            extensions = setOf("zip"),
+            initial = Environment.getExternalStorageDirectory(),
+            title = "Elegí el firmware volcado de tu consola (zip)",
+            onPicked = { actions.onImportFirmware(it) },
+        )
+    }
+
+    // Fase 5: repreparar (montado o clásico) y volver a lanzar, la segunda
+    // mitad de «Probar arreglo». Sin archivo del juego a mano, la línea
+    // env/cfg se aplica directo sobre el paquete y se lanza; la sdk
+    // necesita repreparación sí o sí y se dice plainly.
+    fun reprepareAndPlay(entry: GameEntry, savedFix: StubFix.Proposal?) {
+        val mountBase = entry.pack?.romfsMount?.takeIf { it.isNotBlank() }
+            ?.substringBefore(':')?.let { File(it) }?.takeIf { it.isFile }
+            ?: entry.mount?.baseFile?.path?.let { File(it) }?.takeIf { it.isFile }
+        val source = entry.source
+        when {
+            mountBase != null -> {
+                actions.onToast(
+                    if (savedFix != null) "Arreglo guardado: remonto con la línea y vuelvo a lanzar"
+                    else "Repreparo el montaje y vuelvo a lanzar"
+                )
+                detail = null
+                prepare(mountBase, thenPlay = true, mountPath = mountBase.absolutePath)
+            }
+            source != null -> {
+                actions.onToast(
+                    if (savedFix != null) "Arreglo guardado: repreparo con la línea y vuelvo a lanzar"
+                    else "Repreparo y vuelvo a lanzar"
+                )
+                detail = null
+                prepare(source, thenPlay = true)
+            }
+            savedFix != null && entry.pack != null -> {
+                val pack = entry.pack.pack
+                scope.launch {
+                    val applied = withContext(Dispatchers.IO) {
+                        StubFixStore.applyDirect(pack, savedFix.line)
+                    }
+                    if (applied) {
+                        actions.onToast("Arreglo aplicado al paquete: lanzo el juego")
+                        detail = null
+                        play(entry)
+                    } else {
+                        actions.onToast(
+                            "Línea guardada, pero este arreglo necesita repreparar y no " +
+                                "encuentro el archivo del juego: elegilo de nuevo para aplicarla"
+                        )
+                    }
+                }
+            }
+            else -> actions.onToast("No encuentro el archivo del juego para reprepararlo")
+        }
+    }
+
+    fun autoDriverAndPlay(entry: GameEntry) {
+        val pack = entry.pack?.pack ?: return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { StubFixStore.clearManualDriver(pack) }
+            }
+            actions.onToast("Driver automático: KYVREN selecciona el Turnip de tu GPU al arrancar")
+            detail = null
+            play(entry)
+        }
+    }
+
+    // Fase 5: eliminar por completo un juego que no funciona. Se borra el
+    // paquete y el trabajo de preparación (la misma limpieza de la
+    // biblioteca compartida) y la entrada de carpeta/favorito/historial de
+    // KYVREN. El archivo del juego y los guardados no se tocan.
+    fun deleteGame(entry: GameEntry) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { library.remove(entry) }
+            store.forgetGame(entry.titleId, entry.mount?.key)
+            detail = null
+            actions.onToast(
+                when (result.outcome.name) {
+                    "DONE" -> "Juego eliminado de la biblioteca. Tu archivo y tus guardados quedan."
+                    "BUSY_PORTING" -> "Se está preparando: esperá a que termine para eliminarlo."
+                    "BUSY_RUNNING" -> "El juego está corriendo: salí primero para eliminarlo."
+                    "BUSY_MOVING" -> "El paquete se está moviendo: esperá para eliminarlo."
+                    else -> "No se pudo eliminar todo: revisá el registro compartido."
+                }
             )
         }
     }
@@ -602,15 +726,9 @@ fun KyvrenRoot(
                                 )
                             },
                             onPickFolder = { pickMountFolder() },
-                            onPickFirmware = {
-                                pickerReq = PickerRequest(
-                                    mode = PickerMode.FILE,
-                                    extensions = setOf("zip"),
-                                    initial = Environment.getExternalStorageDirectory(),
-                                    title = "Elegí el firmware volcado de tu consola (zip)",
-                                    onPicked = { actions.onImportFirmware(it) },
-                                )
-                            },
+                            onPickFirmware = { pickFirmware() },
+                            assistantModels = assistantModels,
+                            assistant = assistant,
                             onRescanFolder = { rescanMountFolder() },
                             mountScanning = mountScanning,
                             onPickBackground = {
@@ -690,6 +808,14 @@ fun KyvrenRoot(
                 onRelocate = { detail = null; pickRelocate(entry) },
                 onMountProblem = { detail = null; preparedMountNotice = entry },
                 firmwareImported = actions.firmware(),
+                assistant = assistant,
+                onSavedFix = { proposal -> reprepareAndPlay(entry, proposal) },
+                onReprepare = { reprepareAndPlay(entry, null) },
+                onAutoDriver = { autoDriverAndPlay(entry) },
+                onImportFirmware = { pickFirmware() },
+                onShareRecipe = { recipe -> shareText("Receta KYVREN", recipe) },
+                onDelete = { deleteGame(entry) },
+                onToast = { actions.onToast(it) },
             )
         }
 
@@ -1278,7 +1404,7 @@ private fun KyvrenGames(
                             Modifier.fillMaxWidth().clickable { onDetail(entry) },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(Modifier.weight(1f)) {
+                            Column(Modifier.weight(1f).heightIn(max = 580.dp).verticalScroll(rememberScrollState())) {
                                 Text(
                                     entry.label, color = KyvWhite, fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold, maxLines = 1,
@@ -1460,6 +1586,8 @@ private fun KyvrenSettings(
     onRescanFolder: () -> Unit,
     mountScanning: Boolean,
     onPickBackground: () -> Unit,
+    assistantModels: AgentModelStore,
+    assistant: AssistantFixClient,
 ) {
     Column(
         Modifier.fillMaxSize().padding(end = 18.dp).verticalScroll(rememberScrollState()),
@@ -1656,6 +1784,19 @@ private fun KyvrenSettings(
                     prefs.put(PrefsStore.TURBO_MODE, false)
                 }
             }
+        }
+
+        // Sistema Dual Fase 5: el asistente conectado (Edward revirtió su
+        // decisión de quitar la IA). La clave la escribe él aquí y queda
+        // en su teléfono; sin asistente la tarjeta de diagnóstico igual
+        // funciona con reglas conocidas.
+        KyvrenSettingCard(
+            icon = Icons.Filled.Star,
+            title = "Asistente para arreglos",
+            desc = "Propuestas de una línea desde la corrida real de cada juego, " +
+                "validadas antes de aplicarse y solo con tu toque.",
+        ) {
+            KyvrenAssistantSettings(assistantModels, assistant) { actions.onToast(it) }
         }
 
         KyvrenSettingCard(
@@ -1974,6 +2115,14 @@ private fun KyvrenDetail(
     onRelocate: () -> Unit,
     onMountProblem: () -> Unit,
     firmwareImported: String = "",
+    assistant: AssistantFixClient,
+    onSavedFix: (StubFix.Proposal) -> Unit,
+    onReprepare: () -> Unit,
+    onAutoDriver: () -> Unit,
+    onImportFirmware: () -> Unit,
+    onShareRecipe: (String) -> Unit,
+    onDelete: () -> Unit,
+    onToast: (String) -> Unit,
 ) {
     val done = library.statusOf(entry) == GameStatus.DONE
     val mount = entry.mount
@@ -2095,9 +2244,8 @@ private fun KyvrenDetail(
                         if (store.isFavorite(entry.titleId)) "★ Favorito" else "☆ Favorito",
                         store.isFavorite(entry.titleId),
                     ) { store.toggleFavorite(entry.titleId) }
-                    if (done) {
-                        KyvrenChip("Compartir registro", false) { onShareLog() }
-                    }
+                    // Siempre visible, también si el juego no funciona (Fase 5).
+                    KyvrenChip("Compartir registro", false) { onShareLog() }
                     if (mount != null && mountMissing) {
                         KyvrenChip("Reubicar archivo", false) { onRelocate() }
                     }
@@ -2118,6 +2266,20 @@ private fun KyvrenDetail(
                         "Si algo falla al jugar, compartí el registro: dice qué pidió el juego y qué faltó."
                     },
                     color = KyvMuted, fontSize = 12.5.sp,
+                )
+                Spacer(Modifier.height(16.dp))
+                KyvrenDiagnosisCard(
+                    entry = entry,
+                    firmwareImported = firmwareImported.isNotBlank(),
+                    assistant = assistant,
+                    onSavedFix = onSavedFix,
+                    onReprepare = onReprepare,
+                    onAutoDriver = onAutoDriver,
+                    onImportFirmware = onImportFirmware,
+                    onShareLog = onShareLog,
+                    onShareRecipe = onShareRecipe,
+                    onDelete = onDelete,
+                    onToast = onToast,
                 )
             }
         }
