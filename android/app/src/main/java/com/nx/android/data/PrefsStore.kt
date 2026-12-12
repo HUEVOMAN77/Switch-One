@@ -101,6 +101,9 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         const val AGENT_BADGE = "agent.badge"
         // Switch One: the in-game FPS counter (the runtime's own one, top left, white, small; on by default)
         const val FPS_COUNTER = "fps.counter"
+        // KYVREN Sistema Dual Fase 3: el Modo Turbo (núcleos grandes + reloj GPU
+        // cuando hace falta + pistas ADPF); prendido por defecto, el OFF se respeta
+        const val TURBO_MODE = "turbo.mode"
     }
 
     val prefs: SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)

@@ -108,6 +108,7 @@ import com.nx.android.domain.MountCache
 import com.nx.android.domain.MountFile
 import com.nx.android.domain.MountLibrary
 import com.nx.android.domain.PreparedNotice
+import com.nx.android.domain.TurboMode
 import com.nx.android.domain.environment.EnvironmentSetup
 import com.nx.android.domain.porting.PortPhase
 import com.nx.android.feature.filepicker.FilePickerScreen
@@ -1594,6 +1595,29 @@ private fun KyvrenSettings(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // Sistema Dual Fase 3: el Modo Turbo, prendido por defecto. El coste
+        // térmico se dice en la descripción antes de activarlo; el OFF se
+        // respeta en todos los juegos (DM_TURBO en env.txt al arrancar).
+        var turbo by remember {
+            mutableStateOf(prefs.bool(PrefsStore.TURBO_MODE, TurboMode.DEFAULT_ENABLED))
+        }
+        KyvrenSettingCard(
+            icon = Icons.Filled.PlayArrow,
+            title = TurboMode.TITLE,
+            desc = TurboMode.description(turbo),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KyvrenChip("Activado", turbo) {
+                    turbo = true
+                    prefs.put(PrefsStore.TURBO_MODE, true)
+                }
+                KyvrenChip("Desactivado", !turbo) {
+                    turbo = false
+                    prefs.put(PrefsStore.TURBO_MODE, false)
                 }
             }
         }

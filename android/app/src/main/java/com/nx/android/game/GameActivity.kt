@@ -84,6 +84,8 @@ import com.nx.android.data.ModStore
 import com.nx.android.data.MotionSettings
 import com.nx.android.data.PrefsStore
 import com.nx.android.data.FpsCounterSettings
+import com.nx.android.data.TurboSettings
+import com.nx.android.domain.TurboMode
 import com.nx.android.data.FpsPinSettings
 import com.nx.android.data.PacingChoiceStore
 import com.nx.android.data.PacingScaleSettings
@@ -614,6 +616,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         // la app escribe el estilo en settings.txt antes de Native.start, y el host
         // lo lee al arrancar (settings_load) y lo dibuja en cada present.
         FpsCounterSettings.apply(File(pack), prefs.bool(PrefsStore.FPS_COUNTER, true))
+        // Sistema Dual Fase 3: el Modo Turbo de Configuración manda al arrancar:
+        // la fila DM_TURBO queda escrita en env.txt antes de Native.start y el host
+        // la obedece (activado: solo donde el perfil no eligió; desactivado: las
+        // tres piezas apagadas diga lo que diga el paquete).
+        TurboSettings.apply(File(pack), prefs.bool(PrefsStore.TURBO_MODE, TurboMode.DEFAULT_ENABLED))
         // Ítem 4 de rendimiento: la escala de render y la súper resolución de
         // este juego. Un % explícito manda sobre el nivel con nombre del perfil
         // técnico; en auto no se toca nada y manda el perfil. Se aplica en cada
