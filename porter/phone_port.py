@@ -250,6 +250,7 @@ class Options(pipeline.Options):
     allow_damaged: bool = False         # a damaged NSP (files failing the NCA's hash check): nx_extract writes those files as read instead of stopping (it does not repair them; the game may fail when played)
     texture_transcode: bool = False    # transcode BC textures instead of decoding them on the CPU: the pack asks the host (DM_VK_TEX_TRANSCODE=1 in env.txt) and the host picks the destination per format from the ACTIVE driver's features at run time (BC7 and BC6H to ASTC, BC1-BC5 to ETC2 or EAC; BC1 with alpha and signed BC4/BC5 still decode on the CPU). Only a game that renders with NVN can use it; an OpenGL game uses the device's own driver for its textures. The host transcodes since the transcode mission (Fases 1-4), with an on-disk cache since Fase 4
     vulkan_driver_dir: Path = None     # a folder of arm64 Vulkan drivers: the pack carries them all and the game's configuration panel lets the player pick one
+    romfs_zstd: bool = None            # pack the RomFS with zstd (porter/romfs_pack.py): None = the route's default (on for the universal route, the profile's android.tsv romfs row otherwise); True/False is the player's explicit choice and always wins
     universal: bool = False            # the universal layer: no profile, no porting stage -- the survey's deductions go into the pack's game.cfg, the host is the one universal libdmhost.so (build.py --universal), and the shaders are discovered in the game's own files and translated into the pack's bundle with no profile table (Fase 3; shaders() below). A profile in the repository is ignored on purpose: this path proves the game loads without it
 
 
@@ -1431,7 +1432,7 @@ class PhonePort(pipeline.Port):
         files = {**self.fps_files, **font_files}
         host = icon = None; drivers = []
         romfs, romfs_at, zenv = self.game / 'RomFS', None, []
-        if getattr(self.ap, 'romfs_zstd', False) and romfs.is_dir():   # android.tsv romfs zstd: packed copies of the files that compress, made once into the build folder; the rest stay links to the extraction
+        if romfs_pack.wanted(getattr(self.o, 'romfs_zstd', None), getattr(self.o, 'universal', False), getattr(self.ap, 'romfs_zstd', False)) and romfs.is_dir():   # packed copies of the files that compress, made once into the build folder; the rest stay links to the extraction (mount mode Fase 1: the universal route packs by default, --no-romfs-zstd turns it off)
             PROG.set(step='compressing the RomFS', done=0, total=1, unit='B')
             nf, npk, raw, out = romfs_pack.pack_tree(romfs, self.aw / 'romfs_zstd' / self.pkg_ver, self.o.jobs, progress=lambda d, t: PROG.set(step='compressing the RomFS', done=d, total=t, unit='B'))
             say(f'RomFS compressed: {npk:,} of {nf:,} files packed, {raw / 2**30:.1f} GB -> {out / 2**30:.1f} GB on the device')

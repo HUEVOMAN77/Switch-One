@@ -100,6 +100,7 @@ import com.nx.android.data.StorageVolumes
 import com.nx.android.domain.GAME_FILE_EXTENSIONS
 import com.nx.android.domain.GameEntry
 import com.nx.android.domain.GameStatus
+import com.nx.android.domain.PreparedNotice
 import com.nx.android.domain.environment.EnvironmentSetup
 import com.nx.android.domain.porting.PortPhase
 import com.nx.android.feature.filepicker.FilePickerScreen
@@ -167,11 +168,27 @@ fun KyvrenRoot(
     var confirmAdd by remember { mutableStateOf<File?>(null) }
     var setupDone by remember { mutableStateOf(prefs.bool(PrefsStore.OB_COMPLETED)) }
     var autoLaunchName by remember { mutableStateOf<String?>(null) }
+    var pendingSource by remember { mutableStateOf<File?>(null) }
 
     val games = library.games
     val selected = games.firstOrNull { it.key == selectedKey }
         ?: games.firstOrNull { library.statusOf(it) == GameStatus.DONE }
         ?: games.firstOrNull()
+
+    // Aviso de espacio (Modo Montaje, Fase 1): al terminar bien, el original ya no hace falta.
+    LaunchedEffect(port.phase, port.dataPath) {
+        val source = pendingSource
+        if (source != null && port.phase == PortPhase.DONE && port.dataPath.isNotBlank()) {
+            pendingSource = null
+            val packBytes = withContext(Dispatchers.IO) { PreparedNotice.packBytes(File(port.dataPath)) }
+            actions.onToast(PreparedNotice.message(source.length(), packBytes))
+        } else if (source != null && port.phase in setOf(
+                PortPhase.FAILED, PortPhase.CANCELLED, PortPhase.INTERRUPTED
+            )
+        ) {
+            pendingSource = null
+        }
+    }
 
     // Preparar y jugar: cuando la preparación termina bien, el juego entra solo.
     LaunchedEffect(port.phase, port.dataPath) {
@@ -202,6 +219,7 @@ fun KyvrenRoot(
                 val cfg = library.configOf(file).copy(universal = true, touch = true)
                 library.setConfig(file, cfg)
                 if (thenPlay) autoLaunchName = file.nameWithoutExtension
+                pendingSource = file
                 actions.onStartPort(file, cfg)
             }
         }

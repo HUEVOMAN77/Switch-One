@@ -1,4 +1,4 @@
-# Compressed RomFS (a profile's android.tsv romfs zstd): the game's files take less room on the device. A switch game's NCAs keep their sections compressed, so the extracted RomFS
+# Compressed RomFS (a profile's android.tsv romfs zstd; the universal route's default since mount mode Fase 1, docs/MOUNT_MODE.md): the game's files take less room on the device. A switch game's NCAs keep their sections compressed, so the extracted RomFS
 # is larger than the NSPs it came from: Cardfight!! Vanguard Dear Days 2's base XCI and update are 21 GB, its merged RomFS 30.6 GB, and its UI and card textures (.tpc)
 # compress to about 80 % with zstd. Each file that shrinks enough is stored as a packed file of the same name, which the Android host reads back (dm/host/hle_fs.c, zf_*):
 #   header, 32 bytes, little-endian: 'NXZR', u32 version 1, u64 raw size, u32 block size, u32 block count n, u64 0
@@ -14,6 +14,14 @@ HDR = struct.Struct('<4sIQIIQ')
 LEVEL = 3              # zstd's default level; the host's decoder costs the same at every level
 KEEP = 0.92            # a file is packed only when it comes out at most this fraction of its size: the rest is not worth a decoder pass on every read
 MIN_SIZE = 64 << 10    # small files are left as they are (tables, scripts: little to gain, one more read each)
+
+
+def wanted(explicit, universal, profile_zstd):
+    """Whether this pack's RomFS is packed: an explicit choice (--romfs-zstd / --no-romfs-zstd) always wins; without one the universal
+    route packs by default (its synthetic profile carries no romfs row, so KYVREN never compressed before) and a real profile keeps
+    its android.tsv romfs row (raw unless it says zstd)"""
+    if explicit is not None: return bool(explicit)
+    return True if universal else bool(profile_zstd)
 
 
 def zstd_mod():   # compression.zstd from Python 3.14, its backport before (pip install backports.zstd)

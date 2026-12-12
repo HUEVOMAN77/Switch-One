@@ -80,5 +80,18 @@ class RomfsKeyAndInstall(unittest.TestCase):
             self.assertFalse(install.packed_romfs(t))
 
 
+class WantedDefault(unittest.TestCase):
+    def test_universal_packs_by_default(self):
+        self.assertTrue(R.wanted(None, universal=True, profile_zstd=False))   # mount mode Fase 1: KYVREN compresses without a profile row
+
+    def test_explicit_off_wins(self):
+        self.assertFalse(R.wanted(False, universal=True, profile_zstd=True))
+        self.assertTrue(R.wanted(True, universal=False, profile_zstd=False))
+
+    def test_profile_route_keeps_its_row(self):
+        self.assertFalse(R.wanted(None, universal=False, profile_zstd=False))   # raw, the profile default
+        self.assertTrue(R.wanted(None, universal=False, profile_zstd=True))
+
+
 if __name__ == '__main__':
     unittest.main()
