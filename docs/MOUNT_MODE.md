@@ -221,3 +221,65 @@ independiente y barata.
   el formato de motivos; el lector C reusa la misma cadena
   PFS0/HFS0 → cabecera NCA → secciones → RomFS que `mount_meta.py` ya
   recorre en Python para el control.
+
+## Fase 3 (lector de contenedores en C, `nxnative/dm/mount/`)
+
+- `dm_mount.c`/`dm_mount.h`: lector de acceso aleatorio de solo lectura sobre
+  el dump original (NSP/XCI/NSZ/XCZ). Cadena completa: PFS0/HFS0 (partición
+  segura del cartucho) → cabecera NCA (AES-XTS con el `header_key` de las
+  `prod.keys` del jugador, tweak de Nintendo como en `mount_meta.py`) →
+  secciones del NCA de programa base (AES-CTR; clave del key area slot 2 o
+  title key de ticket común, con los dos sufijos de generación candidatos y
+  validación por hash/magia) → RomFS (IVFC, tablas de directorios/archivos en
+  RAM, recorrido por cadenas como el filesystem real) y ExeFS (PFS0, lista de
+  módulos) como directorios virtuales. API: abrir desde ruta(s) de dump +
+  `prod.keys`, stat/listar, leer rangos arbitrarios de un archivo RomFS o de
+  un módulo ExeFS; cada read descifra solo los bloques que cubre.
+- AES-128 y SHA-256 propios y compactos en el mismo archivo (el árbol no
+  tenía ninguno en C; sin dependencias nuevas): AES encrypt con T-tables
+  (camino caliente CTR), decrypt byte a byte (cabecera/key area/tickets).
+  Vectores FIPS en `dm_mount_selftest`. Las claves viven solo en memoria del
+  proceso, se borran al cerrar y jamás se loguean: un error nombra la entrada
+  de `prod.keys` que falta, nunca un valor.
+- Caché LRU de bloques en RAM (bloques de 256 KiB descifrados; bloques NCZ
+  descomprimidos), tamaño `DM_MOUNT_BLOCK_CACHE_MB` (default 32), registrada
+  en `settings.tsv` junto a `DM_MOUNT_KEYS` (ruta de `prod.keys`) y
+  `DM_ROMFS_MOUNT` (ruta del dump; scope porter, se leen al arrancar).
+  Thread-safe con un mutex: los fills se serializan, los hits son lookup +
+  copia; paralelizar fills queda para si un perfil lo pide.
+- Integridad al abrir, sin leer el archivo entero: SHA-256 de cada FsHeader
+  contra la tabla de la cabecera NCA, y hash maestro IVFC / jerárquico
+  SHA-256 contra su primer nivel (eso además prueba la clave candidata). El
+  árbol RomFS entero se recorre una vez validando cadenas, nombres y rangos.
+- NSZ/XCZ: el NCZ en modo bloques (NCZBLOCK, lo que nsz escribe hoy) se lee
+  por bloques con el zstd vendorizado que el host ya linkea; el plaintext
+  descomprimido es lo que se sirve, y la cabeza cifrada de 0x4000 se descifra
+  con la clave/contador en claro de la tabla NCZ. Un NCZ en modo stream (sin
+  tabla de bloques) no tiene acceso aleatorio: se rechaza con motivo claro.
+- Límites honestos: una sección BKTR (AesCtrEx) de un NCA plano —el RomFS de
+  programa de un update— no se lee todavía (es el overlay base+update de la
+  Fase 6); el mismo contenido dentro de un NCZ sí, porque nsz lo guarda como
+  partes CTR. Secciones dispersas/comprimidas y XTS (AesCtrOld) se rechazan
+  con motivo. Solo se sirve el NCA de programa base; update/DLC/control que
+  vengan en los dumps dados se catalogan y cuentan en el registro, no se
+  fusionan. El offset del ExeFS tras sus capas de hash (última capa + su
+  tamaño) sigue la convención de LibHac/hactool pero aún no se verificó
+  contra un dump real: eso lo prueba la Fase 4 en el teléfono.
+- Integración: `build.py` compila `mount/*.c` como fuente genérica (sin
+  macros de perfil; la partición pasa a 88 fuentes / 71 genéricas) y
+  `hle_fs.c` gana el gancho mínimo: con `DM_ROMFS_MOUNT` puesto, al primer
+  mount de `rom` abre el dump, lo indexa y lo loguea (o loguea el motivo);
+  `rom` se sigue sirviendo desde la carpeta extraída, sin cambio visible
+  para el juego. La Fase 4 convierte ese montaje en el proveedor de `rom`
+  detrás de la misma interfaz (open/stat/list/read contra el índice montado,
+  carpeta como fallback) y verifica en el Nova 10 con un juego real.
+- Tests: `tests/test_mount.py` construye dumps sintéticos en Python (claves
+  de prueba; implementación independiente de los mismos formatos) —NSP key
+  area, NSP title key + ticket, XCI, NSZ bloques, fallback de sufijo de
+  generación con primer candidato errado, caché de 1 MB, update solo, NCZ
+  stream, clave faltante, corrupción IVFC/FsHeader— y compara bytes leídos
+  por el lector C contra el plaintext de referencia (archivos enteros por
+  hash, rangos muestreados sin alinear cruzando bloques, listados, módulos
+  ExeFS). Apertura medida en el test (sintético de ~3 MB de RomFS: ~3 ms).
+  El C se compiló y corrió en x86_64 (gcc, también con ASan/UBSan); el APK
+  Android no se compiló aquí (sin NDK): queda para Manus/CI y el teléfono.
