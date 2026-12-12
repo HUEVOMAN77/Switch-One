@@ -20,6 +20,10 @@ def _parser():
     p.add_argument('--out', help='the zip to write (with "export")')
     i = sub.add_parser('inspect', help='what a game holds and whether it can be ported'); i.add_argument('folder', help="the game's folder, or one dump file (a merged NSP / XCI carries the base game, update and DLC)"); i.add_argument('--json', action='store_true')
     i.add_argument('-k', '--keys', help='prod.keys (default: the configured one): reads the title ID of a dump with no [title ID] in its name')
+    mm = sub.add_parser('mount-meta', help='Modo Montaje: name, version and icon of dumps without preparing anything (control NCA only, JSON list)')
+    mm.add_argument('-k', '--keys', help='prod.keys of the player')
+    mm.add_argument('--icon-dir', help='folder for the cached icon thumbnails')
+    mm.add_argument('files', nargs='+', help='NSP/XCI/NSZ/XCZ files to identify')
     po = sub.add_parser('port', help='make the data pack (the phone app runs the game)')
     po.add_argument('folder', help="the game's folder, or one dump file: its base game NSP / XCI / NSZ / XCZ, updates and DLC (a merged NSP / XCI carries them all)")
     po.add_argument('-k', '--keys', help='prod.keys (default: the configured one)')
@@ -201,6 +205,12 @@ def cmd_profiles(a):
     rows = all_entries(android_only=not a.all)
     if a.json: _print_json([r.as_dict() for r in rows]); return 0
     for r in rows: print(f'{r.id}  {r.status:12} {r.name}' + (f'  ({r.tested})' if r.tested else ''))
+    return 0
+
+
+def cmd_mount_meta(a):
+    from porter import mount_meta
+    _print_json(mount_meta.scan_files(a.files, a.keys, a.icon_dir))
     return 0
 
 
@@ -407,7 +417,7 @@ def cmd_export_apk(a):
 def main(argv):
     if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8', errors='replace')   # game names and progress bars on a Windows console
     a = _parser().parse_args(argv)
-    return {'doctor': cmd_doctor, 'profiles': cmd_profiles, 'inspect': cmd_inspect, 'port': cmd_port, 'rebuild-runtime': cmd_rebuild_runtime, 'install': cmd_install, 'devices': cmd_devices, 'tools': cmd_tools, 'config': cmd_config, 'saves': cmd_saves, 'driver': cmd_driver, 'host': cmd_driver, 'export-apk': cmd_export_apk}[a.cmd](a)
+    return {'doctor': cmd_doctor, 'profiles': cmd_profiles, 'inspect': cmd_inspect, 'mount-meta': cmd_mount_meta, 'port': cmd_port, 'rebuild-runtime': cmd_rebuild_runtime, 'install': cmd_install, 'devices': cmd_devices, 'tools': cmd_tools, 'config': cmd_config, 'saves': cmd_saves, 'driver': cmd_driver, 'host': cmd_driver, 'export-apk': cmd_export_apk}[a.cmd](a)
 
 
 if __name__ == "__main__": sys.exit(main(sys.argv[1:]))
