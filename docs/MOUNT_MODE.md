@@ -330,3 +330,67 @@ independiente y barata.
   real), Fase 6 (overlay update/DLC BKTR + índice fusionado y shaders
   solo-caché leyendo del montaje) y Fase 7 (producto: compatibilidad
   honesta por modo y release solo tras un juego real montado en teléfono).
+
+## Fase 5 (módulos en caché + shaders/texturas solo-caché): medición y decisión
+
+Nota de orden: esta fase adelanta dos piezas que el plan de arriba dejaba
+para las Fases 6-7 (shaders solo-caché y la tarjeta de caché en
+Configuración), porque sin ellas «quitar la extracción» dejaría capturas
+sin traducir y un disco que el jugador no puede ver ni limpiar. El overlay
+base+actualización/DLC sigue siendo la Fase 6 y el release la 7.
+
+### Qué consume la extracción hoy (medido en el código, kyvren 41486144)
+
+- **Survey** (`nsp.survey`, ruta universal): ya es liviano — `nx_extract
+  --manifest` escribe solo ExeFS + `romfs_manifest.tsv`, sin archivos del
+  RomFS. De ahí salen las deducciones de `game.cfg`. Se repite en cada
+  preparación (la carpeta scratch se rehace), pero no toca el RomFS.
+- **Extracción completa** (`PhonePort.extract` → `nsp.extract`): ExeFS +
+  RomFS entero + control, más DLC (`extract_aoc`) y sysdata. Es el gasto
+  grande que queda tras la Fase 4.
+- **Gráficos** (`check_graphics` → `profile_guess.build_sources`): lee
+  `main` y camina el RomFS (magias, `.nro`, `.pak`, `.trpfs`, `.pkz`,
+  `.gfpak`). En ruta universal solo decide `gl` y avisa qué shaders no se
+  descubren; el resultado es cacheable.
+- **Rewrite** (`nsp.rewrite` → `patch_nso.py` por módulo): consume los
+  NSO del ExeFS y, vía `collect_nros`, los `.nrr`/NRO del RomFS. Produce
+  los módulos reescritos que el host carga desde `mods/` del paquete.
+  `refine_after_rewrite` solo necesita ExeFS + módulos reescritos.
+- **Shaders** (`split_shaders` → `shader_split.py`): camina el RomFS
+  entero + `ExeFS/main` (+ DLC) y escribe el paquete de shaders; la
+  traducción (`shader_vk.py` + `dmsh_xlate`) consume ese paquete y las
+  capturas. Ojo: con perfil provisional el split **nunca** se reusa
+  (`key = None`), así que cada preparación re-camina el RomFS aunque el
+  bundle traducido sí salga de la caché compartida por hash de entradas.
+- **Paquete** (`data`/`datapack.build`): módulos reescritos, bundle,
+  `game.cfg`, icono (del control extraído) y, en montaje, `DM_ROMFS`
+  apuntando a la extracción como fallback.
+- **Runtime**: el host carga módulos ya reescritos; no hay binder NSO en
+  runtime. La captura de shaders escribe `captured_shaders/` en el
+  paquete y solo se traduce en la próxima preparación manual; la caché
+  de texturas transcodificadas (GPU sin BC) vive en
+  `tex_transcode_cache/` dentro del paquete.
+
+### Decisión: «módulos en caché», no enlace NSO en runtime
+
+El enlace 100% en runtime es desproporcionado para esta fase: habría que
+portar a C, en el arranque, lo que `patch_nso.py` hace en preparación
+(reescrituras TLS/front, split de módulos, parches por build ID,
+recolección de NRO registrados) más el enlace de imports contra el host,
+sin un juego real montado todavía para medir contra qué. La salida
+honesta es la prevista: tras una preparación montada exitosa se borra el
+RomFS extraído y quedan en disco solo los módulos (ExeFS + reescritos,
+decenas de MB), el `game.cfg`, el bundle de shaders y las cachés. No es
+montaje total y no se disfraza de tal: la primera preparación todavía
+extrae una vez (el split de shaders camina archivos reales; leerlos del
+montaje en Python es trabajo de la Fase 6), y si el dump no se puede
+montar ya no hay carpeta fallback — el host lo dice en el registro y
+`rom` responde no encontrado, como ya hace sin fallback; la salida es
+re-preparar. Una preparación posterior con el mismo dump no re-extrae ni
+re-camina el RomFS: un sello en la carpeta de construcción
+(`mount-cache.json`, huella del dump por tamaño+mtime) habilita reusar
+módulos, gráficos, rewrite y paquete de shaders; las capturas nuevas sí
+se traducen (con el paquete de shaders cacheado) y alimentan la caché
+compartida por hash que ya existe. En KYVREN, tocar Jugar en un paquete
+montado con capturas pendientes dispara esa preparación ligera una vez y
+después entra; sin capturas, el segundo arranque no prepara nada.
