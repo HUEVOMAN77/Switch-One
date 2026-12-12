@@ -5,7 +5,7 @@ nativa, con una interfaz de consola moderna en horizontal, negra y roja.
 
 - **Nombre:** KYVREN (KYV blanco, REN rojo)
 - **Paquete:** `com.huevoman77.kyvren`, firma propia, separada de Switch One
-- **Módulo:** `android/kyvren` (`:kyvren`), hermano de `:app` en el mismo repo y la misma rama `arm`
+- **Módulo:** `android/kyvren` (`:kyvren`), la única app de la rama `kyvren` (Switch One vive en `arm`)
 - **Icono oficial:** el de los mandos (cuadrado rojo, dos mitades de mando blancas), como vector
   en `android/kyvren/src/main/res/drawable/ic_launcher.xml` + icono adaptativo
 

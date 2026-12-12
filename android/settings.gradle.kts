@@ -21,7 +21,8 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "nx2android-phone"
-include(":app")
-// KYVREN: la app nueva de la capa universal, módulo hermano que comparte el código de :app
+rootProject.name = "kyvren"
+// KYVREN: la única app de esta rama. El código compartido que compila vive en
+// android/app/src (motor, porter, entorno, lanzamiento e interfaz feature/kyvren);
+// el módulo de Switch One no existe en esta rama.
 include(":kyvren")
