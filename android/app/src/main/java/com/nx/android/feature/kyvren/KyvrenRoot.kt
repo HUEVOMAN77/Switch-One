@@ -101,6 +101,7 @@ import com.nx.android.domain.GAME_FILE_EXTENSIONS
 import com.nx.android.domain.GameEntry
 import com.nx.android.domain.GameStatus
 import com.nx.android.domain.environment.EnvironmentSetup
+import com.nx.android.domain.porting.PortPhase
 import com.nx.android.feature.filepicker.FilePickerScreen
 import com.nx.android.feature.filepicker.PickerMode
 import com.nx.android.feature.filepicker.PickerRequest
@@ -175,10 +176,15 @@ fun KyvrenRoot(
     // Preparar y jugar: cuando la preparación termina bien, el juego entra solo.
     LaunchedEffect(port.phase, port.dataPath) {
         val name = autoLaunchName
-        if (name != null && !port.running && port.dataPath.isNotBlank()) {
+        if (name != null && port.phase == PortPhase.DONE && port.dataPath.isNotBlank()) {
             autoLaunchName = null
             library.rescan()
             actions.onRun(File(port.dataPath), name)
+        } else if (name != null && port.phase in setOf(
+                PortPhase.FAILED, PortPhase.CANCELLED, PortPhase.INTERRUPTED
+            )
+        ) {
+            autoLaunchName = null
         }
     }
 
