@@ -283,3 +283,50 @@ independiente y barata.
   ExeFS). Apertura medida en el test (sintético de ~3 MB de RomFS: ~3 ms).
   El C se compiló y corrió en x86_64 (gcc, también con ASan/UBSan); el APK
   Android no se compiló aquí (sin NDK): queda para Manus/CI y el teléfono.
+
+## Fase 4 (rom montado en el host, porter y KYVREN)
+
+- Host: `dm_rom_provider` (`nxnative/dm/mount/`) sirve el mount de solo
+  lectura `rom` desde el dump montado (open/stat/list/read/getsize contra el
+  índice del lector de la Fase 3), con overlay de mods encima como siempre.
+  Si el dump no se puede montar por una causa conocida, `rom` cae a la
+  carpeta extraída (`DM_ROMFS`) y el motivo queda en el registro del juego:
+  fallback honesto, nunca un rom vacío fingido. Guardados por title ID,
+  igual que hoy; el montaje es solo lectura.
+- Porter: `--mount-romfs <dump base>` (commit de esta fase). El paquete
+  lleva `DM_ROMFS_MOUNT=<dump original>` y `DM_MOUNT_KEYS=<prod.keys del
+  jugador>` en `env.txt` y `romfs_mount` en el manifiesto; no se hace la
+  copia zstd del RomFS y el paquete no lleva RomFS. La carpeta extraída
+  queda nombrada como fallback. Si el juego trae actualización (también un
+  archivo fusionado base+update), el porter no monta —el montaje lee solo
+  la base y montar serviría el RomFS base bajo los módulos del update—:
+  el paquete queda clásico y el motivo se dice en el registro de la
+  preparación. DLC junto al montaje sí: va por su carpeta `aoc/` de siempre.
+  Un dump que no es el archivo base de la preparación, o que ya no está,
+  también se rechaza con motivo.
+- KYVREN: desde «Listo para montar», tocar Jugar enciende el montaje
+  (preparación ligera la primera vez: `game.cfg` + shaders, sin copia zstd
+  del RomFS; después el paquete montado entra directo). El detalle y la
+  lista dicen «Montado desde NSP» con la ruta de origen y el aviso de no
+  borrar ni mover el original; el aviso de espacio de la Fase 1 («podés
+  borrar el original») nunca sale para un paquete montado — se decide
+  leyendo el `env.txt` del paquete ya hecho, así un montaje rechazado por
+  el porter avisa como clásico. Con actualización adjunta, KYVREN avisa en
+  pantalla y prepara el paquete clásico. Archivo movido o sin base: el
+  aviso de siempre, con reubicación.
+- Límites honestos: la preparación todavía extrae (módulos, shaders y
+  `game.cfg` salen de la extracción, y esa carpeta es el fallback), así
+  que el ahorro de disco de esta fase es no duplicar el RomFS comprimido
+  ni servir rom desde la extracción; quitar la extracción es la Fase 5
+  (ExeFS/NSO en runtime o módulos en caché). El overlay base+actualización
+  y DLC montado es la Fase 6. Nada de esto corrió todavía en un teléfono:
+  el C se probó con dumps sintéticos (tests del lector y del proveedor,
+  ASan/UBSan) y el porter con tests de paquete; Kotlin y el APK Android no
+  se compilaron en el entorno de trabajo (sin JDK/NDK): quedan para
+  Manus/CI y la prueba real en el Nova 10 con un juego base sin update.
+  `porter/universal_compat.tsv` no gana filas de montaje hasta esa corrida.
+- Sigue: Fase 5 (ExeFS/NSO en runtime o fallback «módulos en caché»,
+  midiendo primero qué reescrituras son imprescindibles con un juego
+  real), Fase 6 (overlay update/DLC BKTR + índice fusionado y shaders
+  solo-caché leyendo del montaje) y Fase 7 (producto: compatibilidad
+  honesta por modo y release solo tras un juego real montado en teléfono).

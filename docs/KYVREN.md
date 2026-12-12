@@ -44,9 +44,14 @@ terceros.
 Modo Montaje, Fase 2: «Elegir carpeta de juegos» conoce los juegos de la carpeta sin preparar
 nada — nombre, versión e icono reales leídos del NCA de control por el porter del entorno
 (`porter/mount_meta.py`, ver `docs/MOUNT_MODE.md`), base primero con update/DLC adjuntos,
-entradas «Listo para montar» sin paquete en disco y solo miniaturas en el sandbox. Jugar
-directo desde el archivo original todavía no está: tocar Jugar lo dice y ofrece preparar el
-paquete universal como siempre.
+entradas «Listo para montar» sin paquete en disco y solo miniaturas en el sandbox.
+
+Modo Montaje, Fase 4: tocar Jugar en «Listo para montar» enciende el montaje — la primera
+vez hay preparación ligera (configuración y shaders, sin copiar el RomFS) y el host lee el
+juego del archivo original; el detalle dice «Montado desde NSP» con la ruta de origen y el
+aviso de no borrar ni mover ese archivo. Un juego con actualización todavía se prepara como
+paquete clásico (el overlay es una fase posterior) y KYVREN lo dice en pantalla. Ver
+`docs/MOUNT_MODE.md` para los límites honestos: nada de esto corrió aún en un teléfono.
 
 ## Compilar
 
