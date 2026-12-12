@@ -700,8 +700,8 @@ fun KyvrenRoot(
 @Composable
 private fun KyvrenBackground(store: KyvrenStore) {
     Box(Modifier.fillMaxSize().background(KyvBlack)) {
-        if (store.background == KyvrenStore.BG_CUSTOM) {
-            val bmp = remember(store.background) {
+        if (store.backgroundMode == KyvrenStore.BG_CUSTOM) {
+            val bmp = remember(store.backgroundMode) {
                 try {
                     android.graphics.BitmapFactory.decodeFile(store.customBackgroundFile().absolutePath)
                         ?.asImageBitmap()
@@ -728,7 +728,7 @@ private fun KyvrenBackground(store: KyvrenStore) {
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            if (store.background == KyvrenStore.BG_CLOUDS) {
+            if (store.backgroundMode == KyvrenStore.BG_CLOUDS) {
                 // Nubes oscuras al atardecer en la zona derecha, dibujadas propias.
                 val cloud = Color(0xFF2A2438)
                 val glow = Color(0xFF5A1E2E)
@@ -737,7 +737,7 @@ private fun KyvrenBackground(store: KyvrenStore) {
                 drawCircle(cloud, radius = h * 0.42f, center = Offset(w * 0.94f, h * 0.16f), alpha = 0.85f)
                 drawCircle(cloud, radius = h * 0.26f, center = Offset(w * 0.82f, h * 0.30f), alpha = 0.7f)
             }
-            if (store.background != KyvrenStore.BG_BLACK) {
+            if (store.backgroundMode != KyvrenStore.BG_BLACK) {
                 // Franjas diagonales rojas con brillo, como la referencia.
                 fun slash(x0: Float, width: Float, color: Color, alpha: Float) {
                     val p = Path().apply {
@@ -1329,7 +1329,7 @@ private fun KyvrenAchievements(store: KyvrenStore, games: List<GameEntry>, libra
         Triple("A jugar", "Lanzá un juego desde KYVREN", store.launches >= 1),
         Triple("Biblioteca en marcha", "Tené 5 juegos en tu biblioteca", games.size >= 5),
         Triple("Favorito", "Marcá un juego como favorito", store.favorites.isNotEmpty()),
-        Triple("Tu fondo", "Poné tu propia imagen de fondo", store.background == KyvrenStore.BG_CUSTOM),
+        Triple("Tu fondo", "Poné tu propia imagen de fondo", store.backgroundMode == KyvrenStore.BG_CUSTOM),
         Triple("Cinco partidas", "Lanzá juegos 5 veces", store.launches >= 5),
         Triple("Colección lista", "Tené 5 juegos preparados y listos", prepared >= 5),
     )
@@ -1428,16 +1428,16 @@ private fun KyvrenSettings(
             desc = "La zona derecha del tablero. Poné tu imagen o elegí un fondo de KYVREN.",
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                KyvrenChip("Franjas rojas", store.background == KyvrenStore.BG_STRIPES) {
+                KyvrenChip("Franjas rojas", store.backgroundMode == KyvrenStore.BG_STRIPES) {
                     store.updateBackground(KyvrenStore.BG_STRIPES)
                 }
-                KyvrenChip("Nubes", store.background == KyvrenStore.BG_CLOUDS) {
+                KyvrenChip("Nubes", store.backgroundMode == KyvrenStore.BG_CLOUDS) {
                     store.updateBackground(KyvrenStore.BG_CLOUDS)
                 }
-                KyvrenChip("Negro", store.background == KyvrenStore.BG_BLACK) {
+                KyvrenChip("Negro", store.backgroundMode == KyvrenStore.BG_BLACK) {
                     store.updateBackground(KyvrenStore.BG_BLACK)
                 }
-                KyvrenChip("Mi imagen", store.background == KyvrenStore.BG_CUSTOM) { onPickBackground() }
+                KyvrenChip("Mi imagen", store.backgroundMode == KyvrenStore.BG_CUSTOM) { onPickBackground() }
             }
         }
 

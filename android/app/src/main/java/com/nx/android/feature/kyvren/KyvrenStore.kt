@@ -33,7 +33,7 @@ class KyvrenStore(context: Context) {
         private set
 
     /** Fondo de la zona derecha: "franjas", "nubes", "negro" o "propio" (imagen del usuario). */
-    var background by mutableStateOf(prefs.getString(KEY_BACKGROUND, BG_STRIPES) ?: BG_STRIPES)
+    var backgroundMode by mutableStateOf(prefs.getString(KEY_BACKGROUND, BG_STRIPES) ?: BG_STRIPES)
         private set
 
     /** Cuántas veces se lanzó un juego desde KYVREN (hecho, para Logros). */
@@ -99,7 +99,7 @@ class KyvrenStore(context: Context) {
     }
 
     fun updateBackground(kind: String) {
-        background = kind
+        backgroundMode = kind
         prefs.edit().putString(KEY_BACKGROUND, kind).apply()
     }
 
