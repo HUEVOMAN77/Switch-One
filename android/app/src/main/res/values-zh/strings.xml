@@ -117,7 +117,7 @@
     <string name="onb_guide_3_title">导入环境和配置文件</string>
     <string name="onb_guide_3_body">点击顶部栏的刷新图标（圆形箭头）导入环境的配置文件包。如果某款游戏缺失或提示没有配置文件，就是从这里来的。</string>
     <string name="onb_guide_4_title">添加游戏并移植</string>
-    <string name="onb_guide_4_body">在 Builds 页面选择基础游戏文件：旁边的更新文件会自动一起打包。只有在游戏还没有配置文件时，才勾选「实验性移植」。</string>
+    <string name="onb_guide_4_body">在 Builds 页面选择基础游戏文件：旁边的更新文件会自动一起打包。如果游戏还没有配置文件，勾选「无需移植直接玩（测试版，无档案）」可直接试玩，或勾选「实验性移植」使用自动档案。</string>
     <string name="onb_guide_5_title">运行并游玩</string>
     <string name="onb_guide_5_body">在游戏库中点击「运行」。如果游戏显示「仅支持 Vulkan 1.3（Turnip）」提示，请在设置中选择 Turnip 驱动——使用系统驱动将无法启动。</string>
     <string name="onb_guide_6_title">触屏控制</string>
@@ -1574,7 +1574,7 @@
     <!-- Jugar sin portear, Fase 3: el perfil automático. -->
     <string name="autoprofile_label">自动档案（实验性）</string>
     <string name="builds_universal">无需移植直接玩（测试版，无档案）</string>
-    <string name="builds_universal_hint">通用兼容层：没有档案，也没有移植阶段。从游戏文件推导出的常量随数据包一起，唯一的通用主机直接加载游戏。着色器会从游戏文件中发现并在手机上翻译，无需档案表；文件中没有的着色器会在首次使用时捕获，并在下一个数据包中翻译。</string>
+    <string name="builds_universal_hint">测试版：无需档案、无需移植即可试任何游戏。目前还没有游戏在手机上以这种方式验证过，所以可能失败、黑屏或闪退。遇到时重新制作一次数据包：捕获到的内容和上一次运行的修复会自动应用。如果仍失败，请从游戏详情页分享日志。用 Vulkan 渲染的游戏暂不支持。</string>
     <string name="autoprofile_game_hint">这个游戏还没有档案，移植会先调查它的文件并猜出一份。可能无法启动：第一次启动的结果会决定下一步尝试什么。</string>
     <string name="autoprofile_guesses">调查结果</string>
     <string name="autoprofile_guesses_modules">加载的模块：%1$s</string>

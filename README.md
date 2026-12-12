@@ -94,11 +94,38 @@ La mayoría de los teléfonos con MediaTek (Helio, Dimensity) usan GPU Mali, y l
 
 - **El host ya viene precompilado.** El teléfono ya no compila todo el host desde cero por cada juego: trae 215 objetos precompilados y solo enlaza lo propio de cada juego. Portear un juego nuevo tarda unos 14 segundos de compilación en vez de unos 54.
 - **Auto-perfil:** si el juego no tiene perfil probado, la app lo analiza sola y arma un perfil experimental, con un resumen de lo que encontró.
-- **Jugar sin portear (beta):** en Compilaciones, la opción «Jugar sin portear (beta, sin perfil)» carga cualquier juego sin perfil y sin etapa de porteo: las constantes deducidas de sus archivos viajan en el paquete y un único host universal lo carga. Los servicios base ya están verificados (archivos, controles, reloj, cuentas y sonido responden; lo que falta responde seguro y queda nombrado en el registro, con la lista de lo que el juego llamó de verdad al salir). Los gráficos ya van sin tabla de shaders: los shaders se descubren en los archivos del propio juego y se traducen en el teléfono al hacer el paquete, sin perfil; un shader que ningún archivo trae (el juego lo compila al correr) se captura en su primer uso y el siguiente paquete universal lo traduce, con la traducción guardada en disco para no repetirla. Si los shaders de un juego no se pueden descubrir ni traducir, el paquete se hace igual y el registro dice qué falta. El sonido y las películas también van sin perfil: la salida de audio, el renderizador de audio y el decodificador de películas (H.264 y AAC por MediaCodec, VP8/VP9 y Vorbis en el host) ya son generales, el paquete universal trae prendida la ruta rápida de películas que antes solo traían dos perfiles, y una salida de audio que el teléfono no puede dar como el juego la pide se rechaza o queda en silencio con el motivo en el registro, sin cerrar la app. Y aguanta muchos juegos sin volver a los perfiles: si un juego demuestra que necesita un ajuste concreto, es una sola línea en una lista de excepciones con su motivo (nunca un perfil entero); si una corrida falla por una causa conocida, el siguiente paquete lo lee del registro anterior, anota el arreglo y lo aplica solo, sin que tengas que saber qué tocar; la caché de shaders es compartida entre paquetes del mismo juego, así que borrar una carpeta de compilación no pierde lo ya traducido; y hay una lista de compatibilidad propia (`porter/universal_compat.tsv`) donde cada juego probado sin perfil se anota con su teléfono, su controlador, sus fps y si sonó y se vio su película. Esa lista empieza vacía a propósito: solo entra lo probado de verdad en un teléfono.
+- **Jugar sin portear (beta):** cualquier juego, sin perfil y sin etapa de porteo. Es la capa universal y todavía es beta: ningún juego está probado así en un teléfono. Cómo se usa, qué esperar y qué hacer si falla está en [Jugar sin portear (beta)](#jugar-sin-portear-beta-de-instalación-limpia-a-jugar), más abajo.
 - **Reporte "¿Funcionó?":** al arrancar un juego por primera vez, la app te pregunta si funcionó, para ir registrando qué corre y qué no.
 - **Si el porteo falla, te dice por qué:** el reintento muestra el motivo del fallo, y la app reconoce los fallos más comunes para sugerir qué hacer.
 - **El análisis ya no se traba en juegos grandes:** el análisis del código del juego se hacía instrucción por instrucción y se quedaba más de 10 minutos sin avanzar en juegos Unity grandes como Hollow Knight: Silksong. Ahora analiza por bloques y termina en 1-2 minutos.
 - **Las versiones se ordenan bien:** la base [v0] va primero y [v1.9] queda antes que [v1.10].
+
+### Jugar sin portear (beta): de instalación limpia a jugar
+
+La capa universal recrea el sistema de la consola como una capa fina nativa dentro de Android: el juego cree que está en la consola, su código arm64 corre tal cual en el teléfono y cada llamada al sistema la resuelve la capa. Por eso un juego no necesita perfil ni porteo previo: se elige el archivo y se prueba directo. **Es una beta honesta, no una promesa:** todavía ningún juego fue probado así en un teléfono, así que un juego puede arrancar y jugarse, verse negro o cerrarse. Lo que sí hace la capa es decir en el registro qué pidió el juego y qué faltó, en vez de cerrar en silencio.
+
+**De cero a jugar:**
+
+1. Instalá Switch One y terminá la configuración inicial: acceso al almacenamiento, entorno y tus propias `prod.keys`. Sin claves no arranca ningún juego, tampoco por esta ruta.
+2. En **Compilaciones**, elegí el archivo del juego base; la actualización que esté junto a él se empaqueta sola.
+3. Marcá **«Jugar sin portear (beta, sin perfil)»** y tocá **Portar**: en esta ruta ese botón solo arma el paquete, sin etapa de porteo. No hay perfil que buscar ni etapa de porteo: las constantes se deducen de los archivos del propio juego, sus shaders se descubren en esos archivos y se traducen en el teléfono, y un único host universal carga el juego desde la **Biblioteca**.
+4. Jugá. El sonido y las películas van por las rutas generales de la capa, sin filas de perfil.
+5. **Si falla, se ve negro o se cierra:** rehacé el paquete una vez, sin tocar ningún ajuste. Un shader que el juego compila al correr se captura en su primer uso y entra traducido en el siguiente paquete, y si la corrida anterior falló por una causa conocida, el arreglo se lee de su registro y se aplica solo. La caché de shaders es compartida, así que rehacer no pierde lo ya traducido.
+6. Si sigue fallando, compartí el registro desde el detalle del juego: ahí dice qué servicio o qué shader faltó. Ese registro es el que convierte un fallo en la siguiente corrección de la capa.
+
+**Lo que todavía no hace, dicho claro:**
+
+- Los juegos que dibujan con **Vulkan** no entran todavía: la capa reproduce NVN y OpenGL ES, y el paquete se rechaza diciéndolo.
+- Un shader que ningún archivo trae recién entra en el **siguiente** paquete, no en el mismo draw: la primera corrida puede verse incompleta.
+- El sonido o una película pueden quedar en silencio o sin verse en algún juego; la app no se cierra por eso y el registro dice el motivo.
+- Si un juego demuestra que necesita un ajuste concreto, es **una sola línea** en la lista de excepciones (`porter/universal_exceptions.tsv`, máximo tres por juego, con su motivo), nunca un perfil entero. Es el único ajuste por juego que existe en esta ruta.
+- La ruta de porteo de siempre sigue intacta: un juego con perfil probado se sigue porteando como hasta ahora, y esta beta no la reemplaza hasta que la lista de abajo tenga filas reales.
+
+**Compatibilidad sin perfil** (se genera de `porter/universal_compat.tsv`; una fila es una corrida real en un teléfono real, con su controlador y sus fps):
+
+<!-- universal compat table: made by docs/gen_tables.py from porter/universal_compat.tsv; edit that, not this table -->
+_Todavía ningún juego probado sin perfil en un teléfono: la lista está vacía a propósito y se llena solo con corridas reales, con su teléfono, su controlador y sus fps._
+<!-- end of the universal compat table -->
 
 ### Importar juegos con menos vueltas
 

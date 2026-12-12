@@ -10,6 +10,9 @@
   README.md / README.zh.md, the counts: the numbers in the table at the top of the page (the ports and their states, the games in the gallery). Each one is a slot
                     (<!-- count:ported --> … <!-- /count -->) in the page's own table; the words around it are the page's own, the numbers are made here.
                     The README.md intro above the playable table slots its own numbers the same way (playable, total, other_ported, unported, playable_rows).
+  README.md, the universal compatibility table ("Jugar sin portear"): one row per game actually run without a profile, from porter/universal_compat.tsv
+                    (porter.universal.compat_rows checks every row). The list starts empty and the table says so until a real phone run fills it; no row is
+                    ever written by hand in the README.
   docs/PORT_CHECKLIST.md: the list of the games the porter knows: a row for every profile in the tree, checked when the profile has an android.tsv, and the count with it.
                     The list was written by hand and drifted from the tree (the profiles grew: upstream's synced in bulk, ports added), so it is made from the profiles now.
     python docs/gen_tables.py           write the files
@@ -28,6 +31,9 @@ END = '<!-- end of the games table -->'
 PLAYABLE_BEGIN = '<!-- playable table: made by docs/gen_tables.py from the profiles and docs/readme_playable_es.tsv; edit those, not this table -->'
 PLAYABLE_END = '<!-- end of the playable table -->'
 PLAYABLE_NOTES = REPO / 'docs/readme_playable_es.tsv'
+
+UNIVERSAL_BEGIN = '<!-- universal compat table: made by docs/gen_tables.py from porter/universal_compat.tsv; edit that, not this table -->'
+UNIVERSAL_END = '<!-- end of the universal compat table -->'
 
 # Paper Mario: The Thousand-Year Door is wip upstream (the lighting flickers) but it plays through, so the README lists it with the playable games; the intro above the table says so.
 PLAYABLE_EXTRA = ('0100ECD018EBE000',)
@@ -154,6 +160,35 @@ def playable_table(known, notes=None):
     return '\n'.join(lines)
 
 
+# ---- README.md, the universal compatibility table ("Jugar sin portear", Fase 6) ----
+
+UNIVERSAL_STATUS_ES = {'playable': 'jugable', 'boots': 'llega al menú', 'black': 'pantalla negra', 'closed': 'se cierra'}
+UNIVERSAL_ROUTE_ES = {'yes': 'sí', 'no': 'no', 'untested': 'sin probar', 'none': 'no trae'}
+UNIVERSAL_DRIVER_ES = {'system': 'sistema', 'turnip': 'Turnip'}
+
+
+def universal_compat_table(rows=None):
+    """The README's universal compatibility table, in Spanish, from porter/universal_compat.tsv: a game appears only
+    when a real run without a profile was recorded there (phone, driver, fps, sound, movie). Empty is stated as
+    empty: the beta promises no game until this table has a row for it."""
+    if rows is None:
+        sys.path.insert(0, str(REPO))
+        from porter import universal
+        rows = universal.compat_rows()
+    if not rows:
+        return ('_Todavía ningún juego probado sin perfil en un teléfono: la lista está vacía a propósito y se '
+                'llena solo con corridas reales, con su teléfono, su controlador y sus fps._')
+    def cell(v): return str(v).replace('|', '\\|').replace('\n', ' ')
+    lines = ['| Juego | Versión | Teléfono | Controlador | Estado | FPS | Sonido | Película | Fecha | Notas |',
+             '|---|---|---|---|---|---|---|---|---|---|']
+    for r in sorted(rows, key=lambda r: (r['name'].casefold(), r['device'].casefold())):
+        lines.append('| ' + ' | '.join(cell(x) for x in (
+            r['name'], r['version'], r['device'], UNIVERSAL_DRIVER_ES[r['driver']],
+            UNIVERSAL_STATUS_ES[r['status']], r['fps'] if r['fps'] != '-' else '—',
+            UNIVERSAL_ROUTE_ES[r['sound']], UNIVERSAL_ROUTE_ES[r['movie']], r['date'], r['notes'])) + ' |')
+    return '\n'.join(lines)
+
+
 def counts():
     """The numbers the READMEs show: the ports and their states, and the games with a screenshot."""
     rs = rows()
@@ -196,6 +231,9 @@ def readme(text, resolve=False, known=None):
             known = credits((REPO / 'docs/PORT_CHECKLIST.md').read_text(encoding='utf-8'))
         a = out.index(PLAYABLE_BEGIN) + len(PLAYABLE_BEGIN); b = out.index(PLAYABLE_END)
         out = out[:a] + '\n' + playable_table(known) + '\n' + out[b:]
+    if UNIVERSAL_BEGIN in out and UNIVERSAL_END in out:
+        a = out.index(UNIVERSAL_BEGIN) + len(UNIVERSAL_BEGIN); b = out.index(UNIVERSAL_END)
+        out = out[:a] + '\n' + universal_compat_table() + '\n' + out[b:]
     return fill_counts(out, counts())
 
 

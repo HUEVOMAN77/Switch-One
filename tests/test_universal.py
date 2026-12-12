@@ -2,7 +2,8 @@
 """The universal layer: a game loads without a profile (Fase 1), its base services answer (Fase 2), its
 shaders are discovered in its own files and translated with no profile table (Fase 3), it sounds and
 plays its movies with no profile row (Fase 4), and it holds many games: one-line exceptions, failure
-recovery from the previous run's log, a shared shader cache and the compatibility list (Fase 5).
+recovery from the previous run's log, a shared shader cache and the compatibility list (Fase 5), and the product finish: honest beta
+wording in the app and the README, and the compatibility table shown from its TSV (Fase 6).
 
 What is held together here, without a phone or a game file: the pack's game.cfg keys are exactly the host's table
 (dm/host/dm_game_cfg.c cfg_keys), the deductions a pack must state are refused when missing, only run-time keys travel,
@@ -318,6 +319,41 @@ class UniversalRobustness(unittest.TestCase):
                     row.replace('2026-12-12', 'yesterday'), row + '\n' + row):
             with self.assertRaises(ValueError, msg=bad):
                 universal.compat_rows(bad + '\n')
+
+    def test_compat_table_shows_empty_until_a_real_run(self):
+        # Fase 6: the README table is made from the TSV by docs/gen_tables.py, so a row appears only when a
+        # real phone run was recorded; until then the table itself says the list is empty on purpose.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('gen_tables', REPO / 'docs/gen_tables.py')
+        gen = importlib.util.module_from_spec(spec); spec.loader.exec_module(gen)
+        self.assertIn('lista está vacía', gen.universal_compat_table())
+        row = universal.compat_rows(
+            '01002B30028F6000\tCeleste\t1.4.1.1\tHuawei Nova 10\tsystem\tplayable\t60\tyes\tnone\t-\t'
+            '2026-12-12\tprologue played, save kept\n')
+        table = gen.universal_compat_table(row)
+        for cell in ('Celeste', 'Huawei Nova 10', 'sistema', 'jugable', '60', 'no trae'):
+            self.assertIn(cell, table)
+        readme = (REPO / 'README.md').read_text(encoding='utf-8')
+        self.assertIn(gen.UNIVERSAL_BEGIN, readme)
+        self.assertIn(gen.universal_compat_table(), readme,
+                      'README universal table is not what the TSV makes (run python docs/gen_tables.py)')
+
+    def test_product_wording_is_honest_beta(self):
+        # Fase 6: no surface promises a game proven without a profile, and every surface that offers the
+        # route says what to do when it fails (rebuild once, then share the log).
+        readme = (REPO / 'README.md').read_text(encoding='utf-8')
+        for phrase in ('ningún juego está probado así en un teléfono', 'rehacé el paquete una vez',
+                       'compartí el registro', 'dibujan con **Vulkan** no entran'):
+            self.assertIn(phrase, readme)
+        self.assertNotIn('carga cualquier juego sin perfil', readme)
+        res = REPO / 'android/app/src/main/res'
+        hints = {loc: (res / loc / 'strings.xml').read_text(encoding='utf-8')
+                 for loc in ('values', 'values-es', 'values-zh')}
+        for loc, text in hints.items():
+            hint = re.search(r'name="builds_universal_hint">([^<]+)<', text).group(1)
+            self.assertIn('Vulkan', hint, loc)
+            guide = re.search(r'name="onb_guide_4_body">([^<]+)<', text).group(1)
+            self.assertTrue(any(w in guide for w in ('sin portear', 'without porting', '无需移植')), loc)
 
     def test_phone_port_wires_exceptions_recovery_and_the_shared_cache(self):
         phone_port = (REPO / 'porter' / 'phone_port.py').read_text(encoding='utf-8')

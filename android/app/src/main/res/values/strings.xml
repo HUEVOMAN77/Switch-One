@@ -119,7 +119,7 @@
     <string name="onb_guide_3_title">Import the environment and the profiles</string>
     <string name="onb_guide_3_body">Tap the refresh icon (the circular arrow) in the top bar to import the environment\'s profile pack. If a game is missing or says its profile is not there, that is where it comes from.</string>
     <string name="onb_guide_4_title">Add a game and port it</string>
-    <string name="onb_guide_4_body">On the Builds page, pick the base game file: any update next to it is packed along automatically. Tick Experimental port only if the game has no profile yet.</string>
+    <string name="onb_guide_4_body">On the Builds page, pick the base game file: any update next to it is packed along automatically. If the game has no profile yet, tick “Play without porting (beta, no profile)” to try it directly, or Experimental port for the automatic profile.</string>
     <string name="onb_guide_5_title">Run it and play</string>
     <string name="onb_guide_5_body">In the Library, tap Run. If the game shows the “Vulkan 1.3 only (Turnip)” notice, pick the Turnip driver in Settings — it will not start with the system driver.</string>
     <string name="onb_guide_6_title">The touch controls</string>
@@ -1600,7 +1600,7 @@
     <!-- Jugar sin portear, Fase 3: el perfil automático. -->
     <string name="autoprofile_label">Automatic profile (experimental)</string>
     <string name="builds_universal">Play without porting (beta, no profile)</string>
-    <string name="builds_universal_hint">The universal layer: no profile and no porting stage. The constants deduced from the game files travel in the pack and the one universal host loads the game. Its shaders are discovered in the game files and translated on the phone, with no profile table; a shader no file holds is captured at its first use and translated into the next pack.</string>
+    <string name="builds_universal_hint">Beta: try any game with no profile and no porting stage. No game has been proven this way on a phone yet, so it may fail, show black or close. If it does, rebuild the pack once: what was captured and the fix from the previous run apply by themselves. If it still fails, share the log from the game page. Games that render with Vulkan are not covered yet.</string>
     <string name="autoprofile_game_hint">This game has no profile yet, so the port surveys its files and guesses one. It may not start: the first boot tells what to try next.</string>
     <string name="autoprofile_guesses">What the survey found</string>
     <string name="autoprofile_guesses_modules">Modules loaded: %1$s</string>

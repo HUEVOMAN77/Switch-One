@@ -576,9 +576,10 @@ private fun TargetCard(lib: LibraryState, port: BuildsUiState, viewModel: Builds
                     onChange = { cfg = cfg.copy(touch = it); lib.setConfig(f, cfg) })
                 ConfigRow(stringResource(R.string.builds_60fps), cfg.fps60,
                     onChange = { cfg = cfg.copy(fps60 = it); lib.setConfig(f, cfg) })
-                // La capa universal (Fase 1): sin perfil y sin etapa de porteo; el host universal carga el juego con
-                // las constantes deducidas de sus archivos (game.cfg del paquete). Los shaders todavía no se
-                // traducen: el registro dice qué pide el juego y qué falta.
+                // La capa universal (Fase 6, producto): sin perfil y sin etapa de porteo; el host universal carga
+                // el juego con las constantes deducidas de sus archivos (game.cfg del paquete), sus shaders se
+                // traducen en el teléfono y, si una corrida falla, el siguiente paquete aplica solo la recuperación.
+                // El texto de ayuda es el aviso honesto de beta: qué esperar y qué hacer si falla.
                 ConfigRow(stringResource(R.string.builds_universal), cfg.universal,
                     onChange = { cfg = cfg.copy(universal = it); lib.setConfig(f, cfg) })
                 Hint(stringResource(R.string.builds_universal_hint), size = 11.sp)

@@ -102,7 +102,7 @@
     <string name="onb_guide_3_title">Importen el entorno y los perfiles</string>
     <string name="onb_guide_3_body">Toquen el ícono de actualizar (la flecha circular) de la barra superior para importar el paquete de perfiles del entorno. Si un juego no aparece o dice que su perfil no está, ahí es donde se trae.</string>
     <string name="onb_guide_4_title">Agreguen un juego y pórtenlo</string>
-    <string name="onb_guide_4_body">En Compilaciones elijan el archivo del juego base: la actualización que esté junto a él se empaqueta sola. Marquen Port experimental solo si el juego todavía no tiene perfil.</string>
+    <string name="onb_guide_4_body">En Compilaciones elijan el archivo del juego base: la actualización que esté junto a él se empaqueta sola. Si el juego todavía no tiene perfil, marquen «Jugar sin portear (beta, sin perfil)» para probarlo directo, o Port experimental para el perfil automático.</string>
     <string name="onb_guide_5_title">Ejecuten y jueguen</string>
     <string name="onb_guide_5_body">En la Biblioteca toquen Ejecutar. Si el juego muestra el aviso “Solo funciona con Vulkan 1.3 (Turnip)”, elijan el controlador Turnip en Ajustes, porque con el controlador del sistema no va a arrancar.</string>
     <string name="onb_guide_6_title">Los controles táctiles</string>
@@ -1636,7 +1636,7 @@
     <!-- Jugar sin portear, Fase 3: el perfil automático. -->
     <string name="autoprofile_label">Perfil automático (experimental)</string>
     <string name="builds_universal">Jugar sin portear (beta, sin perfil)</string>
-    <string name="builds_universal_hint">La capa universal: sin perfil y sin etapa de porteo. Las constantes deducidas de los archivos del juego viajan en el paquete y el único host universal carga el juego. Sus shaders se descubren en los archivos del juego y se traducen en el teléfono, sin tabla de perfil; un shader que ningún archivo trae se captura en su primer uso y se traduce en el siguiente paquete.</string>
+    <string name="builds_universal_hint">Beta: prueba cualquier juego sin perfil y sin porteo. Todavía ningún juego está probado así en un teléfono, así que puede fallar, verse negro o cerrarse. Si pasa, rehagan el paquete una vez: lo capturado y el arreglo de la corrida anterior se aplican solos. Si sigue fallando, compartan el registro desde el detalle del juego. Los juegos que dibujan con Vulkan todavía no entran.</string>
     <string name="autoprofile_game_hint">Este juego aún no tiene perfil, así que el port encuesta sus archivos y adivina uno. Puede que no arranque: el primer arranque dice qué probar después.</string>
     <string name="autoprofile_guesses">Lo que encontró la encuesta</string>
     <string name="autoprofile_guesses_modules">Módulos cargados: %1$s</string>
