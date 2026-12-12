@@ -1,4 +1,4 @@
-"""Modo Montaje Fase 3: nxnative/dm/mount/dm_mount.c, the random-access dump
+"""Modo Montaje Fases 3-4: nxnative/dm/mount/dm_mount.c, the random-access dump
 reader, against synthetic dumps built here in Python (test keys only, no real
 keys or games). The builder is an independent implementation of the same
 formats porter/mount_meta.py reads (PFS0/HFS0, NCA header AES-XTS, section
@@ -365,6 +365,7 @@ class MountReader(unittest.TestCase):
                '-I', str(REPO / 'nxnative/dm/third_party/zstd'),
                str(REPO / 'nxnative/dm/mount/tests/t_mount.c'),
                str(REPO / 'nxnative/dm/mount/dm_mount.c'),
+               str(REPO / 'nxnative/dm/mount/dm_rom_provider.c'),
                str(REPO / 'nxnative/dm/third_party/zstd/zstddeclib.c'),
                '-lpthread', '-o', str(cls.harness)]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
@@ -535,6 +536,85 @@ class MountReader(unittest.TestCase):
             r = self.run_harness('info', str(self.keys), str(dump))
             self.assertNotEqual(r.returncode, 0, dump)
             self.assertIn(needle, r.stderr.decode(), dump)
+
+    # ---- Fase 4: the rom provider over the reader -------------------------
+
+    def test_provider_mounted_serves_the_romfs(self):
+        r = self.run_harness('prov-info', str(self.keys), str(self.base_nsp), '1')
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        out = r.stdout.decode()
+        self.assertIn('state 1', out)                      # DM_ROM_MOUNTED
+        self.assertIn(f'title {TITLE_ID:016X}', out)
+        self.assertIn(f'dump {self.base_nsp}', out)
+        work = int(out.split('work ')[1].splitlines()[0])
+        self.assertGreater(work, 0)                        # the real table size (the host floors it at 0x1000)
+        # Listing and bytes through the provider, same as the reader's.
+        r = self.run_harness('prov-list', str(self.keys), str(self.base_nsp))
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        listed = {}
+        for line in r.stdout.decode().splitlines():
+            kind, rest = line.split(' ', 1)
+            if kind == 'f':
+                path, size = rest.rsplit(' ', 1)
+                listed[path.lstrip('/')] = int(size)
+        self.assertEqual(listed, {p: len(b) for p, b in ROMFS_FILES.items()})
+        for path, want in ROMFS_FILES.items():
+            r = self.run_harness('prov-cat', str(self.keys), str(self.base_nsp), '/' + path)
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
+            self.assertEqual(r.stdout, want, path)
+        for off, length in [(0, 17), ((256 << 10) - 3, 6), ((1 << 20) + 13, 123457),
+                            (len(BIG) - 10, 100), (len(BIG), 10)]:
+            r = self.run_harness('prov-range', str(self.keys), str(self.base_nsp),
+                                 '/data/big.bin', str(off), str(length))
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
+            self.assertEqual(r.stdout, BIG[off:off + length], f'range {off}+{length}')
+
+    def test_provider_guest_semantics(self):
+        def stat(path):
+            r = self.run_harness('prov-stat', str(self.keys), str(self.base_nsp), path)
+            return r.returncode, r.stdout.decode().strip()
+        self.assertEqual(stat('/'), (0, 'dir'))
+        self.assertEqual(stat('/data'), (0, 'dir'))
+        self.assertEqual(stat('/data/small.txt'), (0, f"file {len(ROMFS_FILES['data/small.txt'])}"))
+        self.assertEqual(stat('/data/../empty.bin'), (0, 'file 0'))   # .. walks the tree
+        self.assertEqual(stat('/nope.bin'), (1, 'ENOENT'))
+        self.assertEqual(stat('/../nope.bin'), (1, 'ENOENT'))         # above the root
+        self.assertEqual(stat('/data/small.txt/deeper'), (1, 'ENOENT'))
+        # Opening a directory as a file, and listing a file: the folder answers.
+        r = self.run_harness('prov-cat', str(self.keys), str(self.base_nsp), '/data')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('EISDIR', r.stderr.decode())
+        r = self.run_harness('prov-list', str(self.keys), str(self.base_nsp), '/data/small.txt')
+        self.assertNotEqual(r.returncode, 0)
+        # Writes never land: create over an entry is EEXIST, the rest EROFS.
+        for path, create, want in [('/data/small.txt', '1', 'EEXIST'), ('/data', '1', 'EEXIST'),
+                                   ('/new.bin', '1', 'EROFS'), ('/data/small.txt', '0', 'EROFS'),
+                                   ('/new.bin', '0', 'EROFS')]:
+            r = self.run_harness('prov-write', str(self.keys), str(self.base_nsp), path, create)
+            self.assertEqual(r.stdout.decode().strip(), want, (path, create))
+
+    def test_provider_fallback_decision(self):
+        # No dump named: classic, no reason, nothing opened.
+        r = self.run_harness('prov-info', str(self.keys), '-', '1')
+        self.assertIn('state 0', r.stdout.decode())
+        # A dump that cannot open, with the folder there: fallback, reason said.
+        for keys, dump, needle in [(self.keys_missing, self.base_nsp, 'key_area_key_application_09'),
+                                   (self.keys_no_header, self.base_nsp, 'header_key'),
+                                   (self.keys, self.update_nsp, 'BKTR'),
+                                   (self.keys, self.stream_nsz, 'stream-compressed'),
+                                   (self.keys, self.bad_ivfc, 'master hash')]:
+            r = self.run_harness('prov-info', str(keys), str(dump), '1')
+            out = r.stdout.decode()
+            self.assertIn('state 2', out, (dump, out))       # DM_ROM_FALLBACK
+            self.assertIn(needle, out, dump)
+            # The same dump with no folder to fall back to: failed, same reason.
+            r = self.run_harness('prov-info', str(keys), str(dump), '0')
+            out = r.stdout.decode()
+            self.assertIn('state 3', out, (dump, out))       # DM_ROM_FAILED
+            self.assertIn(needle, out, dump)
+        # A dump path that is not there at all.
+        r = self.run_harness('prov-info', str(self.keys), str(self.base_nsp) + '.gone', '1')
+        self.assertIn('state 2', r.stdout.decode())
 
 
 if __name__ == '__main__':

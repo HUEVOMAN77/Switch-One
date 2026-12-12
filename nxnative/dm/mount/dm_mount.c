@@ -1198,6 +1198,22 @@ ssize_t dm_mount_exefs_pread(dm_mount *m, const char *name, uint64_t off, void *
 
 // ---- open / close ---------------------------------------------------------------------
 uint64_t dm_mount_title_id(const dm_mount *m) { return m && m->program ? m->program->title_id : 0; }
+int dm_mount_has_romfs(const dm_mount *m) { return m && m->romfs_sec >= 0; }
+// The hash table size of the RomFS builder, as hle_fs.c sizes the same cache
+// for a folder RomFS: 3 below 3 entries, odd below 19, else the next number
+// with no prime factor up to 17.
+static uint64_t romfs_buckets(uint64_t n) {
+    if (n < 3) return 3;
+    if (n < 19) return n | 1;
+    while (!(n % 2 && n % 3 && n % 5 && n % 7 && n % 11 && n % 13 && n % 17)) n++;
+    return n;
+}
+uint64_t dm_mount_romfs_work_size(const dm_mount *m) {
+    if (!dm_mount_has_romfs(m)) return 0;
+    // The tables as parsed are the entries and names the real cache holds.
+    return 4 * romfs_buckets(m->n_dirs) + m->dir_table_size +
+           4 * romfs_buckets(m->n_files) + m->file_table_size;
+}
 void dm_mount_info(const dm_mount *m, char *buf, size_t n) {
     if (!m || !m->program) { snprintf(buf, n, "mount: not open"); return; }
     int updates = 0, dlc = 0, control = 0;

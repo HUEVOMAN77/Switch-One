@@ -43,6 +43,14 @@ void dm_mount_close(dm_mount *m);
 
 // The base program title ID whose RomFS/ExeFS this mount serves.
 uint64_t dm_mount_title_id(const dm_mount *m);
+// Whether the program NCA brought a RomFS section at all (a mount can open
+// on its ExeFS alone; that cannot serve the guest `rom` mount).
+int dm_mount_has_romfs(const dm_mount *m);
+// The RomFS file-table working size (hash tables + directory/file entries),
+// as RomFsFileSystem::GetRequiredWorkingMemorySize sizes the cache a game
+// hands MountRom; 0 without a RomFS. The host reads through its own index
+// and needs no cache, but games size heaps for the real answer.
+uint64_t dm_mount_romfs_work_size(const dm_mount *m);
 // One line for the log: title, RomFS file/dir counts, ExeFS modules, cache.
 void dm_mount_info(const dm_mount *m, char *buf, size_t n);
 

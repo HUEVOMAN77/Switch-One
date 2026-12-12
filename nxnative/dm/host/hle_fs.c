@@ -35,7 +35,8 @@ _Static_assert(sizeof(DirectoryEntry) == 0x310, "DirectoryEntry layout");
 // Host: at mount, the committed directory commit (= $DM_SAVE) is clonefile'd as a whole tree into the working directory <commit>.work (APFS copy-on-write, nearly zero cost), and the mount points at the working directory,
 // all game reads and writes happen in the working directory; Commit = clonefile(work → <commit>.new), then renamex_np(RENAME_SWAP) swaps it atomically with commit, then the swapped-out old version is deleted.
 // Killed at any moment, commit is either the old version or the new version, never half-written / a mix of old and new; the next mount discards leftover .work / .new.
-typedef struct { char name[32]; char dir[1024]; char overlay[4096]; char commit[1024]; int ro; } mount_t;
+typedef struct dm_rom_provider dm_rom_provider;   // Modo Montaje Fase 4 (dm/mount/dm_rom_provider.h, included below on Android)
+typedef struct { char name[32]; char dir[1024]; char overlay[4096]; char commit[1024]; int ro; dm_rom_provider *rom_prov; } mount_t;   // rom_prov: rom served from the mounted dump instead of dir
 static mount_t g_mnt[MAX_MOUNT];   // commit non-empty = transactional save mount
 static int g_nmnt;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -136,35 +137,49 @@ static inline void zf_close(int fd) { (void)fd; }
 static inline int zf_size(int dfd, const char *name, struct stat *st) { (void)dfd; (void)name; (void)st; return 0; }
 #endif
 
-// Modo Montaje (KYVREN), Fase 3: DM_ROMFS_MOUNT=<dump path> (with DM_MOUNT_KEYS
-// naming the player's prod.keys) opens the original NSP/XCI/NSZ/XCZ with the
-// random-access reader in dm/mount and logs what it found, at the first rom
-// mount. This phase is the reader plus this hook only: rom keeps being served
-// from the extracted folder (DM_ROMFS, packed files included) exactly as
-// before, so nothing a game sees changes yet. Fase 4 makes this mount the rom
-// provider behind the same interface (open/stat/list/read resolving against
-// the mounted RomFS index instead of a folder, folder as fallback), which is
-// why the opened mount is kept here and handed out by dm_rom_mount().
+// Modo Montaje (KYVREN), Fase 4: DM_ROMFS_MOUNT=<dump path> (with
+// DM_MOUNT_KEYS naming the player's prod.keys) makes the original
+// NSP/XCI/NSZ/XCZ the provider of `rom`: open/stat/list/read resolve
+// against the mounted RomFS index (dm/mount/dm_rom_provider.c over the
+// Fase 3 reader) instead of the extracted folder, with the same guest
+// semantics and the same errors. The folder (DM_ROMFS) stays as the
+// fallback: if the dump does not open -- no keys, a BKTR update alone, a
+// stream NCZ, a damaged file -- rom reads the folder and the log says why;
+// with no folder either, rom reads answer not found and the log says that
+// too. DM_ROMFS_MOUNT unset is the classic route, untouched. A mods
+// overlay (DM_ROMFS_OVERLAY) still wins per file over the mount, and a
+// directory listing merges overlay and mount (overlay first), as it
+// merged overlay and folder before. The decision is taken once, at the
+// first rom cache query or mount, whichever the game asks first.
 #if defined(__ANDROID__)
-#include "dm_mount.h"
-static dm_mount *g_rom_mount;
-static int g_rom_mount_tried;
-dm_mount *dm_rom_mount(void) {
-    if (g_rom_mount_tried) return g_rom_mount;
-    g_rom_mount_tried = 1;
+#include "dm_rom_provider.h"
+static dm_rom_provider *g_rom_prov;
+static int g_rom_prov_tried;
+static dm_mount_file *g_mf[65536];        // fd -> mounted file (the fd itself is a /dev/null placeholder)
+static uint64_t g_mf_size[65536];
+static dm_rom_provider *rom_provider_for(const char *fallback_dir) {
+    if (g_rom_prov_tried) return g_rom_prov;
+    g_rom_prov_tried = 1;
     const char *dump = getenv("DM_ROMFS_MOUNT");
-    if (!dump || !*dump) return NULL;
-    char err[512];
-    const char *paths[1] = {dump};
-    g_rom_mount = dm_mount_open(paths, 1, NULL, err, sizeof err);
-    if (g_rom_mount)
-        LOG("fs: DM_ROMFS_MOUNT %s mounted read-only (Fase 3: opened and indexed; rom still reads the folder until the Fase 4 provider)", dump);
+    if (!dump || !*dump) return NULL;   // classic: no mount requested
+    struct stat st;
+    int fallback = fallback_dir && !stat(fallback_dir, &st) && S_ISDIR(st.st_mode);
+    int state; char reason[512];
+    g_rom_prov = dm_rom_provider_open(dump, NULL, fallback, &state, reason, sizeof reason);
+    if (state == DM_ROM_MOUNTED) {
+        char info[1024]; dm_rom_provider_info(g_rom_prov, info, sizeof info);
+        LOG("fs: rom mounted from the original dump %s -- %s; the extracted folder %s is only the fallback now",
+            dump, info, fallback_dir ? fallback_dir : "(none)");
+    } else if (state == DM_ROM_FALLBACK)
+        LOG("[RED] fs: DM_ROMFS_MOUNT %s could not be mounted: %s -- rom falls back to the extracted folder %s",
+            dump, reason, fallback_dir);
     else
-        LOG("[RED] fs: DM_ROMFS_MOUNT %s could not be mounted: %s -- rom keeps reading the folder", dump, err);
-    return g_rom_mount;
+        LOG("[RED] fs: DM_ROMFS_MOUNT %s could not be mounted: %s -- and there is no extracted RomFS folder at %s to fall back to: rom reads will answer not found",
+            dump, reason, fallback_dir ? fallback_dir : "(unset)");
+    return g_rom_prov;
 }
 #else
-static inline void *dm_rom_mount(void) { return NULL; }
+static inline dm_rom_provider *rom_provider_for(const char *fallback_dir) { (void)fallback_dir; return NULL; }
 #endif
 
 static const char *envdir(const char *var, const char *rel, char *buf, size_t n) {
@@ -193,7 +208,7 @@ static Result mount_ex(const char *name, const char *dir, int ro, int txn) {
         if (!strcmp(g_mnt[i].name, name)) { pthread_mutex_unlock(&g_lock); return RES_OK; }
     if (g_nmnt >= MAX_MOUNT) die("mount table full");
     strlcpy(g_mnt[g_nmnt].name, name, sizeof g_mnt[0].name);
-    g_mnt[g_nmnt].ro = ro; g_mnt[g_nmnt].overlay[0] = 0; g_mnt[g_nmnt].commit[0] = 0;
+    g_mnt[g_nmnt].ro = ro; g_mnt[g_nmnt].overlay[0] = 0; g_mnt[g_nmnt].commit[0] = 0; g_mnt[g_nmnt].rom_prov = NULL;
     if (!strcmp(name, "rom") && getenv("DM_ROMFS_OVERLAY"))
         strlcpy(g_mnt[g_nmnt].overlay, getenv("DM_ROMFS_OVERLAY"), sizeof g_mnt[0].overlay);
     // The transaction directory cannot be set up (leftovers cannot be cleared / clone failed, which really happens on a full disk): do not exit; mount the committed directory read-only -- saves still read, every write fails, commits are no-ops, the committed version is untouched, and the front end is told
@@ -437,17 +452,77 @@ static Result err_res(const char *op, const char *path) {
 // Create directory / create file: if the target exists, answer "already exists" as a writable mount would -- that is the only failure the game understands (the original save storage never fails to write); with a generic failure it carries on with a null handle
 #define RW_CREATE() if (ro) { if (!access(hp, F_OK)) return RES_PATH_EXISTS; LOG("fs write to a read-only mount: %s", hp); return RES_FAIL; }
 
+#if defined(__ANDROID__)
+// The mounted provider behind a guest path, or NULL for the classic folder
+// route. The mount table is a static array and a rom provider is set once
+// at mount and never freed, so the pointers stay valid after the lock.
+static dm_rom_provider *mounted_for(const char *path, const char **rest, const mount_t **mnt) {
+    const char *c = path ? strchr(path, ':') : NULL;
+    if (!c) return NULL;
+    pthread_mutex_lock(&g_path_lock);
+    dm_rom_provider *prov = NULL;
+    for (int i = 0; i < g_nmnt; i++)
+        if (strlen(g_mnt[i].name) == (size_t)(c - path) && !strncmp(g_mnt[i].name, path, (size_t)(c - path))) {
+            prov = g_mnt[i].rom_prov; *rest = c + 1; if (mnt) *mnt = &g_mnt[i]; break;
+        }
+    pthread_mutex_unlock(&g_path_lock);
+    return prov;
+}
+// A mods-overlay file for this guest path (DM_ROMFS_OVERLAY, first root
+// wins, as rom_overlay_path resolves it): the overlay beats the mount per
+// file, exactly as it beat the folder.
+static int overlay_resolve(const mount_t *m, const char *rest, char *out, size_t n) {
+    if (!m->overlay[0]) return 0;
+    char normed[1024];
+    if (strstr(rest, "/.")) { if (!norm_rest(rest, normed, sizeof normed)) return 0; rest = normed; }
+    char *roots = strdup(m->overlay);
+    if (!roots) die("rom overlay path allocation failed");
+    char *save = NULL; int hit = 0;
+    for (char *root = strtok_r(roots, ":", &save); root && !hit; root = strtok_r(NULL, ":", &save))
+        hit = root_path(root, rest, out, n) && !access(out, F_OK);
+    free(roots);
+    return hit;
+}
+// A write to the mounted rom: already-exists for a create over an entry
+// (overlay or mount), the read-only failure for everything else -- the
+// same answers RW_CREATE / RW give on the folder mount.
+#define MOUNTED_WRITE(path, create) do { \
+    const char *mrest; const mount_t *mm; \
+    dm_rom_provider *mp = mounted_for(path, &mrest, &mm); \
+    if (mp) { char ov[1024]; \
+        if ((create) && overlay_resolve(mm, mrest, ov, sizeof ov)) return RES_PATH_EXISTS; \
+        if (dm_rom_provider_write_errno(mp, mrest, create) == EEXIST) return RES_PATH_EXISTS; \
+        LOG("fs write to a read-only mount: %s", path); return RES_FAIL; } \
+} while (0)
+#else
+#define MOUNTED_WRITE(path, create) do { } while (0)
+#endif
+
 // ---------- Mount ----------
-HLE_FORCE("_ZN2nn2fs22QueryMountRomCacheSizeEPm", "fsp-srv; rom reads the host directory directly, the cache gets only the minimum size", Result, h_fs_QueryRomCache, size_t *out) { *out = 0x1000; return RES_OK; }
-HLE_FORCE("_ZN2nn2fs22QueryMountRomCacheSizeEPmi", "fsp-srv; the (size_t*, int) overload (RTK14: main+0x5a20 calls it with the option word 0), same minimum cache size as the size_t* one", Result, h_fs_QueryRomCache2, size_t *out, int opt) { (void)opt; *out = 0x1000; return RES_OK; }
-static Result mount_rom_host(const char *name) {
-    (void)dm_rom_mount();   // Modo Montaje Fase 3 hook: open+log the dump if DM_ROMFS_MOUNT is set (see above)
+HLE_FORCE("_ZN2nn2fs22QueryMountRomCacheSizeEPm", "fsp-srv; rom reads the host directory directly, the cache gets only the minimum size; mounted from the dump (Modo Montaje), the cache is its RomFS file table's size, as the add-on content query answers", Result, h_fs_QueryRomCache, size_t *out) {
     char b[1024];
-    Result r = mount(name, envdir("DM_ROMFS", "romfs", b, sizeof b), 1);
-    if (r == RES_OK && getenv("DM_ROMFS_OVERLAY")) {
+    dm_rom_provider *prov = rom_provider_for(envdir("DM_ROMFS", "romfs", b, sizeof b));
+    *out = 0x1000;
+#if defined(__ANDROID__)
+    if (prov) { uint64_t w = dm_rom_provider_work_size(prov); if (w > *out) *out = (size_t)w; }
+#else
+    (void)prov;
+#endif
+    return RES_OK;
+}
+HLE_FORCE("_ZN2nn2fs22QueryMountRomCacheSizeEPmi", "fsp-srv; the (size_t*, int) overload (RTK14: main+0x5a20 calls it with the option word 0), same answer as the size_t* one", Result, h_fs_QueryRomCache2, size_t *out, int opt) { (void)opt; return h_fs_QueryRomCache(out); }
+static Result mount_rom_host(const char *name) {
+    char b[1024];
+    const char *dir = envdir("DM_ROMFS", "romfs", b, sizeof b);
+    dm_rom_provider *prov = rom_provider_for(dir);   // Modo Montaje Fase 4: the dump, when DM_ROMFS_MOUNT names one (see above)
+    Result r = mount(name, dir, 1);
+    if (r == RES_OK) {
         PATH_LOCK();
         for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) {
-            strlcpy(g_mnt[i].overlay, getenv("DM_ROMFS_OVERLAY"), sizeof g_mnt[i].overlay); break;
+            g_mnt[i].rom_prov = prov;
+            if (getenv("DM_ROMFS_OVERLAY"))
+                strlcpy(g_mnt[i].overlay, getenv("DM_ROMFS_OVERLAY"), sizeof g_mnt[i].overlay);
+            break;
         }
     }
     return r;
@@ -724,7 +799,26 @@ HLE_FORCE("_ZN2nn2fs14CommitSaveDataEPKc", "fsp-srv; same as Commit (SDK 11's ol
 HLE_FORCE("_ZN2nn2fs7UnmountEPKc", "fsp-srv; the mount table is permanent, unmounting is a no-op", void, h_fs_Unmount, const char *name) { (void)name; }
 
 // ---------- Files ----------
-HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Result, h_fs_OpenFile, uint64_t *out, const char *path, int mode) {
+HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2); mounted rom (Modo Montaje) → the dump's RomFS index, a mods-overlay file still winning", Result, h_fs_OpenFile, uint64_t *out, const char *path, int mode) {
+#if defined(__ANDROID__)
+    { const char *rest; const mount_t *mm; dm_rom_provider *prov = mounted_for(path, &rest, &mm);
+      char ov[1024];
+      if (prov && !overlay_resolve(mm, rest, ov, sizeof ov)) {
+        dm_mount_entry e;
+        if (dm_rom_provider_stat(prov, rest, &e)) return err_res("path", path);   // missing first, as the folder path answers
+        if (mode & (MODE_WRITE | MODE_APPEND)) { LOG("fs write to a read-only mount: %s", path); return RES_FAIL; }
+        if (e.is_dir) return RES_PATH_NOT_FOUND;   // as opening a directory on the folder
+        uint64_t size; dm_mount_file *mf = dm_rom_provider_open_file(prov, rest, &size);
+        if (!mf) return err_res("open", path);
+        int fd = open("/dev/null", O_RDONLY);   // the handle is an fd, as every file handle here; the bytes come from the mount
+        if (fd < 0 || fd >= (int)sizeof g_fmode) { if (fd >= 0) close(fd); dm_mount_file_close(mf); errno = EMFILE; return err_res("open", path); }
+        g_fmode[fd] = (uint8_t)mode; g_fsave[fd] = 0; g_mf[fd] = mf; g_mf_size[fd] = size; *out = (uint64_t)fd;
+        fslog_init();
+        if (g_fslog && fd < 4096) { pthread_mutex_lock(&g_fslog_lock); free(g_fdpath[fd]); g_fdpath[fd] = strdup(path); pthread_mutex_unlock(&g_fslog_lock); }
+        if (g_flag.fs) LOG("fs open [%.2fs] %s mode=%d → fd %d (mounted)", (now_ns() - g_t0_ns) / 1e9, path, mode, fd);
+        return RES_OK;
+      } }
+#endif
     HP(path);
     if (mode & (MODE_WRITE | MODE_APPEND)) RW();
     int fd = open(hp, (mode & (MODE_WRITE | MODE_APPEND)) ? ((mode & MODE_READ) ? O_RDWR : O_WRONLY) : O_RDONLY);
@@ -751,7 +845,12 @@ HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", "fsp-srv → pread(2)", 
     size_t got = 0; int reprep = 0;
     dm_guest_write_prepare(buf, sz);   // The destination may be a texture pool page write-protected by the graphics layer: a kernel write to a read-only page returns EFAULT instead of page-faulting, so unprotect and mark dirty first
 #if defined(__ANDROID__)
-    if (zon() && ZF(h)) {   // a packed RomFS file: decompressed in user space, so a page protected again meanwhile faults into the tracker's handler as any guest write does
+    if (g_mf[h & 0xffff]) {   // a mounted RomFS file (Modo Montaje): decrypted in user space, faults as a guest write does, like the packed file below
+        if (off < 0) { errno = EINVAL; return err_res("mounted read", "fd"); }
+        ssize_t r = dm_mount_file_pread(g_mf[h & 0xffff], (uint64_t)off, buf, sz);
+        if (r < 0) return err_res("mounted read", "fd");   // the reader logs the block that failed; the game gets the same failure a folder read error gives
+        got = (size_t)r; sz = got;   // short only at the end of the file; the loop below does nothing more
+    } else if (zon() && ZF(h)) {   // a packed RomFS file: decompressed in user space, so a page protected again meanwhile faults into the tracker's handler as any guest write does
         if (zf_read(ZF(h), (int)h, (uint64_t)off, buf, sz, &got)) { LOG("[RED] fs ReadFile: packed RomFS file fd %d at %#llx+%#zx could not be read or decompressed", (int)h, (long long)off, sz); errno = EIO; return err_res("packed read", "fd"); }
         sz = got;   // the loop below does nothing more
     }
@@ -791,6 +890,9 @@ HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", "fsp-srv → pread(2)", 
 }
 HLE_FORCE("_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE", "fsp-srv → pwrite(2)", Result, h_fs_WriteFile, uint64_t h, int64_t off, const void *buf, size_t sz, const void *opt) {
     if (!h) return RES_FAIL;
+#if defined(__ANDROID__)
+    if (g_mf[h & 0xffff]) { LOG("fs write to a mounted RomFS file (read-only): fd %d", (int)h); return RES_FAIL; }
+#endif
     (void)opt; size_t put = 0;
     if (g_fsave[(int)h & 0xffff]) {                                     // Save write injection point (for deterministic regression; only writes on the save mount are counted)
         static int cfg = -1, kill_n, fail_n, fail_e;
@@ -814,6 +916,7 @@ HLE_FORCE("_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE", "fsp
 HLE_FORCE("_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", "fsp-srv → fstat(2)", Result, h_fs_GetFileSize, int64_t *out, uint64_t h) {
     if (!h) return RES_FAIL;
 #if defined(__ANDROID__)
+    if (g_mf[h & 0xffff]) { *out = (int64_t)g_mf_size[h & 0xffff]; return RES_OK; }   // a mounted RomFS file: the index's size
     if (zon() && ZF(h)) { *out = (int64_t)ZF(h)->raw; return RES_OK; }   // a packed RomFS file: the original's size
 #endif
     struct stat st; if (fstat((int)h, &st)) return err_res("fstat", "fd");
@@ -821,6 +924,9 @@ HLE_FORCE("_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", "fsp-srv → fstat(2)", 
 }
 HLE_FORCE("_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl", "fsp-srv → ftruncate(2)", Result, h_fs_SetFileSize, uint64_t h, int64_t sz) {
     if (!h) return RES_FAIL;
+#if defined(__ANDROID__)
+    if (g_mf[h & 0xffff]) { LOG("fs set size of a mounted RomFS file (read-only): fd %d", (int)h); return RES_FAIL; }
+#endif
     if (!ftruncate((int)h, sz)) return RES_OK;
     if (g_fsave[(int)h & 0xffff]) save_poison(errno);
     return err_res("ftruncate", "fd");
@@ -829,11 +935,15 @@ HLE_FORCE("_ZN2nn2fs9FlushFileENS0_10FileHandleE", "fsp-srv; host writes are alr
 HLE_FORCE("_ZN2nn2fs9CloseFileENS0_10FileHandleE", "fsp-srv → close(2)", void, h_fs_CloseFile, uint64_t h) {
     if (!h) return;   // the null handle after a failed open (see ReadFile): do not touch fd 0
     g_fmode[(int)h & 0xffff] = 0; g_fsave[(int)h & 0xffff] = 0; if (zon()) zf_close((int)h);
+#if defined(__ANDROID__)
+    if (g_mf[(int)h & 0xffff]) { dm_mount_file_close(g_mf[(int)h & 0xffff]); g_mf[(int)h & 0xffff] = NULL; g_mf_size[(int)h & 0xffff] = 0; }
+#endif
     close((int)h); }
 HLE_FORCE("_ZN2nn2fs15GetFileOpenModeENS0_10FileHandleE", "fsp-srv; the open mode is recorded by the host", int, h_fs_GetFileOpenMode, uint64_t h) { return g_fmode[(int)h & 0xffff]; }
 
 // ---------- Path operations ----------
 HLE_FORCE("_ZN2nn2fs10CreateFileEPKcl", "fsp-srv → open(O_CREAT|O_EXCL)+ftruncate", Result, h_fs_CreateFile, const char *path, int64_t sz) {
+    MOUNTED_WRITE(path, 1);
     HP_EX(path, 1); RW_CREATE();
     int fd = open(hp, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (fd < 0) return err_res("create", hp);
@@ -842,8 +952,8 @@ HLE_FORCE("_ZN2nn2fs10CreateFileEPKcl", "fsp-srv → open(O_CREAT|O_EXCL)+ftrunc
     if (rc) unlink(hp);
     errno = e; return rc ? err_res("create", hp) : RES_OK;
 }
-HLE_FORCE("_ZN2nn2fs10DeleteFileEPKc", "fsp-srv → unlink(2)", Result, h_fs_DeleteFile, const char *path) { HP(path); RW(); return unlink(hp) ? err_res("unlink", hp) : RES_OK; }
-HLE_FORCE("_ZN2nn2fs15CreateDirectoryEPKc", "fsp-srv → mkdir(2)", Result, h_fs_CreateDirectory, const char *path) { HP_EX(path, 1); RW_CREATE();
+HLE_FORCE("_ZN2nn2fs10DeleteFileEPKc", "fsp-srv → unlink(2)", Result, h_fs_DeleteFile, const char *path) { MOUNTED_WRITE(path, 0); HP(path); RW(); return unlink(hp) ? err_res("unlink", hp) : RES_OK; }
+HLE_FORCE("_ZN2nn2fs15CreateDirectoryEPKc", "fsp-srv → mkdir(2)", Result, h_fs_CreateDirectory, const char *path) { MOUNTED_WRITE(path, 1); HP_EX(path, 1); RW_CREATE();
     if (mkdir(hp, 0755)) return err_res("mkdir", hp);
     if (set_guest_name(hp, path)) { int e = errno; rmdir(hp); errno = e; return err_res("mkdir name", hp); }
     return RES_OK; }
@@ -859,10 +969,12 @@ static int rm_tree(const char *p) {
     return rc | rmdir(p);
 }
 HLE_FORCE("_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc", "fsp-srv → recursive delete (only inside writable mounts)", Result, h_fs_DeleteDirRec, const char *path) {
+    MOUNTED_WRITE(path, 0);
     HP(path); RW(); return rm_tree(hp) ? err_res("rmtree", hp) : RES_OK;
 }
 // empty a directory and keep the directory itself (13 Sentinels)
 HLE_FORCE("_ZN2nn2fs25CleanDirectoryRecursivelyEPKc", "fsp-srv → recursively deletes the directory's contents and keeps the directory (only inside writable mounts)", Result, h_fs_CleanDirRec, const char *path) {
+    MOUNTED_WRITE(path, 0);
     HP(path); RW();
     DIR *d = opendir(hp); if (!d) return err_res("cleandir", hp);
     struct dirent *e; char c[1024]; int rc = 0;
@@ -884,9 +996,11 @@ HLE_FORCE("_ZN2nn2fs30DisableIndividualFileDataCacheEPKc", "fsp-srv read cache f
 HLE_FORCE("_ZN2nn2fs26DisableGlobalFileDataCacheEv", "fsp-srv global read cache; unused by the host (DRAGON QUEST XI S's nninitStartup turns it off again after its start-up thread)", void, h_fs_DisableGlobalCache, void) {}
 // SDK 11 (Metroid Dread): delete an empty directory
 HLE_FORCE("_ZN2nn2fs15DeleteDirectoryEPKc", "fsp-srv → rmdir(2) (the directory must be empty)", Result, h_fs_DeleteDir, const char *path) {
+    MOUNTED_WRITE(path, 0);
     HP(path); RW(); return rmdir(hp) ? err_res("rmdir", hp) : RES_OK;
 }
 static Result rename_entry(const char *from, const char *to) {
+    MOUNTED_WRITE(from, 0); MOUNTED_WRITE(to, 0);   // neither side of a rename is the mounted rom
     HP(from); RW(); char hp2[1024];
     if (!host_path_ex(to, hp2, sizeof hp2, NULL, 1)) return err_res("rename path", to);
     if (!access(hp2, F_OK)) return RES_PATH_EXISTS;
@@ -900,14 +1014,23 @@ static Result rename_entry(const char *from, const char *to) {
 HLE_FORCE("_ZN2nn2fs10RenameFileEPKcS2_", "fsp-srv → rename(2)", Result, h_fs_RenameFile, const char *from, const char *to) { return rename_entry(from, to); }
 // The Great Ace Attorney Chronicles (SDK 10) imports it; a directory carries its guest name the same way as a file
 HLE_FORCE("_ZN2nn2fs15RenameDirectoryEPKcS2_", "fsp-srv → rename(2) of a directory", Result, h_fs_RenameDir, const char *from, const char *to) { return rename_entry(from, to); }
-HLE_FORCE("_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc", "fsp-srv → stat(2)", Result, h_fs_GetEntryType, int32_t *out, const char *path) {
+HLE_FORCE("_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc", "fsp-srv → stat(2); mounted rom → the dump's RomFS index", Result, h_fs_GetEntryType, int32_t *out, const char *path) {
+#if defined(__ANDROID__)
+    { const char *rest; const mount_t *mm; dm_rom_provider *prov = mounted_for(path, &rest, &mm);
+      char ov[1024];
+      if (prov && !overlay_resolve(mm, rest, ov, sizeof ov)) {
+        dm_mount_entry e;
+        if (dm_rom_provider_stat(prov, rest, &e)) return err_res("stat", path);
+        *out = e.is_dir ? ENT_DIR : ENT_FILE; return RES_OK;
+      } }
+#endif
     HP(path); struct stat st;
     if (stat(hp, &st)) return err_res("stat", hp);
     *out = S_ISDIR(st.st_mode) ? ENT_DIR : ENT_FILE; return RES_OK;
 }
 
 // ---------- Directories ----------
-typedef struct { DIR *d; char path[1024]; DIR *od; char opath[1024]; DirectoryEntry *snap; int64_t nsnap, psnap; int mode, ro; } dirh_t;   // ro: on a read-only mount (packed files only there)
+typedef struct { DIR *d; char path[1024]; DIR *od; char opath[1024]; DirectoryEntry *snap; int64_t nsnap, psnap; int mode, ro, snap_mode; } dirh_t;   // ro: on a read-only mount (packed files only there); snap_mode: the listing is the snapshot (overlay and/or mounted), even when it is empty
 static void dir_snapshot(dirh_t *h, const mount_t *m, const char *rest) {
     char *roots = strdup(m->overlay);
     char (*names)[0x301] = calloc(2048, sizeof *names);
@@ -930,7 +1053,7 @@ static void dir_snapshot(dirh_t *h, const mount_t *m, const char *rest) {
         }
         closedir(x);
     }
-    h->snap = calloc(nn, sizeof *h->snap); h->nsnap = nn;
+    h->snap = calloc(nn, sizeof *h->snap); h->nsnap = nn; h->snap_mode = 1;
     if (nn && !h->snap) die("rom overlay directory snapshot allocation failed");
     for (int j = 0; j < nn; j++) {
         strlcpy(h->snap[j].name, names[j], sizeof h->snap[j].name);
@@ -941,7 +1064,89 @@ static void dir_snapshot(dirh_t *h, const mount_t *m, const char *rest) {
     }
     free(resolved); free(rel); free(guest); free(parent); free(all); free(names); free(roots);
 }
-HLE_FORCE("_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", "fsp-srv → opendir(3)", Result, h_fs_OpenDirectory, uint64_t *out, const char *path, int mode) {
+
+#if defined(__ANDROID__)
+// A mounted directory's listing as a snapshot: the mods overlay's entries
+// first (first root wins, as overlay_resolve opens them), then the mounted
+// RomFS entries the overlay does not shadow. The fallback folder is NOT
+// merged in: when the mount serves, it is the filesystem; the folder only
+// serves when the mount never opened. Returns 0 with the snapshot in h, or
+// -1 with errno (ENOENT/ENOTDIR from the mount when neither side has it).
+typedef struct { dirh_t *h; int64_t cap, overlay_n; } snap_ctx;
+static void snap_push(snap_ctx *ctx, const char *name, int is_dir, uint64_t size) {
+    dirh_t *h = ctx->h;
+    if (h->nsnap == ctx->cap) {
+        ctx->cap = ctx->cap ? ctx->cap * 2 : 64;
+        h->snap = realloc(h->snap, (size_t)ctx->cap * sizeof *h->snap);
+        if (!h->snap) die("mounted directory snapshot allocation failed");
+    }
+    DirectoryEntry *o = &h->snap[h->nsnap++];
+    memset(o, 0, sizeof *o);
+    strlcpy(o->name, name, sizeof o->name);
+    o->type = is_dir ? ENT_DIR : ENT_FILE;
+    o->size = is_dir ? 0 : (int64_t)size;
+}
+static int snap_mount_cb(void *vctx, const char *name, int is_dir, uint64_t size) {
+    snap_ctx *ctx = vctx;
+    for (int64_t i = 0; i < ctx->overlay_n; i++)
+        if (!strcmp(ctx->h->snap[i].name, name)) return 0;   // the overlay shadows this entry
+    snap_push(ctx, name, is_dir, size);
+    return 0;
+}
+static int mounted_snapshot(dirh_t *h, const mount_t *m, dm_rom_provider *prov, const char *rest) {
+    snap_ctx ctx = {h, 0, 0};
+    h->snap_mode = 1;
+    // The overlay side: every root that has this directory, first root wins.
+    char normed[1024]; const char *nrest = rest;
+    if (strstr(rest, "/.")) { if (!norm_rest(rest, normed, sizeof normed)) nrest = NULL; else nrest = normed; }
+    int overlay_dir = 0;
+    if (m->overlay[0] && nrest) {
+        char *roots = strdup(m->overlay);
+        if (!roots) die("rom overlay path allocation failed");
+        char *save = NULL;
+        for (char *root = strtok_r(roots, ":", &save); root; root = strtok_r(NULL, ":", &save)) {
+            char parent[1024];
+            if (!root_path(root, nrest, parent, sizeof parent)) continue;
+            DIR *x = opendir(parent);
+            if (!x) continue;
+            overlay_dir = 1;
+            struct dirent *e; char guest[0x301];
+            while ((e = readdir(x))) {
+                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                if (!guest_name(parent, e->d_name, guest, sizeof guest)) continue;
+                int dup = 0;
+                for (int64_t i = 0; i < h->nsnap; i++) if (!strcmp(h->snap[i].name, guest)) { dup = 1; break; }
+                if (dup) continue;
+                char full[1280]; struct stat st;
+                if (snprintf(full, sizeof full, "%s/%s", parent, e->d_name) >= (int)sizeof full || stat(full, &st)) continue;
+                if (m->ro) zf_size(AT_FDCWD, full, &st);
+                snap_push(&ctx, guest, S_ISDIR(st.st_mode), (uint64_t)st.st_size);
+            }
+            closedir(x);
+        }
+        free(roots);
+    }
+    ctx.overlay_n = h->nsnap;
+    if (dm_rom_provider_list(prov, rest, snap_mount_cb, &ctx)) {
+        int e = errno;
+        if (!overlay_dir) { errno = e; return -1; }   // neither side has it: the mount's answer stands
+        // The overlay has the directory and the mount does not: the overlay
+        // listing alone is the directory, as a mods-only folder was before.
+    }
+    return 0;
+}
+#endif
+HLE_FORCE("_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", "fsp-srv → opendir(3); mounted rom → a snapshot of the dump's RomFS listing merged with the mods overlay", Result, h_fs_OpenDirectory, uint64_t *out, const char *path, int mode) {
+#if defined(__ANDROID__)
+    { const char *rest; const mount_t *mm; dm_rom_provider *prov = mounted_for(path, &rest, &mm);
+      if (prov) {
+        dirh_t *h = calloc(1, sizeof *h);
+        if (!h) die("directory handle allocation failed");
+        strlcpy(h->path, path, sizeof h->path); h->mode = mode; h->ro = 1;
+        if (mounted_snapshot(h, mm, prov, rest)) { int e = errno; free(h->snap); free(h); errno = e; return err_res("opendir", path); }
+        *out = (uint64_t)h; return RES_OK;
+      } }
+#endif
     HP(path); DIR *d = opendir(hp);
     if (!d) return err_res("opendir", hp);
     dirh_t *h = calloc(1, sizeof *h); h->d = d; strlcpy(h->path, hp, sizeof h->path); h->mode = mode;
@@ -956,7 +1161,7 @@ HLE_FORCE("_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", "fsp-srv → o
 HLE_FORCE("_ZN2nn2fs13ReadDirectoryEPlPNS0_14DirectoryEntryENS0_15DirectoryHandleEl", "fsp-srv → readdir(3)", Result, h_fs_ReadDirectory, int64_t *count, DirectoryEntry *ents, uint64_t hh, int64_t max) {
     if (!hh) { *count = 0; return RES_FAIL; }
     PATH_LOCK(); dirh_t *h = (dirh_t *)hh; int64_t n = 0; struct dirent *e;
-    if (h->snap) { while (n < max && h->psnap < h->nsnap) { DirectoryEntry *src = &h->snap[h->psnap++]; if (!(h->mode & (src->type == ENT_DIR ? DIRMODE_DIR : DIRMODE_FILE))) continue; ents[n++] = *src; } *count = n; return RES_OK; }
+    if (h->snap_mode) { while (n < max && h->psnap < h->nsnap) { DirectoryEntry *src = &h->snap[h->psnap++]; if (!(h->mode & (src->type == ENT_DIR ? DIRMODE_DIR : DIRMODE_FILE))) continue; ents[n++] = *src; } *count = n; return RES_OK; }
     int dfd = dirfd(h->d);
     while (n < max && (e = readdir(h->d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
@@ -973,7 +1178,7 @@ HLE_FORCE("_ZN2nn2fs13ReadDirectoryEPlPNS0_14DirectoryEntryENS0_15DirectoryHandl
 }
 HLE_FORCE("_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE", "fsp-srv → closedir(3)", void, h_fs_CloseDirectory, uint64_t hh) {
     if (!hh) return;   // the game also closes after a failed open (handle 0): nothing to do in the original either
-    dirh_t *h = (dirh_t *)hh; closedir(h->d); if (h->od) closedir(h->od); free(h->snap); free(h);
+    dirh_t *h = (dirh_t *)hh; if (h->d) closedir(h->d); if (h->od) closedir(h->od); free(h->snap); free(h);
 }
 
 // ---------- Overloads from newer SDKs (SDK 16: MountRom without a cache, ReadFile without the bytes-read output / with read options, directory entry count) ----------
@@ -989,7 +1194,7 @@ HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvmRKNS0_10ReadOptionE", "fsp-
           size_t *out, uint64_t h, int64_t off, void *buf, size_t sz, const void *opt) { (void)opt; return h_fs_ReadFile(out, h, off, buf, sz); }
 HLE_FORCE("_ZN2nn2fs22GetDirectoryEntryCountEPlNS0_15DirectoryHandleE", "fsp-srv; directory entry count (filtered by the mode given at open, read position untouched)", Result, h_fs_DirCount, int64_t *out, uint64_t hh) {
     PATH_LOCK(); dirh_t *h = (dirh_t *)hh; int64_t n = 0;
-    if (h->snap) { for (int64_t i = 0; i < h->nsnap; i++) if (h->mode & (h->snap[i].type == ENT_DIR ? DIRMODE_DIR : DIRMODE_FILE)) n++; *out = n; return RES_OK; }
+    if (h->snap_mode) { for (int64_t i = 0; i < h->nsnap; i++) if (h->mode & (h->snap[i].type == ENT_DIR ? DIRMODE_DIR : DIRMODE_FILE)) n++; *out = n; return RES_OK; }
     DIR *d = opendir(h->path); if (!d) return err_res("opendir", h->path);
     struct dirent *e;
     while ((e = readdir(d))) {

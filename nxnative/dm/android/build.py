@@ -221,7 +221,7 @@ def srcs(*globs): return [p for g in globs for p in sorted(DM.glob(g))]
 # dmhost carried to another machine cannot satisfy.
 HOST_SKIP = ('hle_movie_avc.c',) + (('hle_table.c',) if DM_LINUX else ())
 HOST = [p for p in srcs('host/*.c') if p.name not in HOST_SKIP]
-MOUNT = srcs('mount/*.c')   # Modo Montaje Fase 3: the random-access dump reader (dm/mount/dm_mount.c), generic like the rest of the non-profile host
+MOUNT = srcs('mount/*.c')   # Modo Montaje: the random-access dump reader and the rom provider (dm/mount/dm_mount.c, dm_rom_provider.c), generic like the rest of the non-profile host
 GFX = srcs('gfx/*.c', 'gfx/nvn/*.c', 'gfx/tex/*.c')
 ASM = srcs('host/entry.S', 'gfx/nvn/nvn_entry.S', 'gfx/nvn/nvn_thunks.S')
 VPX = srcs('third_party/libvpx/**/*.c')

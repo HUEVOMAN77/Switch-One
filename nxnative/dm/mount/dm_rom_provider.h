@@ -1,0 +1,64 @@
+// Modo Montaje (KYVREN), Fase 4: the mounted dump as the provider of the
+// guest `rom` mount. dm_mount.c (Fase 3) is the random-access reader; this
+// layer is the decision and the guest-path semantics hle_fs.c serves from:
+// open the dump named by DM_ROMFS_MOUNT, and either serve `rom` from its
+// RomFS index or say plainly why not and let the classic extracted folder
+// serve instead (the fallback). It lives beside the reader, not inside
+// hle_fs.c, so the semantics are testable with a host cc against synthetic
+// dumps (tests/test_mount.py); hle_fs.c only maps these answers onto the
+// nn::fs results and handles it already has.
+//
+// Guest paths here are the part after the mount name ("rom:/data/x" arrives
+// as "/data/x"); names match exactly, "." and ".." walk the RomFS tree as
+// the real filesystem's do, and going above the root is ENOENT -- the same
+// answers the folder path gives. Writes never land: the mount is read-only,
+// a create over an existing entry is EEXIST (the one failure a game
+// understands on a read-only mount, as hle_fs.c's RW_CREATE), everything
+// else is EROFS.
+#pragma once
+#include "dm_mount.h"
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct dm_rom_provider dm_rom_provider;
+
+// What opening the provider decided; hle_fs.c logs it and serves accordingly.
+enum {
+    DM_ROM_CLASSIC = 0,   // no dump named: the folder serves, as always
+    DM_ROM_MOUNTED = 1,   // the dump opened: its RomFS index serves `rom`
+    DM_ROM_FALLBACK = 2,  // the dump did not open; the folder serves, reason said
+    DM_ROM_FAILED = 3,    // the dump did not open and there is no folder either
+};
+
+// Open the provider for one dump path (NULL/empty = classic, no mount
+// requested). keys_path is the player's prod.keys (NULL reads DM_MOUNT_KEYS,
+// as dm_mount_open does). fallback_exists says whether the classic RomFS
+// folder is there to fall back to. Returns the provider only when mounted;
+// *state says which case it was and reason (when given) carries the plain
+// words for the log -- a missing prod.keys entry is named, never valued.
+dm_rom_provider *dm_rom_provider_open(const char *dump_path, const char *keys_path,
+                                      int fallback_exists, int *state,
+                                      char *reason, size_t reasonn);
+void dm_rom_provider_close(dm_rom_provider *p);
+
+// The dump this provider serves from, and the reader's one-line summary.
+const char *dm_rom_provider_dump_path(const dm_rom_provider *p);
+void dm_rom_provider_info(const dm_rom_provider *p, char *buf, size_t n);
+uint64_t dm_rom_provider_title_id(const dm_rom_provider *p);
+// The RomFS file-table size a QueryMountRomCacheSize should answer for this
+// mount (the real cache a game sizes its heap for; the host needs none).
+uint64_t dm_rom_provider_work_size(const dm_rom_provider *p);
+
+// Guest-path operations against the mounted index. 0 on success, -1 with
+// errno (ENOENT missing, ENOTDIR a file where a directory was asked).
+int dm_rom_provider_stat(dm_rom_provider *p, const char *rest, dm_mount_entry *out);
+int dm_rom_provider_list(dm_rom_provider *p, const char *rest,
+                         int (*cb)(void *ctx, const char *name, int is_dir, uint64_t size),
+                         void *ctx);
+// A file for range reads (dm_mount_file_pread, thread-safe). NULL with
+// errno: ENOENT missing, EISDIR the path is a directory.
+dm_mount_file *dm_rom_provider_open_file(dm_rom_provider *p, const char *rest,
+                                         uint64_t *size_out);
+// The errno a write to this path answers: EEXIST for a create over an
+// existing entry, EROFS for every other write. Never 0.
+int dm_rom_provider_write_errno(dm_rom_provider *p, const char *rest, int create);

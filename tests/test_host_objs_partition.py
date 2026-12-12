@@ -114,10 +114,10 @@ def _uses_profile(source):
 
 
 def core_sources():
-    """The 88 sources of the Android --play build, as build.py lists them
+    """The 89 sources of the Android --play build, as build.py lists them
     (host, mount, gfx, the three .S files, the Android port files, jni_android.c)."""
     host = [p for p in sorted(DM.glob('host/*.c')) if p.name != 'hle_movie_avc.c']
-    mount = sorted(DM.glob('mount/*.c'))   # Modo Montaje Fase 3: dm_mount.c, generic (no profile macro)
+    mount = sorted(DM.glob('mount/*.c'))   # Modo Montaje: dm_mount.c + dm_rom_provider.c, generic (no profile macro)
     gfx = sorted(DM.glob('gfx/*.c')) + sorted(DM.glob('gfx/nvn/*.c')) + sorted(DM.glob('gfx/tex/*.c'))
     asm = [DM / 'host' / 'entry.S', DM / 'gfx' / 'nvn' / 'nvn_entry.S', DM / 'gfx' / 'nvn' / 'nvn_thunks.S']
     android = [p for p in sorted(DM.glob('android/compat/*.c')) + sorted(DM.glob('android/*.c'))
@@ -149,10 +149,10 @@ class PartitionAnalysisTests(unittest.TestCase):
                 per_game.add(source.relative_to(DM).as_posix())
             else:
                 generic.append(source)
-        self.assertEqual(len(core_sources()), 88, 'the --play build must stay 88 sources')
+        self.assertEqual(len(core_sources()), 89, 'the --play build must stay 89 sources')
         self.assertEqual(per_game, EXPECTED_PER_GAME,
                          f'per-game set moved: extra {sorted(per_game - EXPECTED_PER_GAME)}, missing {sorted(EXPECTED_PER_GAME - per_game)}')
-        self.assertEqual(len(generic), 71)
+        self.assertEqual(len(generic), 72)
         self.assertEqual(host_objs.PER_GAME_SOURCES, EXPECTED_PER_GAME,
                          'build.py must compile exactly the analysed per-game set on the phone')
 

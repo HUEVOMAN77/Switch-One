@@ -8,7 +8,15 @@
 //   t_mount exefs-list <keys> <dump>
 //   t_mount exefs-cat  <keys> <dump> <name>
 //   t_mount bench  <keys> <dump> <iters>      mean open+close time, ms
+//   t_mount prov-info  <keys> <dump|-> <fallback 0|1>   the Fase 4 provider decision
+//   t_mount prov-list  <keys> <dump> [dir]    recursive listing via the provider
+//   t_mount prov-cat   <keys> <dump> <path>   file bytes via the provider
+//   t_mount prov-range <keys> <dump> <path> <off> <len>
+//   t_mount prov-stat  <keys> <dump> <path>   "dir" / "file <size>", errno name on failure
+//   t_mount prov-write <keys> <dump> <path> <create 0|1>   the write errno, by name
 #include "../dm_mount.h"
+#include "../dm_rom_provider.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +60,96 @@ static int dump_range(dm_mount *m, const char *path, uint64_t off, uint64_t len,
     }
     return 0;
 }
+
+// ---- Fase 4 provider modes -------------------------------------------------
+typedef struct { dm_rom_provider *p; char prefix[1024]; int bad; } prov_walk_ctx;
+static int prov_walk_cb(void *vctx, const char *name, int is_dir, uint64_t size) {
+    prov_walk_ctx *ctx = vctx;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s", ctx->prefix, name);
+    if (is_dir) {
+        printf("d %s\n", path);
+        prov_walk_ctx sub = {ctx->p, "", 0};
+        snprintf(sub.prefix, sizeof sub.prefix, "%s", path);
+        if (dm_rom_provider_list(ctx->p, path, prov_walk_cb, &sub)) ctx->bad = 1;
+    } else printf("f %s %llu\n", path, (unsigned long long)size);
+    return 0;
+}
+static const char *errno_name(int e) {
+    switch (e) {
+        case ENOENT: return "ENOENT";
+        case ENOTDIR: return "ENOTDIR";
+        case EISDIR: return "EISDIR";
+        case EEXIST: return "EEXIST";
+        case EROFS: return "EROFS";
+        case EINVAL: return "EINVAL";
+        default: return "EOTHER";
+    }
+}
+static int provider_main(const char *mode, int argc, char **argv) {
+    const char *keys = argv[2];
+    const char *dump = !strcmp(argv[3], "-") ? "" : argv[3];
+    int fallback = argc > 4 && !strcmp(mode, "prov-info") ? atoi(argv[4]) : 1;
+    int state; char reason[512];
+    dm_rom_provider *p = dm_rom_provider_open(dump, keys, fallback, &state, reason, sizeof reason);
+    if (!strcmp(mode, "prov-info")) {
+        printf("state %d\nreason %s\n", state, reason);
+        if (p) printf("title %016llX\nwork %llu\ndump %s\n",
+                      (unsigned long long)dm_rom_provider_title_id(p),
+                      (unsigned long long)dm_rom_provider_work_size(p),
+                      dm_rom_provider_dump_path(p));
+        dm_rom_provider_close(p);
+        return 0;
+    }
+    if (!p) { fprintf(stderr, "provider not mounted (state %d): %s\n", state, reason); return 1; }
+    int rc = 0;
+    if (!strcmp(mode, "prov-list")) {
+        prov_walk_ctx ctx = {p, "", 0};
+        const char *dir = argc > 4 ? argv[4] : "/";
+        if (strcmp(dir, "/")) snprintf(ctx.prefix, sizeof ctx.prefix, "%s", dir);
+        if (dm_rom_provider_list(p, dir, prov_walk_cb, &ctx) || ctx.bad) { perror("prov-list"); rc = 1; }
+    } else if (!strcmp(mode, "prov-cat") && argc > 4) {
+        uint64_t size = 0;
+        dm_mount_file *f = dm_rom_provider_open_file(p, argv[4], &size);
+        if (!f) { fprintf(stderr, "prov-cat %s: %s\n", argv[4], errno_name(errno)); rc = 1; }
+        else {
+            uint8_t buf[65536]; uint64_t off = 0;
+            while (off < size) {
+                size_t take = size - off > sizeof buf ? sizeof buf : (size_t)(size - off);
+                ssize_t r = dm_mount_file_pread(f, off, buf, take);
+                if (r <= 0) { rc = 1; break; }
+                fwrite(buf, 1, (size_t)r, stdout);
+                off += (uint64_t)r;
+            }
+            dm_mount_file_close(f);
+        }
+    } else if (!strcmp(mode, "prov-range") && argc > 6) {
+        dm_mount_file *f = dm_rom_provider_open_file(p, argv[4], NULL);
+        if (!f) { fprintf(stderr, "prov-range %s: %s\n", argv[4], errno_name(errno)); rc = 1; }
+        else {
+            uint64_t off = strtoull(argv[5], NULL, 0), len = strtoull(argv[6], NULL, 0);
+            uint8_t buf[65536];
+            while (len) {
+                size_t take = len > sizeof buf ? sizeof buf : (size_t)len;
+                ssize_t r = dm_mount_file_pread(f, off, buf, take);
+                if (r < 0) { rc = 1; break; }
+                if (!r) break;
+                fwrite(buf, 1, (size_t)r, stdout);
+                off += (uint64_t)r; len -= (uint64_t)r;
+            }
+            dm_mount_file_close(f);
+        }
+    } else if (!strcmp(mode, "prov-stat") && argc > 4) {
+        dm_mount_entry e;
+        if (dm_rom_provider_stat(p, argv[4], &e)) { printf("%s\n", errno_name(errno)); rc = 1; }
+        else if (e.is_dir) printf("dir\n");
+        else printf("file %llu\n", (unsigned long long)e.size);
+    } else if (!strcmp(mode, "prov-write") && argc > 5) {
+        printf("%s\n", errno_name(dm_rom_provider_write_errno(p, argv[4], atoi(argv[5]))));
+    } else { fprintf(stderr, "unknown mode %s\n", mode); rc = 2; }
+    dm_rom_provider_close(p);
+    return rc;
+}
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: t_mount <mode> ...\n"); return 2; }
     const char *mode = argv[1];
@@ -71,6 +169,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc < 4) { fprintf(stderr, "usage: t_mount %s <keys> <dump> ...\n", mode); return 2; }
+    if (!strncmp(mode, "prov-", 5)) return provider_main(mode, argc, argv);
     dm_mount *m = open_or_die(argv[2], argv[3]);
     int rc = 0;
     if (!strcmp(mode, "list")) {
