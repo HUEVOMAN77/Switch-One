@@ -1,0 +1,11 @@
+# Universal layer compatibility (Fase 5): games actually run without a profile ("Jugar sin portear"), one row
+# per game, version and phone. Format (tab-separated): title ID, name, version, device, driver, status, fps,
+# sound, movie, exception, date, notes.
+# driver: system or turnip. status: playable (plays), boots (reaches its menu/title), black (runs, black
+# screen), closed (closes before playing). fps: the measured frame rate in play, or - when not measured.
+# sound/movie: yes (heard/seen working), no (broken), untested (not checked), none (the game has none to check).
+# exception: the universal_exceptions.tsv line the run needed, or - for none. date: YYYY-MM-DD of the run.
+# A row is evidence: write it only from a real run on a real phone, name the phone and the driver, and update
+# the row when a later run changes the result instead of adding a second claim for the same game and phone.
+# No rows yet: no game has been run without a profile on a phone and reported here. The first rows come from
+# the phone test of the Fase 5 build (Celeste first: title, prologue, save, sound, system driver).

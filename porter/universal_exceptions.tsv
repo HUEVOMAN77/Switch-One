@@ -1,0 +1,14 @@
+# Universal layer exceptions (Fase 5): one line per switch a game proved it needs, instead of a profile.
+# Format (tab-separated): title ID, kind, value, reason. Kind env: an env.txt host switch (KEY=VALUE, a
+# settings.tsv row). Kind cfg: a game.cfg behaviour key=value (identity and memory keys are refused: those are
+# deduced from the game files). Kind sdk: online_sdk=1, the game needs its own online SDK kept and loaded.
+# The reason is the evidence and is required. At most 3 lines a game (porter/universal.py MAX_EXCEPTION_LINES):
+# a game needing a fourth line needs a layer fix, not a bigger exception. Add a line only from a measured run
+# (a profile row that was tested, or a universal run log that shows the failure without it), and say which.
+# The lines below are the profile rows Fase 4 deliberately left out of every universal pack, for the games whose
+# profiles measured them: without the line, the universal pack would lose what the profile knew.
+01001DC025BC4000	env	DM_AUDREN_CATCHUP_FRAMES=0	Toy Story 3 Complete Edition profile row: catch-up frames off (its update pattern streams from looping voice buffers)
+010055D009F78000	env	DM_AUDREN_CATCHUP_FRAMES=200	Fire Emblem: Three Houses profile row: catch-up frames only in the first 200 rendered frames (settings.tsv)
+0100B99019412000	env	DM_MOVIE_AUDIO_SLOTS=32	Mario vs. Donkey Kong profile row: its movie player keeps outputs in a ring of 32, more audio slots overflow it
+0100BB8017F24000	sdk	online_sdk=1	Teenage Mutant Ninja Turtles: Shredder's Revenge profile rows: without its Epic Online Services NRO it dereferences a null online object at start-up
+0100BD401D18A000	env	DM_AUDREN_CATCHUP_FRAMES=200	UNDER NIGHT IN-BIRTH II Sys:Celes profile row: catch-up frames only in the first 200 rendered frames

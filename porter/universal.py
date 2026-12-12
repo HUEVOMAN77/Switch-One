@@ -33,6 +33,24 @@ still turn it off per game. The other profile rows stay out on purpose: DM_MOVIE
 breaks players that hold half a second of audio, DM_MOVIE_TRUST_FRAME_BUFFER writes past a stated capacity, and
 DM_AUDREN_CATCHUP_FRAMES is one game's update pattern -- each is a Fase 5 exception if a game proves it needs one.
 
+Fase 5 (robustness): the layer holds many games without growing profiles back. A game that proves it needs one
+switch a profile used to state gets one line in porter/universal_exceptions.tsv (env row, game.cfg key or its own
+online SDK, with the evidence in the reason; at most MAX_EXCEPTION_LINES lines a game, identity and memory keys
+refused, so an exception cannot become a profile). A failed run is recorded and recovered from instead of closing
+the story: when the next universal pack is made, the previous pack's log.txt is matched against the known failure
+signatures (porter/auto_profile.py FAILURE_SIGNS, the positive-signature rows only) and the adjustment is written
+to <build folder>/universal-recovery.tsv and applied to that pack and every later one (alias headroom for the heap
+signature, the online SDK for its refusal line; the shaders-missing line needs no adjustment, the captures are
+already translated). The same log never adjusts twice (its hash is recorded), a new failure after an adjustment
+escalates one step, and nothing is applied silently: every exception and recovery line is said in the port log and
+written as a comment in the pack's game.cfg. The shader cache is shared: run-time captures also live in a pool
+beside the build folders (<work root>/universal-shader-cache/captured/<title ID>, content-addressed names, so a
+capture can only ever be the shader its name hashes to) and a translated bundle is published under its input key
+(the same content fingerprint the per-folder cache uses) for the next universal pack of the same game, from any
+folder, to reuse after the bundle check. Compatibility is annotable in porter/universal_compat.tsv: one row a
+tested game (device, driver, status, fps, sound, movie, exception used), validated here; no row is written for a
+game nobody ran without a profile, so the list starts empty and grows only with evidence.
+
 Fase 2 (base services): the one partition the survey cannot finish on the phone is a game with virtual address memory
 (sys_resource) that also sets a heap. profile_guess leaves it a 128 MB heap region and the Mac heap check grows it once it
 sees the heap request (profile_guess.heap_signals); a universal pack has no heap check, so SetHeapSize would be refused
@@ -72,7 +90,7 @@ def _size(rows, key):
         return None
 
 
-def game_cfg(rows, graphics=None, heap_api=False):
+def game_cfg(rows, graphics=None, heap_api=False, notes=()):
     """The game.cfg text for a universal pack. rows: {game.tsv key: value} as deduced from the game files (the synthesized
     profile's rows); graphics: the API the survey proved ('nvn' | 'gl' | 'vulkan' | None), recorded as a comment for the log
     reader (the host decides by the imports it resolves, not by this file); heap_api: main imports
@@ -98,6 +116,7 @@ def game_cfg(rows, graphics=None, heap_api=False):
              '# run log lists every key applied. Graphics API the survey proved: ' + (graphics or 'none proven')]
     if note:
         lines.append(note)
+    lines += [f'# {n}' for n in notes]   # Fase 5: the exception / recovery lines applied, stated where the log reader sees them
     lines.append('universal=on')
     for key in CFG_KEYS:
         if key == 'universal':
@@ -142,3 +161,322 @@ def merge_captures(src, dst):
         os.replace(tmp, out)
         got.append(f.name)
     return got
+
+
+# ---- Fase 5: one-line exceptions, failure recovery, the shared shader cache, the compatibility list ----
+
+# An adjustment line: title ID, kind, value, reason (tab-separated; '#' comments and blank lines ignored).
+# kind env: value is an env.txt row (KEY=VALUE, a settings.tsv switch); kind cfg: value is a game.cfg key=value;
+# kind sdk: value is online_sdk=1 (the game needs its own online SDK kept and loaded: the scratch profile's
+# online_sdk row plus DM_ONLINE_SDK=1, porter/auto_profile.py set_online_sdk); kind heap (recovery only): value is
+# the alias headroom in GB the heap signature earned. The reason is the evidence and is required: a line without
+# one is refused, so the table stays a record of what was proven, not a pile of guesses.
+EXCEPTION_KINDS = ('env', 'cfg', 'sdk')
+MAX_EXCEPTION_LINES = 3   # a game needing more than three lines needs a layer fix, not a fourth line: exceptions must not become profiles
+# The game.cfg keys an exception may state: behaviour switches only. Identity, modules and the memory partition are
+# deduced from the game files (or earned by the heap recovery); an exception stating them would be a profile again.
+CFG_EXCEPTION_KEYS = tuple(k for k in CFG_KEYS if k not in (
+    'universal', 'title_id', 'name', 'program_id', 'modules', 'romfs_marker',
+    'mem_reserve', 'mem_alias', 'mem_stack', 'app_pool', 'mem_used', 'sys_resource',
+    'game_args', 'game_env', 'mem_map_limit'))
+HEAP_STEP_GB, HEAP_MAX_GB = 8, 48   # porter/pipeline.py ALIAS_HEADROOM / ALIAS_HEADROOM_MAX, the failure table's step and cap
+
+
+class Adjustment:
+    """One exception or recovery line, parsed and checked."""
+
+    def __init__(self, title_id, kind, value, reason, source):
+        self.title_id, self.kind, self.value, self.reason, self.source = title_id, kind, value, reason, source
+
+    @property
+    def key(self):
+        """What the line sets, for duplicate and conflict checks: the env switch, the cfg key, the SDK, the heap."""
+        if self.kind in ('env', 'cfg'):
+            return self.value.split('=', 1)[0]
+        return self.kind
+
+    def line(self):
+        return f'{self.title_id}\t{self.kind}\t{self.value}\t{self.reason}'
+
+    def describe(self):
+        return f'{self.source}: {self.kind} {self.value} ({self.reason})'
+
+    def __eq__(self, other):
+        return isinstance(other, Adjustment) and self.line() == other.line() and self.source == other.source
+
+    def __repr__(self):
+        return f'Adjustment({self.line()!r}, {self.source!r})'
+
+
+def parse_adjustments(text, source, allow_heap=False):
+    """The adjustment lines of a table (porter/universal_exceptions.tsv, or a build folder's universal-recovery.tsv),
+    checked whole: a bad line raises ValueError naming it, never a half-applied table. One line per thing a game
+    sets (a second line for the same switch is a conflict to resolve in the table, not a later-wins), and at most
+    MAX_EXCEPTION_LINES a game in the exceptions table."""
+    import re
+    kinds = EXCEPTION_KINDS + (('heap',) if allow_heap else ())
+    out, seen, per_game = [], set(), {}
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        parts = [p.strip() for p in raw.split('\t')]
+        if len(parts) != 4:
+            raise ValueError(f'{source} line {n}: four tab-separated fields (title ID, kind, value, reason), got {len(parts)}: {raw!r}')
+        tid, kind, value, reason = parts
+        if not re.fullmatch(r'[0-9A-F]{16}', tid):
+            raise ValueError(f'{source} line {n}: {tid!r} is not a title ID (16 uppercase hex digits)')
+        if kind not in kinds:
+            raise ValueError(f'{source} line {n}: kind {kind!r} is not one of {", ".join(kinds)}')
+        if not reason:
+            raise ValueError(f'{source} line {n}: no reason: an exception without its evidence is refused')
+        if kind == 'env' and not re.fullmatch(r'DM_[A-Z0-9_]+=[^\s]+', value):
+            raise ValueError(f'{source} line {n}: env value {value!r} is not a KEY=VALUE host switch')
+        if kind == 'cfg':
+            key, eq, val = value.partition('=')
+            if not eq or not val or key not in CFG_EXCEPTION_KEYS:
+                raise ValueError(f'{source} line {n}: cfg value {value!r} does not state an exception key '
+                                 f'({", ".join(CFG_EXCEPTION_KEYS)})')
+        if kind == 'sdk' and value != 'online_sdk=1':
+            raise ValueError(f'{source} line {n}: sdk value {value!r} is not online_sdk=1')
+        if kind == 'heap' and not (value.isdigit() and HEAP_STEP_GB <= int(value) <= HEAP_MAX_GB and int(value) % HEAP_STEP_GB == 0):
+            raise ValueError(f'{source} line {n}: heap value {value!r} is not a headroom of {HEAP_STEP_GB}..{HEAP_MAX_GB} GB in {HEAP_STEP_GB} GB steps')
+        adj = Adjustment(tid, kind, value, reason, source)
+        if (tid, kind, adj.key) in seen:
+            if kind != 'heap':
+                raise ValueError(f'{source} line {n}: {tid} already has a {kind} line for {adj.key}: one line per switch')
+            out = [a for a in out if not (a.title_id == tid and a.kind == 'heap')]   # an escalated headroom replaces the earned one
+        seen.add((tid, kind, adj.key))
+        per_game[tid] = per_game.get(tid, 0) + 1
+        if source == 'exception' and per_game[tid] > MAX_EXCEPTION_LINES:
+            raise ValueError(f'{source} line {n}: {tid} has more than {MAX_EXCEPTION_LINES} exception lines: '
+                             f'fix the layer instead of growing a profile')
+        out.append(adj)
+    return out
+
+
+def _shipped(name):
+    from pathlib import Path
+    return (Path(__file__).resolve().parent / name).read_text(encoding='utf-8')
+
+
+def exceptions_for(title_id, text=None):
+    """The shipped exceptions table's lines for one game (porter/universal_exceptions.tsv beside this module, so it
+    travels in the app's porter tree; text overrides it in tests)."""
+    return [a for a in parse_adjustments(_shipped('universal_exceptions.tsv') if text is None else text, 'exception')
+            if a.title_id == title_id]
+
+
+def apply_adjustments(rows, adjustments):
+    """The exception and recovery lines applied over the deduced rows: (rows, env rows, notes, online SDK wanted).
+    A cfg line states its key over the deduction, an env line is an env.txt row, an sdk line wants the game's own
+    online SDK (and states DM_ONLINE_SDK=1), a heap line grows mem_alias and mem_reserve by its headroom (address
+    space only, as porter/pipeline.py alias_headroom does for a profile) when the game declares virtual address
+    memory. Every line leaves a note for the port log and the pack's game.cfg: nothing is applied silently. A
+    later line for the same env switch replaces the earlier row (recovery over exception), never two rows."""
+    rows = dict(rows)
+    env, notes, sdk = [], [], False
+    heap_max = max((int(a.value) for a in adjustments if a.kind == 'heap'), default=0)
+    for adj in adjustments:
+        if adj.kind == 'heap' and int(adj.value) != heap_max:
+            continue   # an escalated headroom replaces the earned one, never adds to it
+        if adj.kind == 'cfg':
+            key, _, value = adj.value.partition('=')
+            rows[key] = value
+        elif adj.kind == 'env':
+            env = [r for r in env if r.split('=', 1)[0] != adj.key] + [adj.value]
+        elif adj.kind == 'sdk':
+            sdk = True
+            env = [r for r in env if not r.startswith('DM_ONLINE_SDK=')] + ['DM_ONLINE_SDK=1']
+        elif adj.kind == 'heap':
+            gb = int(adj.value)
+            alias, reserve = _size(rows, 'mem_alias'), _size(rows, 'mem_reserve')
+            if _size(rows, 'sys_resource') and alias is not None and reserve is not None:
+                rows['mem_alias'] = f'{alias + (gb << 30):#x}'
+                rows['mem_reserve'] = f'{reserve + (gb << 30):#x}'
+                notes.append(f'{adj.describe()}: mem_alias and mem_reserve grown by {gb} GB of address space')
+                continue
+            notes.append(f'{adj.describe()}: not applied, the game declares no virtual address memory (sys_resource)')
+            continue
+        notes.append(adj.describe())
+    return rows, env, notes, sdk
+
+
+# The failure signatures a universal pack recovers from: the positive-signature rows of porter/auto_profile.py
+# FAILURE_SIGNS (a signature in the run log, never a guess from a black screen the porter cannot see). The
+# adjustment each earns is the failure table's own: alias headroom, the online SDK, or no adjustment (the missing
+# shaders were captured and this pack translates them, Fase 3).
+RECOVERY_SIGNS = (
+    ('heap_refused', ('[mem] AllocateAddressRegion', 'refused')),
+    ('online_sdk', ('an online SDK (Epic Online Services), not loaded',)),
+    ('shaders_missing', ('is not in the bundle',)),
+)
+
+
+def parse_recovery(text):
+    """A build folder's universal-recovery.tsv: (adjustments, seen) where seen is {(signature, log hash)} from the
+    '# recovery <signature> <hash>' lines, so the same failed log never adjusts twice."""
+    seen = set()
+    for raw in text.splitlines():
+        parts = raw.strip().split()
+        if len(parts) == 4 and parts[0] == '#' and parts[1] == 'recovery':
+            seen.add((parts[2], parts[3]))
+    return parse_adjustments(text, 'recovery', allow_heap=True), seen
+
+
+def recovery_from_log(title_id, log_text, recorded, seen):
+    """The new recovery lines a previous run's log earns: (new adjustments, meta lines to append, notes). recorded
+    is the recovery file's adjustments so far, seen its (signature, log hash) pairs. A signature already adjusted
+    for this same log does nothing; a new log with the heap signature after a headroom was applied escalates one
+    step (to the cap, then says so); the online SDK is earned once; shaders missing earns no line, only the note
+    that this pack translates the captures. A log with no known signature earns nothing: the table does not guess."""
+    import hashlib
+    log_hash = hashlib.sha256(log_text.encode('utf-8', 'replace')).hexdigest()[:16]
+    new, meta, notes = [], [], []
+    heap_gb = max((int(a.value) for a in recorded if a.kind == 'heap'), default=0)
+    sdk = any(a.kind == 'sdk' for a in recorded)
+    for sign, signature in RECOVERY_SIGNS:
+        if not all(s in log_text for s in signature) or (sign, log_hash) in seen:
+            continue
+        meta.append(f'# recovery {sign} {log_hash}')
+        if sign == 'heap_refused':
+            if heap_gb >= HEAP_MAX_GB:
+                notes.append(f'recovery: the log has the heap signature again, but the alias headroom is already '
+                             f'{heap_gb} GB (max {HEAP_MAX_GB} GB): no larger headroom left to try')
+                continue
+            heap_gb += HEAP_STEP_GB
+            new.append(Adjustment(title_id, 'heap', str(heap_gb),
+                                  f'the previous run log has the heap signature ({signature[0]} … refused)', 'recovery'))
+            notes.append(f'recovery: the previous run was refused address space: this pack grows the alias region '
+                         f'by {heap_gb} GB of headroom')
+        elif sign == 'online_sdk':
+            if sdk:
+                notes.append('recovery: the log has the online-SDK refusal line, but the pack already loads the '
+                             "game's own online SDK: no further step in the table")
+                continue
+            sdk = True
+            new.append(Adjustment(title_id, 'sdk', 'online_sdk=1',
+                                  'the previous run log has the online-SDK refusal line', 'recovery'))
+            notes.append("recovery: the previous run needed the game's own online SDK: this pack keeps and loads it")
+        else:
+            notes.append('recovery: the previous run asked for shaders no game file holds: they were captured and '
+                         "this pack's bundle translates them")
+    return new, meta, notes
+
+
+def shared_cache_dir(work_root):
+    """The shared shader cache beside the build folders: captured/<title ID>/ (the run-time capture pool) and
+    bundles/ (translated bundles by input key). Beside, not inside, a build folder: deleting a build folder or
+    making the pack from another folder keeps the cache."""
+    from pathlib import Path
+    return Path(work_root) / 'universal-shader-cache'
+
+
+def _bundle_slot(cache_dir, key):
+    import re
+    from pathlib import Path
+    if not key or not re.fullmatch(r'[0-9a-f]{64}', key):
+        return None
+    return Path(cache_dir) / 'bundles' / key[:2] / key
+
+
+def publish_bundle(cache_dir, key, dmsv, report, note):
+    """A translated bundle into the shared cache under its input key (the content fingerprint of everything the
+    translation read: split package, translator, captures), so the next universal pack of the same game reuses it
+    from any folder. The copy lands whole or not at all (a temp folder renamed into place; a slot already there
+    stays), and a failure to publish is not a failure to pack: False, and the pack keeps its own bundle."""
+    import os, shutil
+    from pathlib import Path
+    slot = _bundle_slot(cache_dir, key)
+    if slot is None or slot.is_dir():
+        return False
+    try:
+        slot.parent.mkdir(parents=True, exist_ok=True)
+        tmp = slot.parent / (slot.name + '.part')
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        shutil.copyfile(dmsv, tmp / 'shaders.dmsv')
+        shutil.copyfile(report, tmp / 'shaders.dmsv.report.json')
+        (tmp / 'note.txt').write_text(note + '\n', encoding='utf-8')
+        os.replace(tmp, slot)
+        return True
+    except OSError:
+        return False
+
+
+def fetch_bundle(cache_dir, key, dmsv, report):
+    """The shared cache's bundle for an input key, copied to dmsv/report (each by rename, so a killed fetch leaves
+    no half bundle): its note, or None when the cache holds no whole bundle for the key. The caller still runs
+    the bundle check before trusting it: the key says what it was translated from, the check says it is whole."""
+    import os, shutil
+    from pathlib import Path
+    slot = _bundle_slot(cache_dir, key)
+    if slot is None:
+        return None
+    src, srep, snote = slot / 'shaders.dmsv', slot / 'shaders.dmsv.report.json', slot / 'note.txt'
+    if not (src.is_file() and src.stat().st_size > 0 and srep.is_file() and snote.is_file()):
+        return None
+    try:
+        for s, d in ((src, Path(dmsv)), (srep, Path(report))):
+            d.parent.mkdir(parents=True, exist_ok=True)
+            tmp = d.with_name(d.name + '.part')
+            shutil.copyfile(s, tmp)
+            os.replace(tmp, d)
+        return snote.read_text(encoding='utf-8').strip()
+    except OSError:
+        return None
+
+
+# The compatibility list (porter/universal_compat.tsv): one row a game actually run without a profile, on a real
+# phone. status is what the run showed; sound and movie say whether that route was heard/seen, not whether the
+# game has them ('none': the game has no movie to play); exception is the one-line exception the run needed, or
+# '-'. A row is evidence, so every field is checked and a duplicate (game, version, device) is refused: update the
+# row instead of stacking claims.
+COMPAT_COLUMNS = ('title_id', 'name', 'version', 'device', 'driver', 'status', 'fps', 'sound', 'movie',
+                  'exception', 'date', 'notes')
+COMPAT_STATUS = ('playable', 'boots', 'black', 'closed')
+COMPAT_ROUTE = ('yes', 'no', 'untested', 'none')
+
+
+def parse_compat(text):
+    """The compatibility rows of a table, checked whole (ValueError naming the line)."""
+    import datetime, re
+    out, seen = [], set()
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        parts = [p.strip() for p in raw.split('\t')]
+        if len(parts) != len(COMPAT_COLUMNS):
+            raise ValueError(f'compat line {n}: {len(COMPAT_COLUMNS)} tab-separated fields '
+                             f'({", ".join(COMPAT_COLUMNS)}), got {len(parts)}: {raw!r}')
+        row = dict(zip(COMPAT_COLUMNS, parts))
+        if not re.fullmatch(r'[0-9A-F]{16}', row['title_id']):
+            raise ValueError(f'compat line {n}: {row["title_id"]!r} is not a title ID (16 uppercase hex digits)')
+        for field in ('name', 'version', 'device'):
+            if not row[field]:
+                raise ValueError(f'compat line {n}: no {field}: a row without it is not evidence')
+        if row['driver'] not in ('system', 'turnip'):
+            raise ValueError(f'compat line {n}: driver {row["driver"]!r} is not system or turnip')
+        if row['status'] not in COMPAT_STATUS:
+            raise ValueError(f'compat line {n}: status {row["status"]!r} is not one of {", ".join(COMPAT_STATUS)}')
+        if row['fps'] != '-' and not (row['fps'].isdigit() and 1 <= int(row['fps']) <= 240):
+            raise ValueError(f'compat line {n}: fps {row["fps"]!r} is not a frame rate or -')
+        for field in ('sound', 'movie'):
+            if row[field] not in COMPAT_ROUTE:
+                raise ValueError(f'compat line {n}: {field} {row[field]!r} is not one of {", ".join(COMPAT_ROUTE)}')
+        try:
+            datetime.date.fromisoformat(row['date'])
+        except ValueError:
+            raise ValueError(f'compat line {n}: date {row["date"]!r} is not YYYY-MM-DD') from None
+        ident = (row['title_id'], row['version'], row['device'])
+        if ident in seen:
+            raise ValueError(f'compat line {n}: {row["title_id"]} {row["version"]} on {row["device"]} already has a row: update it')
+        seen.add(ident)
+        out.append(row)
+    return out
+
+
+def compat_rows(text=None):
+    """The shipped compatibility list's rows (porter/universal_compat.tsv; text overrides it in tests)."""
+    return parse_compat(_shipped('universal_compat.tsv') if text is None else text)

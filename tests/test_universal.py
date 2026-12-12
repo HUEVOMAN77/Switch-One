@@ -1,7 +1,8 @@
 # Ruta en el repo: tests/test_universal.py
 """The universal layer: a game loads without a profile (Fase 1), its base services answer (Fase 2), its
-shaders are discovered in its own files and translated with no profile table (Fase 3), and it sounds and
-plays its movies with no profile row (Fase 4).
+shaders are discovered in its own files and translated with no profile table (Fase 3), it sounds and
+plays its movies with no profile row (Fase 4), and it holds many games: one-line exceptions, failure
+recovery from the previous run's log, a shared shader cache and the compatibility list (Fase 5).
 
 What is held together here, without a phone or a game file: the pack's game.cfg keys are exactly the host's table
 (dm/host/dm_game_cfg.c cfg_keys), the deductions a pack must state are refused when missing, only run-time keys travel,
@@ -195,8 +196,8 @@ class UniversalSoundVideo(unittest.TestCase):
         import settings_registry
         self.assertFalse(settings_registry.check_env(list(universal.ENV_ROWS), ('profile', 'porter'), 'env.txt '))
         phone_port = (REPO / 'porter' / 'phone_port.py').read_text(encoding='utf-8')
-        self.assertEqual(phone_port.count('universal.ENV_ROWS'), 2,
-                         'the rows are checked early and written into the pack (check_env_early + data)')
+        self.assertEqual(phone_port.count('self.universal_env()'), 2,
+                         'the rows are checked early and written into the pack (check_env_early + data, Fase 5 helper)')
 
     def test_pack_carries_the_env_rows(self):
         class Profile:
@@ -221,6 +222,109 @@ class UniversalSoundVideo(unittest.TestCase):
         self.assertIn('outside the host\'s 1-8 channels / 8-192 kHz', audio)
         self.assertIn('this output plays to the silent sink', audio)
         self.assertIn('return ao(g)->rate', audio, 'the rate as opened is the rate reported and paced at')
+
+
+class UniversalRobustness(unittest.TestCase):
+    """Fase 5: exceptions of one line, recovery, the shared cache, the compatibility list."""
+
+    def test_shipped_exceptions_are_one_line_each_and_pass_the_registry(self):
+        text = (REPO / 'porter' / 'universal_exceptions.tsv').read_text(encoding='utf-8')
+        adjustments = universal.parse_adjustments(text, 'exception')
+        self.assertTrue(adjustments, 'the Fase 4 profile rows seed the table')
+        import sys
+        sys.path.insert(0, str(REPO / 'nxnative' / 'dm' / 'android' / 'tools'))
+        import settings_registry
+        env = [a.value for a in adjustments if a.kind == 'env'] + ['DM_ONLINE_SDK=1']
+        self.assertFalse(settings_registry.check_env(env, ('profile', 'porter'), 'env.txt '))
+        for adj in adjustments:
+            self.assertEqual(universal.exceptions_for(adj.title_id), [a for a in adjustments if a.title_id == adj.title_id])
+        self.assertEqual(universal.exceptions_for(ROWS['title_id']), [], 'Celeste needs no exception line')
+
+    def test_exception_table_refuses_profiles_by_another_name(self):
+        tid = ROWS['title_id']
+        bad = [
+            f'{tid}\tcfg\tmem_alias=0x1000\tevidence',                    # memory is deduced, never excepted
+            f'{tid}\tcfg\ttitle_id={tid}\tevidence',                      # identity likewise
+            f'{tid}\tenv\tDM_MOVIE_FAST=1\t',                             # no evidence, no line
+            f'{tid}\tenv\tDM_MOVIE_FAST=1\tevidence\n{tid}\tenv\tDM_MOVIE_FAST=0\tother',   # one line per switch
+            f'{tid.lower()}\tenv\tDM_MOVIE_FAST=1\tevidence',             # title IDs are uppercase hex
+            '\n'.join(f'{tid}\tenv\tDM_X{i}=1\tevidence' for i in range(universal.MAX_EXCEPTION_LINES + 1)),
+        ]
+        for text in bad:
+            with self.assertRaises(ValueError, msg=text):
+                universal.parse_adjustments(text, 'exception')
+
+    def test_adjustments_apply_over_the_deductions_with_notes(self):
+        adjustments = universal.parse_adjustments(
+            f"{ROWS['title_id']}\tcfg\ttex_flush_upload=on\tblack textures in the run log\n"
+            f"{ROWS['title_id']}\tenv\tDM_MOVIE_AUDIO_SLOTS=32\tthe movie ring overflows\n"
+            f"{ROWS['title_id']}\tsdk\tonline_sdk=1\tnull online object at start-up", 'exception')
+        rows, env, notes, sdk = universal.apply_adjustments(ROWS, adjustments)
+        self.assertEqual(rows['tex_flush_upload'], 'on')
+        self.assertEqual(env, ['DM_MOVIE_AUDIO_SLOTS=32', 'DM_ONLINE_SDK=1'])
+        self.assertTrue(sdk)
+        self.assertEqual(len(notes), 3)
+        cfg = universal.game_cfg(rows, 'nvn', notes=notes)
+        self.assertIn('# exception: cfg tex_flush_upload=on', cfg)
+        self.assertIn('tex_flush_upload=on', cfg)
+
+    def test_recovery_from_the_previous_log(self):
+        tid = ROWS['title_id']
+        log = '[mem] AllocateAddressRegion 0x0 refused\nan online SDK (Epic Online Services), not loaded\n'
+        new, meta, notes = universal.recovery_from_log(tid, log, [], set())
+        self.assertEqual([(a.kind, a.value) for a in new], [('heap', '8'), ('sdk', 'online_sdk=1')])
+        self.assertEqual(len(meta), 2)
+        # The same log again adjusts nothing; a new failed log escalates the headroom one step, the SDK once.
+        recorded, seen = universal.parse_recovery('\n'.join(meta + [a.line() for a in new]))
+        self.assertEqual(universal.recovery_from_log(tid, log, recorded, seen)[0], [])
+        new2, _, _ = universal.recovery_from_log(tid, log + 'again\n', recorded, seen)
+        self.assertEqual([(a.kind, a.value) for a in new2], [('heap', '16')])
+        rows, env, notes, sdk = universal.apply_adjustments(
+            {**ROWS, 'sys_resource': '0x1000000'}, recorded + new2)
+        self.assertEqual(int(rows['mem_alias'], 16), int(ROWS['mem_alias'], 16) + (16 << 30),
+                         'the escalated headroom replaces the earned one, never adds to it')
+        self.assertTrue(sdk)
+        # No known signature, no adjustment: the table does not guess.
+        self.assertEqual(universal.recovery_from_log(tid, 'a quiet log\n', [], set()), ([], [], []))
+        # Shaders missing earns a note, not a line: the captures are translated by this pack.
+        new3, meta3, notes3 = universal.recovery_from_log(tid, 'shader abc is not in the bundle\n', [], set())
+        self.assertEqual(new3, [])
+        self.assertIn('captured', notes3[0])
+
+    def test_shared_bundle_cache_round_trip(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            cache = universal.shared_cache_dir(root)
+            key = 'a' * 64
+            dmsv, report = root / 'shaders.dmsv', root / 'shaders.dmsv.report.json'
+            dmsv.write_bytes(b'DMSV'); report.write_text('{}', encoding='utf-8')
+            self.assertTrue(universal.publish_bundle(cache, key, dmsv, report, '14 of 14 shaders'))
+            self.assertFalse(universal.publish_bundle(cache, key, dmsv, report, 'again'), 'a slot already there stays')
+            other, oreport = root / 'other' / 'shaders.dmsv', root / 'other' / 'shaders.dmsv.report.json'
+            self.assertEqual(universal.fetch_bundle(cache, key, other, oreport), '14 of 14 shaders')
+            self.assertEqual(other.read_bytes(), b'DMSV')
+            self.assertIsNone(universal.fetch_bundle(cache, 'b' * 64, other, oreport))
+            self.assertIsNone(universal.fetch_bundle(cache, 'not-a-key', other, oreport))
+            self.assertFalse(universal.publish_bundle(cache, '../escape', dmsv, report, 'x'))
+
+    def test_compat_list_is_checked_evidence(self):
+        self.assertEqual(universal.compat_rows(), [], 'no game run without a profile yet: the list starts empty')
+        row = ('01002B30028F6000\tCeleste\t1.4.1.1\tHuawei Nova 10\tsystem\tplayable\t60\tyes\tnone\t-\t'
+               '2026-12-12\tprologue played, save kept')
+        rows = universal.compat_rows(row + '\n')
+        self.assertEqual(rows[0]['status'], 'playable')
+        self.assertEqual(rows[0]['sound'], 'yes')
+        for bad in (row.replace('playable', 'perfect'), row.replace('\t60\t', '\tfast\t'),
+                    row.replace('2026-12-12', 'yesterday'), row + '\n' + row):
+            with self.assertRaises(ValueError, msg=bad):
+                universal.compat_rows(bad + '\n')
+
+    def test_phone_port_wires_exceptions_recovery_and_the_shared_cache(self):
+        phone_port = (REPO / 'porter' / 'phone_port.py').read_text(encoding='utf-8')
+        for needle in ('universal.exceptions_for(tid)', 'universal-recovery.tsv', 'universal_recovery_from_log',
+                       'universal_shared_captures', 'universal.fetch_bundle', 'universal.publish_bundle',
+                       'universal.apply_adjustments'):
+            self.assertIn(needle, phone_port)
 
 
 if __name__ == '__main__':

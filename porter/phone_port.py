@@ -514,7 +514,7 @@ class PhonePort(pipeline.Port):
         superset of the first, since the texture request needs the graphics check
         and the 60 fps rows need fps_unlock()."""
         rows = list(self.ap.env)
-        if getattr(self.o, 'universal', False): rows += universal.ENV_ROWS   # Fase 4: the movie fast path a profile would have stated
+        if getattr(self.o, 'universal', False): rows += self.universal_env()   # Fase 4 movie fast path + Fase 5 exception/recovery rows
         rows += getattr(self, 'fps_env', [])
         if self.o.texture_transcode and getattr(self, 'gl', None) is False: rows.append('DM_VK_TEX_TRANSCODE=1')
         if self.o.mt_replay: rows.append('DM_VK_MT_REPLAY=1')
@@ -774,6 +774,7 @@ class PhonePort(pipeline.Port):
         if graphics is None:
             say(f"[RED] {auto_profile.NO_GRAPHICS_REASON}: the universal pack is still made, so the run log shows how far the game "
                 f'loads and what it asks for (survey: {facts["survey"]})')
+        self.universal_adjustments_load(tid, d)
         text = (f'# Written by porter for a universal pack: no profile, the constants are deduced from the game files\nstatus\texperimental\n'
                 f'package\torg.nx2a.t{tid.lower()}\norientation\tlandscape\n')
         if graphics: text += f'graphics\t{graphics}\n'
@@ -782,6 +783,45 @@ class PhonePort(pipeline.Port):
         self.use_profile_dir(pdir, first=True)
         g = game.load(tid)
         return g, android_profile.AndroidProfile(g)
+
+    def universal_adjustments_load(self, tid, scratch):
+        """Fase 5: the one-line exceptions this game proved it needs (porter/universal_exceptions.tsv) plus the
+        recovery lines its earlier failed runs earned (<build folder>/universal-recovery.tsv, written by
+        pull_captures from the previous pack's log). Loaded here, before the rewrite, so an online-SDK line keeps
+        the game's SDK NRO in the pack; applied in data() over the deductions and said out loud, never silently.
+        A broken exceptions table stops the pack early with the line named (a porter bug the tests also catch); a
+        broken recovery file only loses the recovery ([RED] and the pack goes on: local state must not block)."""
+        try:
+            adjustments = universal.exceptions_for(tid)
+        except (OSError, ValueError) as e:
+            raise BuildError(f'the universal exceptions table is broken: {e}') from e
+        self.universal_recovery_file = self.work / 'universal-recovery.tsv'
+        self.universal_recovery_seen = set()
+        try:
+            recorded, self.universal_recovery_seen = universal.parse_recovery(
+                self.universal_recovery_file.read_text(encoding='utf-8'))
+            adjustments += [a for a in recorded if a.title_id == tid]
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            say(f'[RED] recovery lines not read ({self.universal_recovery_file}: {e}): this pack carries none of them')
+        self.universal_adjustments = adjustments
+        for adj in adjustments:
+            say(f'universal {adj.describe()}')
+        if any(a.kind == 'sdk' for a in adjustments):
+            game_tsv = scratch / 'game.tsv'
+            if not any(line.startswith('online_sdk\t') for line in game_tsv.read_text(encoding='utf-8').splitlines()):
+                with game_tsv.open('a', encoding='utf-8') as f:
+                    f.write('# universal exception/recovery: the game needs its own online SDK\nonline_sdk\t1\n')
+
+    def universal_env(self):
+        """The env.txt rows every universal pack carries: Fase 4's movie fast path plus the Fase 5 exception and
+        recovery rows (a later row for the same switch replaces the earlier, never two rows)."""
+        _, env, _, _ = universal.apply_adjustments({}, getattr(self, 'universal_adjustments', []))
+        rows = list(universal.ENV_ROWS)
+        for row in env:
+            rows = [r for r in rows if r.split('=', 1)[0] != row.split('=', 1)[0]] + [row]
+        return rows
 
     def extract(self):
         o, g = self.o, self.g
@@ -1101,7 +1141,63 @@ class PhonePort(pipeline.Port):
             say(f'[RED] shaders captured in the pack not brought into the build folder ({e}): the next pack translates them')
             got = []
         if got: say(f'{len(got)} shader(s) captured at run time in the pack: {" ".join(n[:16] for n in got)} (translated into this pack\'s bundle)')
+        if getattr(self.o, 'universal', False):
+            self.universal_shared_captures()
+            self.universal_recovery_from_log()
         super().pull_captures()
+
+    def universal_shared_captures(self):
+        """Fase 5: the run-time captures also live in the shared pool beside the build folders
+        (<work root>/universal-shader-cache/captured/<title ID>): this build folder's captures go in, the pool's
+        come back, so deleting a build folder or making the pack from another folder keeps every capture the game
+        earned. Names are content hashes (merge_captures), so the pool can only ever hold the shader a name says."""
+        work_root, g = getattr(self, 'work_root', None), getattr(self, 'g', None)
+        if work_root is None or g is None:
+            return
+        pool = universal.shared_cache_dir(work_root) / 'captured' / g.id
+        try:
+            universal.merge_captures(self.aw / 'captured_shaders', pool)
+            got = universal.merge_captures(pool, self.aw / 'captured_shaders')
+        except OSError as e:
+            say(f'[RED] shared shader captures not merged ({e}): this pack uses the build folder\'s own')
+            return
+        if got: say(f'{len(got)} shader capture(s) from the shared cache (translated into this pack\'s bundle)')
+
+    def universal_recovery_from_log(self):
+        """Fase 5: the previous pack's run log, matched against the known failure signatures before the pack is
+        rebuilt whole and the log with it. A new adjustment is recorded in <build folder>/universal-recovery.tsv
+        and applied to this pack (data()) and every later one; the same log never adjusts twice. An online-SDK
+        line earned here reaches this pack's env.txt, but its NRO is kept from the next pack on (the rewrite
+        already ran): the note says so."""
+        g = getattr(self, 'g', None)
+        if g is None or not hasattr(self, 'universal_adjustments'):
+            return
+        try:
+            raw = (self.data_dir() / 'log.txt').read_bytes()
+        except OSError:
+            return   # no previous pack, or it never ran: nothing to recover from
+        if len(raw) > 8 * 2**20:
+            raw = raw[:2**20] + raw[-7 * 2**20:]   # the boot signatures are early, the shader ones anywhere
+        recorded = [a for a in self.universal_adjustments if a.source == 'recovery']
+        new, meta, notes = universal.recovery_from_log(
+            g.id, raw.decode('utf-8', 'replace'), recorded, getattr(self, 'universal_recovery_seen', set()))
+        for note in notes:
+            say(note)
+        if not meta:
+            return
+        try:
+            old = self.universal_recovery_file.read_text(encoding='utf-8') if self.universal_recovery_file.is_file() else ''
+            tmp = self.universal_recovery_file.with_name(self.universal_recovery_file.name + '.part')
+            tmp.write_text(old + ''.join(line + '\n' for line in meta + [a.line() for a in new]), encoding='utf-8')
+            tmp.replace(self.universal_recovery_file)   # whole or not at all: a half line would lose every recovery line
+        except OSError as e:
+            say(f'[RED] recovery lines not recorded ({e}): they apply to this pack only')
+        self.universal_adjustments += new
+        for line in meta:
+            _, _, sign, log_hash = line.split()
+            self.universal_recovery_seen.add((sign, log_hash))
+        if any(a.kind == 'sdk' for a in new):
+            say("[RED] the online SDK's NRO is kept from the next universal pack on (this pack already rewrote the modules)")
 
     def shaders(self):
         if self.o.universal and not getattr(self, 'gl', False):
@@ -1156,6 +1252,23 @@ class PhonePort(pipeline.Port):
         published_report = Path(str(self.dmsv) + '.report.json')
         if (note := product_cache.reused(kf, key, self.dmsv, companions=(published_report,))) is not None:
             PROG.end(f'{note}, reused (inputs unchanged)'); return
+        if getattr(self.o, 'universal', False) and getattr(self, 'work_root', None) is not None:
+            # Fase 5: the shared shader cache. The same input key in another build folder already translated this
+            # bundle: fetch it and run the same bundle check a fresh translation passes before trusting it. A
+            # bundle that fails the check is discarded and translated here, never shipped on the cache's word.
+            note = universal.fetch_bundle(universal.shared_cache_dir(self.work_root), key, self.dmsv, published_report)
+            if note is not None:
+                import shader_products
+                try:
+                    count, expected, complete = shader_products.check_bundle(
+                        self.dmsv, json.loads(published_report.read_text(encoding='utf-8')))
+                    if count == 0: raise ValueError('no shader in the cached bundle')
+                except (OSError, ValueError, TypeError, KeyError) as e:
+                    say(f'[RED] shared shader cache bundle for this key is not whole ({e}): translating here')
+                    nsp.rmtree(self.dmsv); nsp.rmtree(published_report)
+                else:
+                    product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))
+                    PROG.end(f'{note}, reused from the shared shader cache (inputs unchanged)'); return
         tmp = self.dmsv.with_name('shaders.dmsv.partial'); nsp.rmtree(tmp)
         report = Path(str(tmp) + '.report.json'); nsp.rmtree(report)
         def line(s):
@@ -1182,6 +1295,8 @@ class PhonePort(pipeline.Port):
         nsp.swap_in(tmp, self.dmsv)
         report.replace(published_report)
         product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))
+        if getattr(self.o, 'universal', False) and getattr(self, 'work_root', None) is not None:
+            universal.publish_bundle(universal.shared_cache_dir(self.work_root), key, self.dmsv, published_report, note)
         PROG.end(note)
         for d in (self.work / 'tmp').glob('shvk_*'): nsp.rmtree(d)   # the translator's work folders
 
@@ -1378,15 +1493,17 @@ class PhonePort(pipeline.Port):
         if self.o.universal:
             # The deductions, refined by the rewrite (provisional_prep / refine_after_rewrite updated the scratch profile),
             # stated for the universal host. A missing required deduction is a porter bug: say so instead of shipping it.
+            rows, _, notes, _ = universal.apply_adjustments(
+                universal.rows_of(self.g), getattr(self, 'universal_adjustments', []))
             try:
-                game_cfg = universal.game_cfg(universal.rows_of(self.g), getattr(self, 'universal_graphics', None),
-                                              heap_api=getattr(self, 'universal_heap_api', False))
+                game_cfg = universal.game_cfg(rows, getattr(self, 'universal_graphics', None),
+                                              heap_api=getattr(self, 'universal_heap_api', False), notes=notes)
             except ValueError as e:
                 raise BuildError(str(e)) from e
             say('game.cfg: the deduced constants travel in the pack (no profile); the host logs each one it applies')
         man = datapack.build(dst, profile=self.ap, version=self.pkg_ver, display=self.display, patched=self.patched, romfs=romfs, romfs_at=romfs_at, shaders=self.dmsv,
                              game_cfg=game_cfg,
-                             aoc=self.aoc, sysdata=self.sysdata, language=self.lang, languages=getattr(self, 'languages', ()), package=self.package, env=(list(universal.ENV_ROWS) if self.o.universal else []) + self.fps_env + font_env + zenv + self.texture_env() + (['DM_VK_MT_REPLAY=1'] if self.o.mt_replay else [])                             + (['DM_MENU_BUTTON=0'] if self.o.no_menu_button else [])
+                             aoc=self.aoc, sysdata=self.sysdata, language=self.lang, languages=getattr(self, 'languages', ()), package=self.package, env=(self.universal_env() if self.o.universal else []) + self.fps_env + font_env + zenv + self.texture_env() + (['DM_VK_MT_REPLAY=1'] if self.o.mt_replay else [])                             + (['DM_MENU_BUTTON=0'] if self.o.no_menu_button else [])
                              + ([f'DM_VK_DRIVER={driver_lib_name(self.o.vulkan_driver)}'] if self.o.vulkan_driver else []), settings=TOUCH_SETTINGS if self.o.touch else None,
                              files=files, text=self.lists(), icon=icon, drivers=drivers, profile_h=getattr(self, 'profile_h', None),
                              exe=host if on_linux() else None,   # the launcher's line: the manifest names the ELF the launcher runs
