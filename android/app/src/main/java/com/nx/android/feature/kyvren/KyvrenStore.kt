@@ -55,19 +55,21 @@ class KyvrenStore(context: Context) {
     /** Los juegos de la carpeta, agrupados base primero con update/DLC adjuntos. */
     val mountEntries: List<MountEntry> get() = MountLibrary.group(mountFiles)
 
-    fun setMountFolder(path: String) {
+    // update*, no set*: una función setMountFolder chocaría en la JVM con el setter
+    // generado de la propiedad mountFolder (platform declaration clash al compilar).
+    fun updateMountFolder(path: String) {
         mountFolder = path
         prefs.edit().putString(KEY_MOUNT_FOLDER, path).apply()
     }
 
-    fun setMountFiles(files: List<MountFile>) {
+    fun updateMountFiles(files: List<MountFile>) {
         mountFiles = files
         prefs.edit().putString(KEY_MOUNT_FILES, MountLibrary.encodeFiles(files)).apply()
     }
 
     /** Un archivo que se movió: la entrada lo sigue sin perder nombre ni icono. */
     fun relocateMountFile(oldPath: String, newPath: String) {
-        setMountFiles(MountLibrary.relocate(mountFiles, oldPath, newPath))
+        updateMountFiles(MountLibrary.relocate(mountFiles, oldPath, newPath))
     }
 
     /** Dónde quedan las miniaturas de la biblioteca de carpeta (sandbox de KYVREN). */
@@ -96,7 +98,7 @@ class KyvrenStore(context: Context) {
         prefs.edit().putInt(KEY_LAUNCHES, launches).apply()
     }
 
-    fun setBackground(kind: String) {
+    fun updateBackground(kind: String) {
         background = kind
         prefs.edit().putString(KEY_BACKGROUND, kind).apply()
     }
@@ -108,7 +110,7 @@ class KyvrenStore(context: Context) {
         source.inputStream().use { input ->
             customBackgroundFile().outputStream().use { output -> input.copyTo(output) }
         }
-        setBackground(BG_CUSTOM)
+        updateBackground(BG_CUSTOM)
         true
     } catch (e: Exception) {
         false

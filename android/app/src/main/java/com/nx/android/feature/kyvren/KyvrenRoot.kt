@@ -351,7 +351,7 @@ fun KyvrenRoot(
             return
         }
         if (mountScanning) return
-        store.setMountFolder(folder.absolutePath)
+        store.updateMountFolder(folder.absolutePath)
         mountScanning = true
         scope.launch {
             val files = withContext(Dispatchers.IO) {
@@ -361,26 +361,26 @@ fun KyvrenRoot(
             when {
                 files.isEmpty() -> {
                     mountScanning = false
-                    store.setMountFiles(emptyList())
+                    store.updateMountFiles(emptyList())
                     actions.onToast("No encontré juegos (NSP/XCI/NSZ/XCZ) en esa carpeta")
                 }
                 !environmentSetup.ready -> {
                     mountScanning = false
-                    store.setMountFiles(fallbackMountFiles(files, "env_not_ready"))
+                    store.updateMountFiles(fallbackMountFiles(files, "env_not_ready"))
                     actions.onToast("Carpeta guardada. Prepará el entorno para ver nombres e iconos reales")
                 }
                 else -> actions.onMountScan(files, prefs.keys, mountIconDir) { json ->
                     mountScanning = false
                     val parsed = json?.let { MountLibrary.parsePorterJson(it) }
                     if (parsed != null) {
-                        store.setMountFiles(parsed)
+                        store.updateMountFiles(parsed)
                         val count = MountLibrary.group(parsed).size
                         actions.onToast(
                             if (count == 1) "1 juego listo para montar, sin preparar nada"
                             else "$count juegos listos para montar, sin preparar nada"
                         )
                     } else {
-                        store.setMountFiles(fallbackMountFiles(files, "scan_failed"))
+                        store.updateMountFiles(fallbackMountFiles(files, "scan_failed"))
                         actions.onToast("No pude leer la identidad de la carpeta: muestro los nombres de archivo")
                     }
                 }
@@ -425,7 +425,7 @@ fun KyvrenRoot(
                     actions.onMountScan(listOf(file), prefs.keys, mountIconDir) { json ->
                         val parsed = json?.let { MountLibrary.parsePorterJson(it) }?.firstOrNull()
                         if (parsed != null) {
-                            store.setMountFiles(store.mountFiles.map {
+                            store.updateMountFiles(store.mountFiles.map {
                                 if (it.path == file.absolutePath) parsed else it
                             })
                         }
@@ -1429,13 +1429,13 @@ private fun KyvrenSettings(
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 KyvrenChip("Franjas rojas", store.background == KyvrenStore.BG_STRIPES) {
-                    store.setBackground(KyvrenStore.BG_STRIPES)
+                    store.updateBackground(KyvrenStore.BG_STRIPES)
                 }
                 KyvrenChip("Nubes", store.background == KyvrenStore.BG_CLOUDS) {
-                    store.setBackground(KyvrenStore.BG_CLOUDS)
+                    store.updateBackground(KyvrenStore.BG_CLOUDS)
                 }
                 KyvrenChip("Negro", store.background == KyvrenStore.BG_BLACK) {
-                    store.setBackground(KyvrenStore.BG_BLACK)
+                    store.updateBackground(KyvrenStore.BG_BLACK)
                 }
                 KyvrenChip("Mi imagen", store.background == KyvrenStore.BG_CUSTOM) { onPickBackground() }
             }
