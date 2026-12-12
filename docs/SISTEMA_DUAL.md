@@ -404,13 +404,88 @@ Límites honestos y guion de teléfono (Edward, Nova 10):
   Recién con una corrida así (fallaba en universal puro, arranca con learn
   ON) se escribe cualquier fila de `universal_compat.tsv`.
 
-### Fase 3 — Prewarm, Modo Turbo, caché de montaje adaptativa
+### Fase 3 — Shaders sin tirones, Modo Turbo, caché adaptativa (esta entrega)
 
-- Prewarm de pipelines sobre la caché persistente que ya existe; Modo
-  Turbo en KYVREN juntando ADPF + `DM_GPU_TURBO` + afinidad de CPU nueva,
-  con el coste térmico dicho antes de activarlo; caché de bloques de
-  montaje adaptativa (`DM_MOUNT_BLOCK_CACHE_MB` hoy fijo en 32) y prefetch
-  medido con el summary, no a ojo.
+Correcciones a lo que el prompt suponía, verificadas contra el código vivo
+(head `6d9086fc`):
+
+- El prewarm de pipelines **ya existía entero**: cada pipeline construido se
+  anota en `vk_pipelines.bin` y al siguiente arranque se reconstruye en hilos
+  de fondo antes de que el juego lo pida (`gfx_vk_exec_pipelines.inc`,
+  `DM_VK_NOPREWARM` lo apaga), sobre la caché persistente con sobre validado
+  que el Paso 0 ya documentó. Lo que faltaba: deduplicar los registros entre
+  corridas (un pipeline reencontrado se anotaba otra vez), conciencia
+  térmica, cancelación y guardar la caché al terminar de calentar.
+- La afinidad de CPU **ya existía** (`DM_PIN_REPLAY`: prime/big/need sobre el
+  hilo de replay, detectando núcleos por sysfs), igual que ADPF por dlsym
+  (no `PerformanceHintManager` de Java: en API 26-32 simplemente no hay
+  sesión, sin crash) y `DM_GPU_TURBO` (1/auto/need, apagado si nadie lo
+  pide). Lo nuevo es el producto: un solo interruptor con nombre propio.
+- La caché de bloques de montaje era fija en 32 MB solo porque nadie escribía
+  `DM_MOUNT_BLOCK_CACHE_MB` (el porter nunca lo escribe): el defecto del host
+  mandaba. Y los fills corrían bajo el lock de la caché, así que un prefetch
+  ingenuo habría frenado las lecturas del juego.
+
+Qué se construyó:
+
+- `nxnative/dm/host/dm_perf_policy.h`: las decisiones puras de la fase en un
+  solo sitio (Modo Turbo, gobernador térmico, tamaño adaptativo de caché,
+  ventana de prefetch, máscaras de núcleos grandes/prime, deduplicación de
+  registros de prewarm), testeadas en `tests/test_perf_policy.py`
+  compilando el header en el host.
+- Modo Turbo (`DM_TURBO`, bool, default 1, scope app, registrado): tarjeta
+  en Configuración de KYVREN en español con el coste térmico dicho antes de
+  activarlo (`domain/TurboMode.kt`, prendido por defecto); al arrancar, la
+  app escribe la fila en el `env.txt` del paquete (`data/TurboSettings.kt`,
+  solo esa fila). En el host (`perf_android.c`): activado, ADPF + GPU en
+  `need` + replay a los núcleos grandes solo mientras va lento, cada pieza
+  solo donde el paquete/perfil no eligió otra cosa (un `DM_PIN_REPLAY=0` o
+  `DM_GPU_TURBO=0` explícito se respeta también con Turbo); desactivado, las
+  tres piezas se apagan diga lo que diga el paquete — el OFF se respeta.
+  Tests JVM en `TurboModeTest.kt`.
+- Gobernador térmico: `AThermal` por dlsym (API 30+; en 26-29 no hay lectura
+  y el trabajo de fondo se comporta como antes, sin crashes). Con SEVERE+
+  se pausa solo el trabajo de fondo —prewarm, prefetch, fills especulativos—
+  y nunca los fps del juego ni sus pipelines bajo demanda.
+- Prewarm: registros deduplicados al arrancar (la fusión entre corridas: lo
+  que cualquier corrida anterior anotó queda anotado una vez, y el archivo se
+  reescribe con el conjunto único), pausa térmica entre pipelines,
+  cancelable al destruir/terminar (`dm_prewarm_cancel`), conteo de progreso
+  correcto (antes los ya presentes no contaban) y guardado de la caché de
+  pipelines al completar el calentamiento. La persistencia y reuso del sobre
+  se prueba en `tests/test_pipeline_cache.py` con un driver stub: lo que una
+  corrida guarda, la siguiente lo carga; corrupto o de otra GPU/driver se
+  ignora y se crea caché vacía.
+- Caché de montaje adaptativa: `DM_MOUNT_BLOCK_CACHE_MB` explícito manda
+  (1-512); sin fila, escala con la RAM libre (`MemAvailable`): 32 MB con
+  poca o ilegible, 64 MB, 96 MB con mucha. Semántica nueva registrada en
+  `settings.tsv` (el defecto ya no es 32 fijo). Prefetch secuencial
+  (`DM_MOUNT_PREFETCH`, bool, default 1): tras lecturas que prueban ser
+  secuenciales, un hilo de fondo llena los siguientes bloques (ventana
+  acotada de 4) en la misma caché LRU; lo pausa el gobernador térmico y lo
+  apaga el switch. Los fills ya no corren bajo el lock de la caché (la
+  inserción, el LRU y la copia sí), así el prefetch no frena al juego. La
+  línea de info del montaje nombra hits, misses y prefetched.
+
+Límites honestos y guion de teléfono (Edward, Nova 10):
+
+- Nada de esto ha corrido en el teléfono y aquí no se compila APK ni Kotlin
+  (sin JDK): compila Manus. La mejora de p95 no se afirma: se mide.
+- Guion: (1) jugar un juego ya jugado (segundo arranque) con Turbo activado
+  y mirar el log (`Modo Turbo on`, `prewarm: N recorded pipelines`,
+  `prewarm: done… pipeline cache saved`) y el `frametime_p95_ms` del
+  `run-summary.json` contra el de la corrida anterior del mismo juego;
+  (2) desactivar Turbo en Configuración, rearrancar y confirmar en el log
+  `Modo Turbo off`, `ADPF off` y que no hay pin ni reloj GPU forzado;
+  (3) montar un juego y confirmar `mount: block cache 64/96 MB (adaptive…)`
+  y, tras jugar, `prefetched` mayor que cero en la línea de info;
+  (4) si el teléfono se calienta a SEVERE, el log nombra la pausa del
+  trabajo de fondo y el juego no baja de fps por el gobernador.
+- El prewarm sigue sin compilar pipelines «del bundle» a ciegas: calienta los
+  que una corrida real ya necesitó, que es lo único que existe sin jugar
+  (la clave de un pipeline sale del estado del juego; ver
+  `domain/ShaderPrecache.kt`). Un primer arranque sigue pagando sus
+  compilaciones, ahora en segundo plano cuando el draw lo permite.
 
 ### Fase 4 — Firmware propio y vídeo con fallback
 
