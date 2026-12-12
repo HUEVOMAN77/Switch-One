@@ -487,12 +487,98 @@ Límites honestos y guion de teléfono (Edward, Nova 10):
   `domain/ShaderPrecache.kt`). Un primer arranque sigue pagando sus
   compilaciones, ahora en segundo plano cuando el draw lo permite.
 
-### Fase 4 — Firmware propio y vídeo con fallback
+### Fase 4 — Firmware propio y vídeo con fallback (esta entrega)
 
-- Asistente `extract_sysdata`: guiar la extracción del firmware desde el
-  dump propio del jugador hacia `files/firmware/` (el consumo ya existe).
-  Vídeo: fallback CPU cuando MediaCodec no tiene decodificador o falla,
-  en vez de cuadros negros.
+Correcciones a lo que el prompt suponía, verificadas contra el código vivo
+(head `e6e5002c`):
+
+- `extract_sysdata` **ya existía** (`porter/pipeline.py`): extrae los
+  títulos `sysdata` del perfil desde `--firmware` al paquete y el host los
+  monta (`DM_SYSDATA`). Y el consumo en la app también: `MainActivity` ya
+  pasaba la carpeta importada (`files/firmware/`, `FirmwareRepository`) al
+  porter en cada preparación. Lo que no existía era ninguna puerta en
+  KYVREN para importarlo: `AppActions` traía `firmware/onImportFirmware/
+  onClearFirmware` y la interfaz de KYVREN nunca los usaba.
+- Peor: en la ruta universal —la única de KYVREN— el firmware importado
+  **no servía de nada**: el scratch no declara `sysdata`, así que
+  `extract_sysdata` devolvía None siempre, y el aprendizaje de la Fase 2 no
+  llevaba la fila `sysdata` del perfil. Link's Awakening en KYVREN no
+  tenía forma de recibir sus fuentes.
+- Casos con evidencia: de los 205 perfiles de la rama, solo dos declaran
+  `sysdata`: Link's Awakening (`01006BB00C6F0000`, las cinco fuentes
+  compartidas; sin ellas crashea al arrancar porque la Roboto de Android
+  no tiene U+25A1) y Kirby's Return to Dream Land Deluxe
+  (`01006B601380E000`, FontStandard + FontNintendoExtension, mismo glifo).
+  Ningún otro caso se inventa. (MiiModel aparece en comentarios de ayuda
+  del porter, pero ningún perfil lo declara hoy.)
+- Vídeo MediaCodec ya era el camino (`movie_avc.c`, AMediaCodec del NDK,
+  con el trabajo de color/SPS de `probes/avc_color.md` intacto). Sin
+  decodificador o con la configuración rechazada había cuadros negros
+  logueados. No hay decodificador H.264 por software en el repo (solo
+  libvpx para VP8/VP9) y escribir uno no es esta fase: el fallback CPU es
+  el decodificador software de AOSP que Android ya trae.
+
+Qué se construyó:
+
+- Asistente en KYVREN: tarjeta «Firmware de tu consola» en Configuración
+  (`domain/FirmwareAssistant.kt`, puro y testeado en JVM) con estado
+  visible (qué hay importado, qué juego de la biblioteca lo pide y si está
+  cubierto o falta), botón importar/reimportar (zip del volcado propio) y
+  quitar, y el texto legal claro en español antes de importar: solo el
+  firmware volcado de la propia consola, KYVREN nunca lo descarga, no lo
+  trae y no lo comparte. El detalle de un juego conocido dice qué fuentes
+  pide y si falta importar y volver a preparar; para cualquier otro juego
+  no se inventa necesidad. Un zip sin ningún `.nca` ahora se rechaza
+  entero (antes quedaba «importado» por nombre y el porter no recibía
+  nada, en silencio), como ya hacía el launcher de escritorio.
+- La extracción en universal: el aprendizaje lleva la fila `sysdata` del
+  perfil (`Learned.sysdata`) y, sin perfil importado, vale la tabla de
+  casos conocidos con evidencia (`KNOWN_SYSDATA` en
+  `porter/universal_learn.py`, espejo de la del dominio Kotlin). Con
+  firmware dado, `extract_sysdata` extrae esos títulos al paquete por el
+  camino de siempre; sin firmware, la preparación lo dice en español en el
+  registro («necesita las fuentes del sistema de tu propia consola…») y el
+  juego sigue con el sustituto del host. Nunca se descarga firmware. El
+  sello de montaje guarda `sysdata_ids`: importar el firmware después de
+  preparar (o quitarlo) hace la próxima preparación montada completa una
+  vez, y después vuelve a ligera. Tests en `tests/test_universal_learn.py`
+  (parseo y validación, casos conocidos solo con firmware, perfil manda
+  sobre la tabla, invalidación del sello) y `FirmwareAssistantTest.kt`.
+- Vídeo con fallback CPU (`nxnative/dm/host/dm_movie_fallback.h`, decisión
+  pura testeada en `tests/test_movie_fallback.py` compilando el header):
+  hardware por tipo primero, como siempre; si no hay decodificador o
+  rechaza su configuración, se prueban por nombre
+  `c2.android.avc.decoder` y `OMX.google.h264.decoder` (decodificación por
+  CPU de AOSP) antes de cualquier cuadro negro. Interruptor
+  `DM_MOVIE_CPU_FALLBACK` (bool, default 1, registrado en `settings.tsv`;
+  0 = el comportamiento viejo). El registro nombra el decodificador que
+  abrió y si fue hardware o fallback CPU; el camino de color/SPS y los
+  rechazos honestos de audio (silencio logueado, nunca morir) quedan
+  intactos.
+
+Límites honestos y guion de teléfono (Edward, Nova 10):
+
+- Nada de esto ha corrido en el teléfono y aquí no se compila APK ni
+  Kotlin (sin JDK): compila Manus. El fallback CPU solo cubre la apertura
+  (sin decodificador / configuración rechazada); un decodificador que abre
+  y después no entrega cuadros sigue el camino de siempre. En el Nova 10
+  lo normal es que el hardware abra y el fallback ni se toque: su valor es
+  que una cinemática ya no depende de un solo decodificador.
+- Si el volcado importado no trae un título pedido, la extracción falla
+  como en la ruta clásica de siempre y la preparación se detiene con el
+  registro de sysdata; no se finge que las fuentes están.
+- Guion: (1) en Configuración, importar el zip del firmware volcado de tu
+  consola y confirmar que la tarjeta dice «Importado: …» y qué juegos
+  quedan cubiertos; (2) preparar Link's Awakening (o Kirby) y confirmar
+  en el registro de preparación «firmware propio: extraigo N datos del
+  sistema…» y que el juego arranca pasando el punto donde sin fuentes
+  crasheaba; (3) quitar el firmware, repreparar y confirmar la línea en
+  español de qué falta; (4) jugar una cinemática y confirmar en el log
+  `[movie] AVC: MediaCodec decoder … (hardware)` y, comparando el
+  `run-summary.json` de la misma escena, el coste de CPU; si alguna vez
+  dice `(CPU fallback)`, la cinemática se vio por CPU en vez de en negro.
+  Recién con esas corridas se escribe cualquier fila de
+  `universal_compat.tsv`.
 
 ### Fase 5 — Tarjeta de diagnóstico sin IA
 
