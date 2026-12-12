@@ -20,6 +20,10 @@
 #include <time.h>
 #include <unistd.h>
 #include "zstd.h"
+#include "../host/dm_perf_policy.h"   // Sistema Dual Fase 3: adaptive cache size, prefetch window, thermal governor (pure decisions)
+// The thermal reading is perf_android.c's on Android; elsewhere (the synthetic
+// tests, desktop) there is none and background work is allowed, as before.
+__attribute__((weak)) int dm_thermal_status(void) { return -1; }
 
 static void mlog(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
@@ -347,7 +351,15 @@ struct dm_mount {
     cent_t *lru_head, *lru_tail;
     uint64_t cache_bytes, cache_cap;
     uint64_t cache_hits, cache_misses;
+    uint64_t cache_prefetched;  // blocks the prefetch thread filled ahead of the game
     int read_errors_logged;
+    // Sistema Dual Fase 3 sequential prefetch: one background thread, one queued
+    // job (the latest sequential read wins), bounded by dm_prefetch_blocks.
+    pthread_t pf_thread; int pf_started, pf_stop;
+    pthread_mutex_t pf_mu; pthread_cond_t pf_cv;
+    struct { nca_t *nca; int sec; uint64_t next_off; int blocks; } pf_job; int pf_queued;
+    // sequential-run detection for section_read (guarded by pf_mu)
+    nca_t *seq_nca; int seq_sec; uint64_t seq_end; long seq_run;
 };
 
 struct dm_mount_file {
@@ -615,52 +627,76 @@ static int catalogue(dm_mount *m, char *err, size_t errn) {
 // ---- block cache + plaintext reads ---------------------------------------------
 // A cached block is plaintext: for a plain NCA, a 256 KiB slice of the NCA
 // with the requested section's part CTR-decrypted; for an NCZ, one
-// decompressed block (already plaintext past the 0x4000 head). The fill runs
-// under the cache lock: misses serialise, hits are a hash lookup plus the
-// copy out, and no reader can see a half-filled block. That is the simple
-// correct shape for this phase; parallel fills are a later optimisation if a
-// profile ever shows the lock.
+// decompressed block (already plaintext past the 0x4000 head). The fill runs outside the cache lock (Sistema Dual Fase 3, so the prefetch
+// thread's fills never stall the game's reads); insertion, LRU order, eviction
+// and the copy out stay under it, so no reader can see a half-filled or
+// half-evicted block.
 typedef int (*fill_fn)(dm_mount *m, void *ctx, uint8_t **out, uint32_t *len);
+static cent_t *cache_find(dm_mount *m, uint64_t key) {   // under cache_mu
+    for (cent_t *c = m->buckets[(key ^ key >> 23) % 4096]; c; c = c->hnext)
+        if (c->key == key) return c;
+    return NULL;
+}
+static void cache_touch(dm_mount *m, cent_t *c) {   // under cache_mu: move to MRU
+    if (c == m->lru_head) return;
+    if (c->lprev) c->lprev->lnext = c->lnext;
+    if (c->lnext) c->lnext->lprev = c->lprev; else m->lru_tail = c->lprev;
+    c->lprev = NULL; c->lnext = m->lru_head;
+    if (m->lru_head) m->lru_head->lprev = c;
+    m->lru_head = c;
+    if (!m->lru_tail) m->lru_tail = c;
+}
 static int cache_read(dm_mount *m, uint64_t key, uint32_t off_in_block, void *buf, size_t n,
                       fill_fn fill, void *ctx) {
     pthread_mutex_lock(&m->cache_mu);
-    cent_t **slot = &m->buckets[(key ^ key >> 23) % 4096];
-    cent_t *c;
-    for (c = *slot; c && c->key != key; c = c->hnext) {}
-    if (c) {
-        m->cache_hits++;
-        if (c != m->lru_head) {   // move to MRU
-            if (c->lprev) c->lprev->lnext = c->lnext;
-            if (c->lnext) c->lnext->lprev = c->lprev; else m->lru_tail = c->lprev;
-            c->lprev = NULL; c->lnext = m->lru_head;
+    cent_t *c = cache_find(m, key);
+    if (c) { m->cache_hits++; cache_touch(m, c); }
+    else m->cache_misses++;
+    pthread_mutex_unlock(&m->cache_mu);
+    if (!c) {
+        // The fill (dump read + decrypt/decompress) runs WITHOUT the cache lock
+        // (Sistema Dual Fase 3): a prefetch fill must not stall the game's own
+        // reads, and two readers missing the same block fill it twice and keep
+        // one -- the bytes are identical, the loser is freed.
+        uint8_t *data = NULL; uint32_t len = 0;
+        if (fill(m, ctx, &data, &len)) return -1;
+        cent_t *nc = malloc(sizeof *nc);
+        if (!nc) { free(data); errno = ENOMEM; return -1; }
+        nc->key = key; nc->data = data; nc->len = len;
+        nc->hnext = NULL; nc->lprev = nc->lnext = NULL;
+        pthread_mutex_lock(&m->cache_mu);
+        c = cache_find(m, key);
+        if (c) { free(nc->data); free(nc); cache_touch(m, c); }
+        else {
+            c = nc;
+            cent_t **slot = &m->buckets[(key ^ key >> 23) % 4096];
+            c->hnext = *slot; *slot = c;
+            c->lnext = m->lru_head;
             if (m->lru_head) m->lru_head->lprev = c;
             m->lru_head = c;
             if (!m->lru_tail) m->lru_tail = c;
+            m->cache_bytes += len;
+            while (m->cache_bytes > m->cache_cap && m->lru_tail && m->lru_tail != c) {
+                cent_t *victim = m->lru_tail;
+                m->lru_tail = victim->lprev;
+                if (m->lru_tail) m->lru_tail->lnext = NULL; else m->lru_head = NULL;
+                cent_t **vs = &m->buckets[(victim->key ^ victim->key >> 23) % 4096];
+                while (*vs && *vs != victim) vs = &(*vs)->hnext;
+                if (*vs) *vs = victim->hnext;
+                m->cache_bytes -= victim->len;
+                free(victim->data); free(victim);
+            }
         }
-    } else {
-        m->cache_misses++;
-        uint8_t *data = NULL; uint32_t len = 0;
-        if (fill(m, ctx, &data, &len)) { pthread_mutex_unlock(&m->cache_mu); return -1; }
-        c = malloc(sizeof *c);
-        if (!c) { free(data); pthread_mutex_unlock(&m->cache_mu); errno = ENOMEM; return -1; }
-        c->key = key; c->data = data; c->len = len;
-        c->hnext = *slot; *slot = c;
-        c->lprev = NULL; c->lnext = m->lru_head;
-        if (m->lru_head) m->lru_head->lprev = c;
-        m->lru_head = c;
-        if (!m->lru_tail) m->lru_tail = c;
-        m->cache_bytes += len;
-        while (m->cache_bytes > m->cache_cap && m->lru_tail && m->lru_tail != c) {
-            cent_t *victim = m->lru_tail;
-            m->lru_tail = victim->lprev;
-            if (m->lru_tail) m->lru_tail->lnext = NULL; else m->lru_head = NULL;
-            cent_t **vs = &m->buckets[(victim->key ^ victim->key >> 23) % 4096];
-            while (*vs && *vs != victim) vs = &(*vs)->hnext;
-            if (*vs) *vs = victim->hnext;
-            m->cache_bytes -= victim->len;
-            free(victim->data); free(victim);
-        }
+        pthread_mutex_unlock(&m->cache_mu);
     }
+    // Copy out under the lock: another thread's eviction must not free the
+    // block mid-copy. (The entry found above may have been evicted since;
+    // re-find it, and if it is gone the read simply retries through the fill
+    // path by recursing once -- bounded, because the retry inserts it as MRU.)
+    pthread_mutex_lock(&m->cache_mu);
+    c = cache_find(m, key);
+    if (!c) { pthread_mutex_unlock(&m->cache_mu); return cache_read(m, key, off_in_block, buf, n, fill, ctx); }
+    cache_touch(m, c);
     if (off_in_block >= c->len) { pthread_mutex_unlock(&m->cache_mu); errno = EIO; return -1; }
     if (n > c->len - off_in_block) n = c->len - off_in_block;
     memcpy(buf, c->data + off_in_block, n);
@@ -767,33 +803,93 @@ static int fill_ncz_block(dm_mount *m, void *vctx, uint8_t **out, uint32_t *len)
 }
 // Read plaintext of one section at an absolute NCA offset. The caller has
 // bounds-checked against the section; short only on a real I/O failure (-1).
+static int section_block_read(dm_mount *m, nca_t *nca, int sec_idx, uint64_t at,
+                              void *buf, size_t n) {
+    int got;
+    if (nca->is_ncz && at >= NCZ_HEAD) {
+        uint32_t block = (uint32_t)((at - NCZ_HEAD) / nca->ncz_block_size);
+        uint32_t in = (uint32_t)((at - NCZ_HEAD) % nca->ncz_block_size);
+        size_t take = nca->ncz_block_size - in; if (take > n) take = n;
+        ncz_fill_ctx ctx = {nca, block};
+        uint64_t key = (uint64_t)nca->uid << 40 | 0xFEull << 32 | block;
+        got = cache_read(m, key, in, buf, take, fill_ncz_block, &ctx);
+    } else {
+        uint64_t block_off = at & ~(uint64_t)(CACHE_BLOCK - 1);
+        uint32_t in = (uint32_t)(at - block_off);
+        size_t take = CACHE_BLOCK - in; if (take > n) take = n;
+        if (nca->is_ncz && at + take > NCZ_HEAD) take = (size_t)(NCZ_HEAD - at);
+        plain_fill_ctx ctx = {nca, sec_idx, block_off, NULL};
+        uint64_t key = (uint64_t)nca->uid << 40 | (uint64_t)sec_idx << 32 | (uint32_t)(block_off / CACHE_BLOCK);
+        got = cache_read(m, key, in, buf, take, fill_plain_block, &ctx);
+    }
+    return got;
+}
+// Sistema Dual Fase 3: the prefetch thread. It fills the blocks after a proven
+// sequential read into the same LRU cache (ordinary entries: evictable, and a
+// later game read of one is a hit). One job at a time, the latest wins; the
+// thermal governor is re-checked between blocks and stops the job at SEVERE+.
+// It never reads for the game and never delays it: fills run outside cache_mu.
+static void *prefetch_main(void *arg) {
+    dm_mount *m = arg;
+    pthread_setname_np(pthread_self(), "mount prefetch");
+    for (;;) {
+        pthread_mutex_lock(&m->pf_mu);
+        while (!m->pf_queued && !m->pf_stop) pthread_cond_wait(&m->pf_cv, &m->pf_mu);
+        if (m->pf_stop) { pthread_mutex_unlock(&m->pf_mu); return NULL; }
+        nca_t *nca = m->pf_job.nca; int sec = m->pf_job.sec;
+        uint64_t at = m->pf_job.next_off; int blocks = m->pf_job.blocks;
+        m->pf_queued = 0;
+        pthread_mutex_unlock(&m->pf_mu);
+        section_t *section = &nca->sec[sec];
+        for (int i = 0; i < blocks; i++) {
+            if (!dm_background_allowed(dm_thermal_status())) break;
+            pthread_mutex_lock(&m->pf_mu); int stop = m->pf_stop; pthread_mutex_unlock(&m->pf_mu);
+            if (stop) return NULL;
+            if (at >= section->end || at >= nca->nca_size) break;
+            uint8_t byte;
+            if (section_block_read(m, nca, sec, at, &byte, 1) <= 0) break;
+            m->cache_prefetched++;
+            uint64_t step = nca->is_ncz && at >= NCZ_HEAD ? nca->ncz_block_size : CACHE_BLOCK;
+            at = (at / step + 1) * step;
+            if (nca->is_ncz && at < NCZ_HEAD && at + CACHE_BLOCK > NCZ_HEAD) at = NCZ_HEAD;
+        }
+    }
+}
+static void prefetch_queue(dm_mount *m, nca_t *nca, int sec_idx, uint64_t end_off, long run) {
+    const char *e = getenv("DM_MOUNT_PREFETCH");
+    int on = !(e && !strcmp(e, "0"));
+    int blocks = dm_prefetch_blocks(dm_thermal_status(), on, run);
+    if (!blocks) return;
+    pthread_mutex_lock(&m->pf_mu);
+    if (!m->pf_started && !m->pf_stop) {
+        if (!pthread_create(&m->pf_thread, NULL, prefetch_main, m)) m->pf_started = 1;
+    }
+    if (m->pf_started) {
+        m->pf_job.nca = nca; m->pf_job.sec = sec_idx;
+        m->pf_job.next_off = end_off; m->pf_job.blocks = blocks;
+        m->pf_queued = 1;
+        pthread_cond_signal(&m->pf_cv);
+    }
+    pthread_mutex_unlock(&m->pf_mu);
+}
 static ssize_t section_read(dm_mount *m, nca_t *nca, int sec_idx, uint64_t abs_off, void *buf, size_t n) {
     uint8_t *p = buf; size_t done = 0;
     while (done < n) {
-        uint64_t at = abs_off + done;
-        int got;
-        if (nca->is_ncz && at >= NCZ_HEAD) {
-            uint32_t block = (uint32_t)((at - NCZ_HEAD) / nca->ncz_block_size);
-            uint32_t in = (uint32_t)((at - NCZ_HEAD) % nca->ncz_block_size);
-            size_t take = nca->ncz_block_size - in; if (take > n - done) take = n - done;
-            ncz_fill_ctx ctx = {nca, block};
-            uint64_t key = (uint64_t)nca->uid << 40 | 0xFEull << 32 | block;
-            got = cache_read(m, key, in, p + done, take, fill_ncz_block, &ctx);
-        } else {
-            uint64_t block_off = at & ~(uint64_t)(CACHE_BLOCK - 1);
-            uint32_t in = (uint32_t)(at - block_off);
-            size_t take = CACHE_BLOCK - in; if (take > n - done) take = n - done;
-            if (nca->is_ncz && at + take > NCZ_HEAD) take = (size_t)(NCZ_HEAD - at);
-            plain_fill_ctx ctx = {nca, sec_idx, block_off, NULL};
-            uint64_t key = (uint64_t)nca->uid << 40 | (uint64_t)sec_idx << 32 | (uint32_t)(block_off / CACHE_BLOCK);
-            got = cache_read(m, key, in, p + done, take, fill_plain_block, &ctx);
-        }
+        int got = section_block_read(m, nca, sec_idx, abs_off + done, p + done, n - done);
         if (got <= 0) return -1;
         done += (size_t)got;
     }
+    // Sequential-run detection: a read starting where the last one ended, in
+    // the same section, extends the run; anything else restarts it. The
+    // prefetch window itself is dm_perf_policy.h's decision.
+    pthread_mutex_lock(&m->pf_mu);
+    long run = (m->seq_nca == nca && m->seq_sec == sec_idx && m->seq_end == abs_off)
+               ? m->seq_run + 1 : 1;
+    m->seq_nca = nca; m->seq_sec = sec_idx; m->seq_end = abs_off + n; m->seq_run = run;
+    pthread_mutex_unlock(&m->pf_mu);
+    prefetch_queue(m, nca, sec_idx, abs_off + n, run);
     return (ssize_t)done;
 }
-
 
 // Read a layer's RomFS section at a section-relative (virtual, for BKTR)
 // offset. Plain layers are one physical section read; a BKTR layer walks
@@ -1574,7 +1670,7 @@ void dm_mount_info(const dm_mount *m, char *buf, size_t n) {
         snprintf(aoc + strlen(aoc), sizeof aoc - strlen(aoc), "%s%d", i ? "," : "", m->aoc[i].index);
     snprintf(buf, n,
              "mount: title %016llX from %s%s, RomFS %llu files in %llu dirs%s, ExeFS %d modules%s, "
-             "block cache %llu MB (hits %llu, misses %llu); DLC mounted {%s}, %d control, %d other NCA(s) catalogued",
+             "block cache %llu MB (hits %llu, misses %llu, prefetched %llu); DLC mounted {%s}, %d control, %d other NCA(s) catalogued",
              (unsigned long long)m->program->title_id, m->dumps[m->program->dump].path,
              m->has_update ? " + update" : "",
              (unsigned long long)(rom ? rom->n_files : 0), (unsigned long long)(rom ? rom->n_dirs : 0),
@@ -1583,6 +1679,7 @@ void dm_mount_info(const dm_mount *m, char *buf, size_t n) {
              exe && m->update_layer && exe == m->update_layer ? " (update)" : "",
              (unsigned long long)(m->cache_cap >> 20),
              (unsigned long long)m->cache_hits, (unsigned long long)m->cache_misses,
+             (unsigned long long)m->cache_prefetched,
              aoc, control, other);
 }
 static void layer_free(layer_t *layer) {
@@ -1593,6 +1690,10 @@ static void layer_free(layer_t *layer) {
 }
 void dm_mount_close(dm_mount *m) {
     if (!m) return;
+    if (m->pf_started) {
+        pthread_mutex_lock(&m->pf_mu); m->pf_stop = 1; pthread_cond_signal(&m->pf_cv); pthread_mutex_unlock(&m->pf_mu);
+        pthread_join(m->pf_thread, NULL); m->pf_started = 0;
+    }
     for (int b = 0; b < 4096; b++) {
         cent_t *c = m->buckets[b];
         while (c) { cent_t *next = c->hnext; free(c->data); free(c); c = next; }
@@ -1661,11 +1762,24 @@ dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *k
     dm_mount *m = calloc(1, sizeof *m);
     if (!m) { fail(err, errn, ENOMEM, "mount: out of memory"); return NULL; }
     pthread_mutex_init(&m->cache_mu, NULL);
+    pthread_mutex_init(&m->pf_mu, NULL);
+    pthread_cond_init(&m->pf_cv, NULL);
+    // Sistema Dual Fase 3: DM_MOUNT_BLOCK_CACHE_MB explicit wins; unset, the cap
+    // scales with the free RAM (MemAvailable) -- 32 MB when little is free or it
+    // cannot be read, 64-96 MB when there is room (dm_perf_policy.h).
     const char *cache_env = getenv("DM_MOUNT_BLOCK_CACHE_MB");
-    long cache_mb = cache_env ? atol(cache_env) : 32;
-    if (cache_mb < 1) cache_mb = 1;
-    if (cache_mb > 512) cache_mb = 512;
+    long free_mb = -1;
+    FILE *meminfo = fopen("/proc/meminfo", "r");
+    if (meminfo) {
+        char line[128];
+        while (fgets(line, sizeof line, meminfo))
+            if (!strncmp(line, "MemAvailable:", 13)) { free_mb = atol(line + 13) / 1024; break; }
+        fclose(meminfo);
+    }
+    long cache_mb = dm_mount_cache_mb(cache_env ? atol(cache_env) : 0, free_mb);
     m->cache_cap = (uint64_t)cache_mb << 20;
+    mlog("mount: block cache %ld MB (%s)", cache_mb,
+         cache_env ? "DM_MOUNT_BLOCK_CACHE_MB" : "adaptive, from free RAM");
     m->dumps = calloc((size_t)ndumps, sizeof *m->dumps);
     if (!m->dumps) { fail(err, errn, ENOMEM, "mount: out of memory"); dm_mount_close(m); return NULL; }
     m->n_dumps = ndumps;
