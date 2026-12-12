@@ -105,7 +105,13 @@ def load_patches():
     tables, where = {'CUTS': {}, 'ALIAS_CUTS': {}, 'OBS': {}, 'FRAME_STEP': {}, 'STUBS': {}, 'MATCH_CUTS': {}, 'MATCH_FRAME_STEP': {}, 'MATCH_STUBS': {}, 'SDK_MATCH_CUTS': {}, 'SDK_MATCH_STUBS': {}, 'CAPABILITIES': {}}, {}
     # A profile's patches.py may import spv_post (the shader tools' module, dm/android/tools) for its SPIR-V patch: every profile's file is loaded here, so that folder is on the path
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../android/tools'))
+    # Sistema Dual Fase 2: DM_UNIVERSAL_LEARN=0 (la preparación universal con el aprendizaje apagado por el jugador) salta los
+    # parches del perfil seleccionado por DM_GAME, aunque el árbol los tenga; los de SDK y motor (SHARED) son de la capa y quedan.
+    learn_off = os.environ.get('DM_UNIVERSAL_LEARN') == '0'
+    selected = os.path.basename(os.environ.get('DM_GAME', '').rstrip('/'))
     for n, path in enumerate(PATCH_FILES + EXTRA_PATCH_FILES):
+        if learn_off and selected and os.path.basename(os.path.dirname(path)) == selected and os.path.basename(path) not in SHARED:
+            continue
         spec = importlib.util.spec_from_file_location(f'patches_{n}', path); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
         extra = path in EXTRA_PATCH_FILES
         assert not extra or not any(getattr(m, kind, None) for kind in tables if kind != 'CUTS'), f'{path}: DM_PATCHES_EXTRA files hold CUTS only'

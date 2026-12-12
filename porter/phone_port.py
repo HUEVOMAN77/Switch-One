@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from porter import pipeline
-from porter import auto_profile, config, datapack, driver_rules, dumps, fps_auto, fpslocker, install, memory, mount_cache, paths, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal
+from porter import auto_profile, config, datapack, driver_rules, dumps, fps_auto, fpslocker, install, memory, mount_cache, paths, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal, universal_learn
 from porter.pipeline import *   # deliberate: pipeline.py stays identical to upstream, so the fork imports it wholesale; the app mode's own constants shadow theirs below
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
@@ -253,6 +253,7 @@ class Options(pipeline.Options):
     romfs_zstd: bool = None            # pack the RomFS with zstd (porter/romfs_pack.py): None = the route's default (on for the universal route, the profile's android.tsv romfs row otherwise); True/False is the player's explicit choice and always wins
     mount_romfs: str = ''              # Modo Montaje Fases 4-6: the original base dump the host mounts rom from (DM_ROMFS_MOUNT + DM_MOUNT_KEYS in the pack's env.txt; Fase 6 adds the newest update and the DLC dumps of the same family to that list, the update's BKTR overlay over the base and DLC by aoc index); '' = the classic extracted folder. The first preparation still extracts once (modules, shaders, game.cfg come from it), then the extracted RomFS (and the extracted DLC, when mounted) is pruned and only the modules stay in cache (porter/mount_cache.py): no zstd RomFS copy, no RomFS in the pack, no extracted fallback folder
     fps_auto: bool = None              # Sistema Dual Fase 1: the automatic FPSLocker lift on the universal route (porter/fps_auto.py): None = automatic there, True = the player asked, False = the player said no and it always wins; the pack's own fps_target=0/30 also wins over the automatic choice
+    universal_learn: bool = None       # Sistema Dual Fase 2: learn from a tested profile on the universal route (porter/universal_learn.py): None = on when a profile for this title+build exists, False = the player said no and it always wins (universal_learn=0 in the pack's settings.txt says the same per game)
     universal: bool = False            # the universal layer: no profile, no porting stage -- the survey's deductions go into the pack's game.cfg, the host is the one universal libdmhost.so (build.py --universal), and the shaders are discovered in the game's own files and translated into the pack's bundle with no profile table (Fase 3; shaders() below). A profile in the repository is ignored on purpose: this path proves the game loads without it
 
 
@@ -864,6 +865,7 @@ class PhonePort(pipeline.Port):
         if graphics is None:
             say(f"[RED] {auto_profile.NO_GRAPHICS_REASON}: the universal pack is still made, so the run log shows how far the game "
                 f'loads and what it asks for (survey: {facts["survey"]})')
+        self.universal_learn_load(tid, facts)
         self.universal_adjustments_load(tid, d)
         text = (f'# Written by porter for a universal pack: no profile, the constants are deduced from the game files\nstatus\texperimental\n'
                 f'package\torg.nx2a.t{tid.lower()}\norientation\tlandscape\n')
@@ -873,6 +875,43 @@ class PhonePort(pipeline.Port):
         self.use_profile_dir(pdir, first=True)
         g = game.load(tid)
         return g, android_profile.AndroidProfile(g)
+
+    def universal_learn_load(self, tid, facts):
+        """Sistema Dual Fase 2: el perfil probado de este título+build, si lo
+        hay, enseña a la preparación universal (porter/universal_learn.py).
+        El perfil sale del árbol (dm/games, escritorio) o de la capa que el
+        jugador importó (teléfono: la app no lleva perfiles); si aprende, el
+        importado se copia a dm/games como en la ruta clásica, para que el
+        rewriter (patch_nso.py, DM_GAME ya nombra el título) aplique sus
+        MATCH_* y sus parches por build ID por el camino de siempre. Si el
+        jugador lo apagó, no se copia nada y el rewriter recibe
+        DM_UNIVERSAL_LEARN=0 para saltar también los parches que el árbol
+        tenga. Sin perfil no cambia nada."""
+        self.learned = None
+        self.learn_applies = False
+        self.learn_stamp_fp = ''
+        self.learn_choice = None
+        module_builds = {m: f.get('bid', '') for m, f in facts['F'].get('mods', {}).items()}
+        profile_dir = DM / 'games' / tid
+        if not (profile_dir / 'game.tsv').is_file():
+            profile_dir = profiles_layer.layer_profile(tid)
+        try:
+            learned = universal_learn.load(profile_dir, tid, module_builds)
+        except OSError as e:
+            say(f'[RED] no pude leer el perfil de {tid} para aprender de él ({e}): la preparación universal sigue sin perfil')
+            learned = None
+        pack_choice = universal_learn.find_pack_choice(
+            self.pack_dir_root() if self.o.app else self.o.out, tid)
+        choice = getattr(self.o, 'universal_learn', None)
+        self.learn_choice = choice if choice is not None else pack_choice
+        applies, why = universal_learn.decide(choice, pack_choice, learned)
+        self.learned, self.learn_applies = learned, applies
+        self.learn_stamp_fp = universal_learn.stamp_fingerprint(learned, applies)
+        if learned is not None:
+            self.env['DM_UNIVERSAL_LEARN'] = '1' if applies else '0'
+            say(f'universal: {why}' if applies else f'universal: no aprendo del perfil {learned.name} ({tid}): {why}')
+        if applies:
+            self.sync_profile(tid)   # el importado a dm/games: patch_nso.py solo busca patches.py ahí
 
     def universal_adjustments_load(self, tid, scratch):
         """Fase 5: the one-line exceptions this game proved it needs (porter/universal_exceptions.tsv) plus the
@@ -895,6 +934,11 @@ class PhonePort(pipeline.Port):
             pass
         except (OSError, ValueError) as e:
             say(f'[RED] recovery lines not read ({self.universal_recovery_file}: {e}): this pack carries none of them')
+        if getattr(self, 'learn_applies', False) and self.learned is not None:
+            # Fase 2: lo aprendido va primero; excepción y recuperación van
+            # después y ganan en apply_adjustments (usuario > excepción >
+            # perfil > default universal).
+            adjustments = list(self.learned.adjustments) + adjustments
         self.universal_adjustments = adjustments
         for adj in adjustments:
             say(f'universal {adj.describe()}')
@@ -909,6 +953,10 @@ class PhonePort(pipeline.Port):
         recovery rows (a later row for the same switch replaces the earlier, never two rows)."""
         _, env, _, _ = universal.apply_adjustments({}, getattr(self, 'universal_adjustments', []))
         rows = list(universal.ENV_ROWS)
+        if getattr(self, 'learned', None) is not None:
+            # Fase 2: el pack dice si aprendió del perfil; el host lo nombra
+            # en el registro y apagarlo aquí vale desde la próxima preparación.
+            rows.append(f"DM_UNIVERSAL_LEARN={1 if self.learn_applies else 0}")
         for row in env:
             rows = [r for r in rows if r.split('=', 1)[0] != row.split('=', 1)[0]] + [row]
         return rows
@@ -922,6 +970,13 @@ class PhonePort(pipeline.Port):
         mount_dumps, _ = mount_request(getattr(o, 'mount_romfs', ''), self.fam)
         if mount_dumps and o.app and o.universal and not o.alias_headroom:
             self.mount_light = mount_light_stamp(self.work, mount_dumps, g.id, self.pkg_ver)
+            if self.mount_light and self.mount_light.get('learn_fingerprint', '') != getattr(self, 'learn_stamp_fp', ''):
+                # Sistema Dual Fase 2: los módulos en caché se reescribieron
+                # con otro aprendizaje (perfil cambiado, recién aprendido o
+                # apagado): reusarlos dejaría parches viejos o perdería los
+                # nuevos. Una preparación completa y el sello nuevo manda.
+                say('Modo Montaje: el perfil del que aprende la preparación cambió desde los módulos en caché; esta preparación es completa, para reescribir los módulos con el aprendizaje de hoy')
+                self.mount_light = None
             if self.mount_light and 'fps_build' not in self.mount_light and self.fps_wanted():
                 # Sistema Dual Fase 1: the cached modules predate the automatic FPSLocker lift, so
                 # nobody recorded whether they carry its MASTER_WRITE cuts. Reusing them could apply
@@ -1074,6 +1129,19 @@ class PhonePort(pipeline.Port):
             return
         if self.o.universal:
             say(f'60 fps: {why}')
+            learned = getattr(self, 'learned', None) if getattr(self, 'learn_applies', False) else None
+            exception_cap = any(a.source != 'profile' and a.kind == 'cfg' and a.key == 'fps_target'
+                                for a in getattr(self, 'universal_adjustments', []))
+            if learned is not None and not exception_cap and (learned.fps_ceiling or learned.fps_target):
+                # Fase 2: el cap que el perfil ya conoce manda sobre buscar
+                # en el warehouse, como en la ruta clásica (pipeline
+                # fps_unlock): techo de 30 levantado o fps_target a 60.
+                self.fps_env = ['DM_FPS_CEILING=0'] if learned.fps_ceiling else ['DM_FPS_TARGET=60']
+                self.fps_files = {}
+                self.env.pop('DM_PATCHES_EXTRA', None)
+                self.fps_build, self.fps_cuts = '', False
+                say(f'60 fps: el cap del perfil {learned.name} ({"fps_ceiling" if learned.fps_ceiling else "fps_target"}), a 60; no busco en FPSLocker-Warehouse')
+                return
         was_fps60 = self.o.fps60
         self.o.fps60 = True   # the pipeline's stage, reused whole; the choice was made above
         try:
@@ -1738,7 +1806,10 @@ class PhonePort(pipeline.Port):
                              + ([f'DM_VK_DRIVER={driver_lib_name(self.o.vulkan_driver)}'] if self.o.vulkan_driver else [])
                              + ([self.driver_auto] if getattr(self, 'driver_auto', None) else []),   # Sistema Dual Fase 1: the auto-driver request; the app acts on it, a manual driver row wins
                              settings={**(TOUCH_SETTINGS if self.o.touch else {}),
-                                       **({'fps_target': str(self.pack_fps_target)} if getattr(self, 'pack_fps_target', None) is not None else {})} or None,
+                                       **({'fps_target': str(self.pack_fps_target)} if getattr(self, 'pack_fps_target', None) is not None else {}),
+                                       **({'universal_learn': '1' if self.learn_applies else '0'}
+                                          if getattr(self, 'o', None) is not None and getattr(self.o, 'universal', False)
+                                          and getattr(self, 'learned', None) is not None else {})} or None,
                              files=files, text=self.lists(), icon=icon, drivers=drivers, profile_h=getattr(self, 'profile_h', None),
                              exe=host if on_linux() else None,   # the launcher's line: the manifest names the ELF the launcher runs
                              pack_base=str(dst) if self.o.app else None,   # the app's mode: the pack lives in the app's own folder, not in the app's files folder
@@ -1768,6 +1839,10 @@ class PhonePort(pipeline.Port):
                 # Sistema Dual Fase 1: whether the cached rewritten modules carry the
                 # FPSLocker config's code cuts, and for which build ('' = none applied)
                 'fps_build': getattr(self, 'fps_build', ''), 'fps_cuts': bool(getattr(self, 'fps_cuts', False)),
+                # Sistema Dual Fase 2: la huella de lo aprendido del perfil;
+                # si el perfil cambia, la próxima preparación montada es
+                # completa (extract) en vez de reusar módulos viejos.
+                'learn_fingerprint': getattr(self, 'learn_stamp_fp', ''),
             })
             say(f'Modo Montaje: extracted RomFS{" and DLC" if aoc_mounted else ""} pruned, {freed / 2**30:.2f} GB freed; only the modules, '
                 f'game.cfg, the shader bundle and the caches stay on disk (mount-cache.json in {self.work})')

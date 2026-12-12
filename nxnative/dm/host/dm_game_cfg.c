@@ -237,6 +237,12 @@ void dm_game_cfg_load(const char *pack_root) {
     }
     LOG("game.cfg: %d keys applied%s, %d refused; the rest keep the compiled defaults", applied,
         dm_cfg.universal ? " (universal pack: no profile, the constants come from this file)" : "", refused);
+    if (dm_cfg.universal) {
+        // Sistema Dual Fase 2: el pack dice si la preparación aprendió del perfil probado; apagarlo vale desde la
+        // próxima preparación (los parches ya están en los módulos), aquí solo se nombra en el registro.
+        const char *learn = getenv("DM_UNIVERSAL_LEARN");
+        if (learn) LOG("game.cfg: universal learn %s (DM_UNIVERSAL_LEARN=%s)", learn[0] == '0' ? "off" : "on", learn);
+    }
     LOG("game.cfg: game %s (%s), program %016llx, modules", dm_cfg.id, dm_cfg.name,
         (unsigned long long)dm_cfg.program_id);
     for (int i = 0; i < dm_cfg.nmod; i++) LOG("game.cfg:   module %s", dm_cfg.modules[i]);

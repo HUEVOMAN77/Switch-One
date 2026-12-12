@@ -982,7 +982,13 @@ def patch_files(repo, exe_dir, mods):
     """The patch files that name one of the modules' builds (dm/tools/sdk_patches.py, dm/games/*/patches.py): patch_nso.py loads them all but applies only those of a module's
     build ID, so another game's patches do not change this game's rewrite"""
     ids = {build_id(exe_dir / m) for m in mods}
-    return [p for p in [repo / 'dm/tools/sdk_patches.py'] + sorted((repo / 'dm/games').glob('*/patches.py')) if any(i in p.read_text(errors='replace') for i in ids)]
+    # Sistema Dual Fase 2: engine_patches.py también se carga siempre, y el perfil seleccionado por DM_GAME aporta
+    # reglas MATCH_* aunque ningún build presente aparezca en su texto; sin ellos en la clave, un perfil cambiado
+    # reusaba módulos reescritos con el aprendizaje viejo.
+    selected = os.path.basename(env_profile.rstrip('/')) if (env_profile := os.environ.get('DM_GAME', '')) else ''
+    files = [repo / 'dm/tools/sdk_patches.py', repo / 'dm/tools/engine_patches.py'] + sorted((repo / 'dm/games').glob('*/patches.py'))
+    return [p for p in files if p.is_file() and (p.parent.name == selected or p.name in ('sdk_patches.py', 'engine_patches.py')
+            or any(i in p.read_text(errors='replace') for i in ids))]
 
 
 def collect_nros(py, repo, romfs, dst, env, logs, online_sdk=False):
@@ -1028,7 +1034,7 @@ def rewrite(py, repo, exe_dir, out, env, logs, g):
         PROG.say(f'[RED] {local_patches} is not loaded automatically from an external profile. Register these build-specific patches in a dm/games profile before rebuilding. '
                  'This rewrite does not apply that file.')
     key = fingerprint(('files', [repo / 'dm/tools' / f for f in ('patch_nso.py', 'nso_code.py', 'nso_asm.py')] + patch_files(repo, exe_dir, mods) + extra + list(src.values()) + ([manifest] if manifest.is_file() else [])), names, capstone.__version__,
-                      {k: env.get(k) for k in ('DM_PATCH_FRONT',)})
+                      {k: env[k] for k in ('DM_PATCH_FRONT', 'DM_UNIVERSAL_LEARN') if k in env})
     if all((out / f'{m}.patched.bin').is_file() for m in names) and reused(kf, key) is not None:
         PROG.end(f'{", ".join(mods)}{f" and {len(nros)} NROs" if nros else ""}, reused (inputs unchanged)'); return
     tmp = out.with_name(out.name + '.partial'); rmtree(tmp); tmp.mkdir(parents=True); logs.mkdir(parents=True, exist_ok=True)

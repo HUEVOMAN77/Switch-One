@@ -57,6 +57,11 @@ def _parser():
                           help='60 fps automatically (Sistema Dual Fase 1): on the universal route this is already the default -- the FPSLocker-Warehouse config of the exact main build is fetched and applied whole, or refused whole when the host cannot apply it; this flag asks for it by name')
     fps_auto.add_argument('--no-fps-auto', action='store_false', dest='fps_auto',
                           help="never lift the frame limit automatically: the game runs at its own rate (the player's explicit off, it always wins; fps_target=0 in the pack's settings.txt says the same per game)")
+    learn = po.add_mutually_exclusive_group()
+    learn.add_argument('--universal-learn', action='store_true', default=None, dest='universal_learn',
+                       help='learn from the tested profile of this game on the universal route (Sistema Dual Fase 2): this is already the default when a profile for the title and build exists -- its patches go through the rewriter as in a profile port, and its env rows and behaviour constants travel below the one-line exceptions; this flag asks for it by name and beats universal_learn=0 in the pack settings.txt')
+    learn.add_argument('--no-universal-learn', action='store_false', dest='universal_learn',
+                       help="never learn from the profile on the universal route: the pure universal preparation, no profile patches, rows or constants (the player's explicit off, it always wins and is written back as universal_learn=0 in the pack's settings.txt)")
     po.add_argument('--touch', action='store_true',
                     help='a game played by touch: the on-screen gamepad starts hidden, so every touch but the menu button\'s goes to the game (the pause menu shows it again; '
                          'the first launch\'s default: the app keeps the player\'s own settings)')
