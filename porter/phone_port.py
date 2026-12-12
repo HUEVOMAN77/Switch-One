@@ -251,6 +251,7 @@ class Options(pipeline.Options):
     texture_transcode: bool = False    # transcode BC textures instead of decoding them on the CPU: the pack asks the host (DM_VK_TEX_TRANSCODE=1 in env.txt) and the host picks the destination per format from the ACTIVE driver's features at run time (BC7 and BC6H to ASTC, BC1-BC5 to ETC2 or EAC; BC1 with alpha and signed BC4/BC5 still decode on the CPU). Only a game that renders with NVN can use it; an OpenGL game uses the device's own driver for its textures. The host transcodes since the transcode mission (Fases 1-4), with an on-disk cache since Fase 4
     vulkan_driver_dir: Path = None     # a folder of arm64 Vulkan drivers: the pack carries them all and the game's configuration panel lets the player pick one
     romfs_zstd: bool = None            # pack the RomFS with zstd (porter/romfs_pack.py): None = the route's default (on for the universal route, the profile's android.tsv romfs row otherwise); True/False is the player's explicit choice and always wins
+    mount_romfs: str = ''              # Modo Montaje Fase 4: the original base dump the host mounts rom from (DM_ROMFS_MOUNT + DM_MOUNT_KEYS in the pack's env.txt); '' = the classic extracted folder. The preparation still extracts (modules, shaders, game.cfg come from it, and the folder stays the mount's fallback), but no zstd RomFS copy is made and the pack carries no RomFS
     universal: bool = False            # the universal layer: no profile, no porting stage -- the survey's deductions go into the pack's game.cfg, the host is the one universal libdmhost.so (build.py --universal), and the shaders are discovered in the game's own files and translated into the pack's bundle with no profile table (Fase 3; shaders() below). A profile in the repository is ignored on purpose: this path proves the game loads without it
 
 
@@ -277,6 +278,29 @@ def survey_graphics(F):
         return graphics if graphics in android_profile.GRAPHICS else None
     except Exception:
         return None
+
+
+def mount_request(dump, fam):
+    """Modo Montaje Fase 4: whether this port may mount rom from `dump`, as
+    (dump Path or None, reason). The mount serves the base program's RomFS
+    only (the update overlay is a later phase), so a port that packs an
+    update -- its modules and merged RomFS are the update's -- must not
+    mount the base under them: it stays classic and the reason says why.
+    DLC is fine beside a mount: it is served from its own aoc/ folder as
+    always. The dump must be the very base file this port packed from."""
+    if not dump:
+        return None, ''
+    dump = Path(dump).expanduser()
+    if not dump.is_file():
+        return None, f'the dump to mount is not there: {dump}'
+    if fam.get('updates'):
+        return None, ('this game has an update and the mount still reads only the base game '
+                      '(the update overlay is a later phase), so mounting would serve the base '
+                      'RomFS under the update modules')
+    base = fam.get('base')
+    if base is None or Path(base).resolve() != dump.resolve():
+        return None, f'the dump to mount is not the base file this port packed from ({base})'
+    return dump.resolve(), ''
 
 
 class PhonePort(pipeline.Port):
@@ -515,6 +539,8 @@ class PhonePort(pipeline.Port):
         superset of the first, since the texture request needs the graphics check
         and the 60 fps rows need fps_unlock()."""
         rows = list(self.ap.env)
+        mount_dump, _ = mount_request(getattr(self.o, 'mount_romfs', ''), getattr(self, 'fam', {}))
+        if mount_dump: rows += [f'DM_ROMFS_MOUNT={mount_dump}', f'DM_MOUNT_KEYS={self.o.keys}']   # Modo Montaje: checked early like every other env row
         if getattr(self.o, 'universal', False): rows += self.universal_env()   # Fase 4 movie fast path + Fase 5 exception/recovery rows
         rows += getattr(self, 'fps_env', [])
         if self.o.texture_transcode and getattr(self, 'gl', None) is False: rows.append('DM_VK_TEX_TRANSCODE=1')
@@ -1432,7 +1458,14 @@ class PhonePort(pipeline.Port):
         files = {**self.fps_files, **font_files}
         host = icon = None; drivers = []
         romfs, romfs_at, zenv = self.game / 'RomFS', None, []
-        if romfs_pack.wanted(getattr(self.o, 'romfs_zstd', None), getattr(self.o, 'universal', False), getattr(self.ap, 'romfs_zstd', False)) and romfs.is_dir():   # packed copies of the files that compress, made once into the build folder; the rest stay links to the extraction (mount mode Fase 1: the universal route packs by default, --no-romfs-zstd turns it off)
+        mount_dump, mount_why = mount_request(getattr(self.o, 'mount_romfs', ''), self.fam)
+        if getattr(self.o, 'mount_romfs', '') and not mount_dump:
+            say(f'[RED] Modo Montaje: rom will not be mounted: {mount_why}; the pack is the classic one (the extracted RomFS folder serves rom)')
+        if mount_dump:
+            say(f'Modo Montaje: rom will be read from the original dump {mount_dump} (DM_ROMFS_MOUNT in env.txt, with your prod.keys named in DM_MOUNT_KEYS); '
+                'no zstd RomFS copy is made and the pack carries no RomFS. The extracted folder stays as the fallback if the dump cannot be mounted, '
+                'so do not delete or move the original dump')
+        if not mount_dump and romfs_pack.wanted(getattr(self.o, 'romfs_zstd', None), getattr(self.o, 'universal', False), getattr(self.ap, 'romfs_zstd', False)) and romfs.is_dir():   # packed copies of the files that compress, made once into the build folder; the rest stay links to the extraction (mount mode Fase 1: the universal route packs by default, --no-romfs-zstd turns it off)
             PROG.set(step='compressing the RomFS', done=0, total=1, unit='B')
             nf, npk, raw, out = romfs_pack.pack_tree(romfs, self.aw / 'romfs_zstd' / self.pkg_ver, self.o.jobs, progress=lambda d, t: PROG.set(step='compressing the RomFS', done=d, total=t, unit='B'))
             say(f'RomFS compressed: {npk:,} of {nf:,} files packed, {raw / 2**30:.1f} GB -> {out / 2**30:.1f} GB on the device')
@@ -1503,6 +1536,7 @@ class PhonePort(pipeline.Port):
                 raise BuildError(str(e)) from e
             say('game.cfg: the deduced constants travel in the pack (no profile); the host logs each one it applies')
         man = datapack.build(dst, profile=self.ap, version=self.pkg_ver, display=self.display, patched=self.patched, romfs=romfs, romfs_at=romfs_at, shaders=self.dmsv,
+                             romfs_mount=str(mount_dump) if mount_dump else None, mount_keys=str(self.o.keys) if mount_dump else None,
                              game_cfg=game_cfg,
                              aoc=self.aoc, sysdata=self.sysdata, language=self.lang, languages=getattr(self, 'languages', ()), package=self.package, env=(self.universal_env() if self.o.universal else []) + self.fps_env + font_env + zenv + self.texture_env() + (['DM_VK_MT_REPLAY=1'] if self.o.mt_replay else [])                             + (['DM_MENU_BUTTON=0'] if self.o.no_menu_button else [])
                              + ([f'DM_VK_DRIVER={driver_lib_name(self.o.vulkan_driver)}'] if self.o.vulkan_driver else []), settings=TOUCH_SETTINGS if self.o.touch else None,
