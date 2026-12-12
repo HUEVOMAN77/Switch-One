@@ -12,7 +12,8 @@ void probe_install(void); void hid_keys_init(void); void stubs_report(void); voi
 typedef void (*fn0)(void); typedef void (*fn2)(uint64_t, uint64_t); typedef void (*fnp)(void *);
 static void *req(const char *n){ void *p=guest_sym(n); if(!p) die("missing symbol %s", n); return p; }
 // The crash dump: guest thread state, and the stubs the game actually called -- a crash after a missing service names it in the same log
-static void crash_dump(void) { void svc_thread_dump(void); svc_thread_dump(); stubs_called_report("crash"); }
+static void crash_dump(void) { void svc_thread_dump(void); svc_thread_dump(); stubs_called_report("crash");
+    { void dm_run_summary_write(const char *) __attribute__((weak)); if (dm_run_summary_write) dm_run_summary_write("crashed"); } }   // Fase 0: the run's summary, closed as a crash
 
 // Game arguments: argv[0] is fixed to "game", and whatever follows "--" is appended as is (on a real device nn::init takes them from the process argument area and hands them to the SDK through SetHostArgc/Argv)
 static char *g_argv[64] = {"game"}; static int g_argc = 1;
@@ -40,6 +41,7 @@ static void guest_main(void) {
     LOG(">>> nnMain"); ((fn0)req("nnMain"))();
     LOG("nnMain returned");
     stubs_called_report("nnMain returned");   // what the game called that the layer does not implement yet (hle.c)
+    { void dm_run_summary_write(const char *) __attribute__((weak)); if (dm_run_summary_write) dm_run_summary_write("exited"); }   // Fase 0: the run's summary, closed clean
 }
 
 struct dm_flags g_flag;
@@ -176,6 +178,7 @@ static void host_preload(int argc, char **argv) {
     hid_keys_init();   // DM_KEYS scripted input
     uint64_t tb = now_ns();
     stubs_report();
+    { void dm_run_summary_write(const char *) __attribute__((weak)); if (dm_run_summary_write) dm_run_summary_write("running"); }   // Fase 0: every run leaves a summary from the start (a menu exit kills the process with no goodbye)
     if (g_flag.bootprof) LOG("① breakdown (after loading): probes / keys %.1f ms, stub report %.1f ms", (tb - ta) / 1e6, (now_ns() - tb) / 1e6);
     { void loader_hash_log(void); loader_hash_log(); }   // DM_LOADHASH=1: address-independent hash of the load result (loader.c)
     { void dm_ue_malloc_install(void); dm_ue_malloc_install(); }   // Unreal's allocator on a host malloc zone, for the builds whose constructor call is cut (hle_uemalloc.c)

@@ -2192,6 +2192,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     if (!im) { no_img++; return present_enqueue(NULL, NULL, n, period, ready_ns); }
     if (im->layout != VK_IMAGE_LAYOUT_GENERAL) { undrawn++; return present_enqueue(NULL, NULL, n, period, ready_ns); }   // never drawn into: nothing to show yet
     shown++; atomic_fetch_add(&g_fps_frames, 1); fg_note();
+    { void dm_run_frame(void) __attribute__((weak)); if (dm_run_frame) dm_run_frame(); }   // Fase 0 telemetry: one presented frame
     if (shot_wanted(n)) shot(im, n);
     { void vk_pass_dump_poll(uint64_t done); uint64_t vk_fence_done(void); vk_pass_dump_poll(vk_fence_done()); void vk_pass_frame(void); vk_pass_frame(); void vk_tex_sweep(void); vk_tex_sweep(); }
     if (n % 1800 == 0) {   // every ~30 s: the pipeline cache to disk on a thread of its own (an Android app can be killed without any exit path)
@@ -2235,6 +2236,7 @@ uint64_t vk_present_vkimg(vkimg_t *im, double period) {
     { int disp = V.has_dtiming && dm_front_window() && (n <= 240 || g_pres_recorded); struct timespec ts; if (!disp) clock_gettime(CLOCK_MONOTONIC, &ts);
       present_time_begin(n, disp ? 0 : (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec, 0); }
     atomic_fetch_add(&g_fps_frames, 1); fg_note();
+    { void dm_run_frame(void) __attribute__((weak)); if (dm_run_frame) dm_run_frame(); }   // Fase 0 telemetry: one presented frame
     if (shot_wanted(n) && im->layout == VK_IMAGE_LAYOUT_GENERAL) shot(im, n);
     return present_enqueue(im, NULL, n, period, 0);
 }

@@ -229,6 +229,7 @@ DM_RT_COMP	int		debug	?	hle_nvn.c	−1 = auto
 DM_RUMBLE	int		debug,ios	?	haptics_apple.m	
 DM_RUMBLE_GAIN	float		debug,ios	?	haptics_apple.m	
 DM_RUMBLE_LOG	str		debug	?	hle_hid.c	Count input values before deduplicating motors, including partially routed batches.
+DM_RUN_SUMMARY	bool	1	app	start	host/dm_run_summary.c	KYVREN Sistema Dual Fase 0: write run-summary.json in the data pack (per-run telemetry: device, driver, fps, thermal/RAM peaks, stubs called, missing imports; docs/SISTEMA_DUAL.md); 0 = off
 DM_SAVE	str		app	?	saves_android.c nvn_mtl.m hle_fs.c	the save folder (the Android front end sets it)
 DM_SCREEN_MATCH	str		debug,ios	?	front_mac.m	
 DM_SF_TRACE	str		debug	?	hle_sf.c	

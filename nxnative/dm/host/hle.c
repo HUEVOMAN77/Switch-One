@@ -124,6 +124,12 @@ void stubs_called_report(const char *why) {
     if (shown < called) LOG("stub called ...: and %u more (a universal pack's log names every one)", called - shown);
 }
 
+// The run summary's view of the stub table (dm_run_summary.c, Fase 0): the same names and call
+// counts stubs_called_report logs, structured. Read-only; safe from the crash dump hook.
+unsigned dm_stub_count(void) { return g_nstub; }
+const char *dm_stub_name(unsigned i) { return i < g_nstub ? g_stub_name[i] : ""; }
+unsigned dm_stub_calls(unsigned i) { return i < g_nstub ? atomic_load(&g_stub_calls[i]) : 0; }
+
 // ---------- Host gate dispatch ----------
 // The rewriter replaces every svc #n / mrs cntpct with a call to dm_gate; here we remember, by gate block return point (absolute address), what it originally was.
 // Lookup: open-addressing hash, one hit (it used to do module_of + a linear compare over 110 entries on every gate call, keyed by in-module offset, which would collide across modules).

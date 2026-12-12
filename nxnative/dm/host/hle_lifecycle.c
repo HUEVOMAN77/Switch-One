@@ -29,6 +29,7 @@ void dm_host_shutdown(const char *why) {
 #endif
     hlecount_flush();                               // DM_HLECOUNT: _exit does not run atexit, write a copy here
     stubs_called_report(why);
+    { void dm_run_summary_write(const char *) __attribute__((weak)); if (dm_run_summary_write) dm_run_summary_write("shutdown"); }   // Fase 0: the run's summary, closed by the graceful exit
     dm_audio_suspend(1);
     dm_gfx_suspend(1);
     LOG("graceful exit done (%.3f s)", (now_ns() - t0) / 1e9);

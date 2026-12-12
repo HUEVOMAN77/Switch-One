@@ -20,6 +20,12 @@ object GameLog {
     /** the app's own log of the runtime rebuild it did for this pack (the newest attempt) */
     const val REBUILD_FILE = "rebuild.log"
 
+    /** the run summary (Fase 0): what the host measured in the last run, beside the log */
+    const val SUMMARY_FILE = "run-summary.json"
+
+    /** the run before that (the host rotates it at every start, like the log) */
+    const val PREV_SUMMARY_FILE = "run-summary.prev.json"
+
     /** the log of the last run in that pack, or null when the game has never run */
     fun inPack(pack: File): File? = File(pack, FILE).takeIf { it.isFile }
 
@@ -46,6 +52,8 @@ object GameLog {
         inPack(pack)?.let { FILE to it },
         previousInPack(pack)?.let { PREV_FILE to it },
         rebuildInPack(pack)?.let { REBUILD_FILE to it },
+        File(pack, SUMMARY_FILE).takeIf { it.isFile }?.let { SUMMARY_FILE to it },
+        File(pack, PREV_SUMMARY_FILE).takeIf { it.isFile }?.let { PREV_SUMMARY_FILE to it },
     )
 
     /**

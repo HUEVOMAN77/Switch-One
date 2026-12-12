@@ -13,6 +13,19 @@
 
 module_t g_mod[MAX_MOD];
 int g_nmod;
+// The run summary's identity facts (dm_run_summary.c, Fase 0): main's build ID as loaded, the
+// display version that build reports (dm_cfg's table; NULL when the build is not in it -- the
+// universal host's table is the neutral default, so an unknown build says nothing, not a guess),
+// and the title ID (the shell's DM_GAME_ID wins over the compiled default, as in the log's first line).
+const char *dm_run_main_build(void) { const char *b = dm_main_build(); return *b ? b : NULL; }
+const char *dm_run_game_version(void) {
+    const char *b = dm_main_build();
+    if (!*b) return NULL;
+    for (int i = 0; i < dm_cfg.n_display_versions; i++)
+        if (!strncmp(dm_cfg.display_versions[i].build, b, strlen(b))) return dm_cfg.display_versions[i].ver;
+    return NULL;
+}
+const char *dm_run_title_id(void) { const char *e = getenv("DM_GAME_ID"); return e && *e ? e : dm_cfg.id; }
 // Stable module addresses live in g_mod; lookup order follows activation, including unload/reload.
 static module_t *g_loaded[MAX_MOD]; static int g_nloaded;
 static pthread_rwlock_t g_modules_mu = PTHREAD_RWLOCK_INITIALIZER;

@@ -151,6 +151,11 @@ static void driver_row(void) {
     else snprintf(g_vk_driver, sizeof g_vk_driver, "ID %04X %u.%u.%u", vid & 0xffff, d >> 22, d >> 12 & 0x3ff, d & 0xfff);
 }
 
+// The run summary's GPU/driver facts (dm_run_summary.c, Fase 0): what Vulkan actually loaded, in
+// the counter's own short naming. Empty before vk_init has named a device: the summary says null.
+const char *dm_run_gpu_name(void) { return V.props.deviceName[0] ? V.props.deviceName : NULL; }
+const char *dm_run_driver_name(void) { return V.props.deviceName[0] ? g_vk_driver : NULL; }
+
 void vk_init(void) {
     static int done; if (done) return; done = 1;
     // DM_VK_DRIVER=<library>: a Vulkan driver the APK carries (Mesa's Turnip for Adreno; porter --vulkan-driver), loaded through libadrenotools (BSD-2-Clause), which the
