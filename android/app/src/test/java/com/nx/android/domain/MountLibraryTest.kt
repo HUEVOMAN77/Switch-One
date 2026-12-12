@@ -1,0 +1,153 @@
+package com.nx.android.domain
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Modo Montaje, Fase 2: agrupación de la biblioteca de carpeta (base primero,
+ * update/DLC adjuntos), estado guardado y reubicación. Puro Kotlin: corre en
+ * la JVM, sin dumps reales (la identidad ya la leyó el porter).
+ */
+class MountLibraryTest {
+
+    private fun file(
+        path: String,
+        kind: String = "base",
+        titleId: String? = "0100000000AAA000",
+        appTitleId: String? = "0100000000AAA000",
+        name: String? = "Juego Sintético",
+        version: String? = "1.0.0",
+        icon: String? = "0100000000AAA000.jpg",
+        reason: String? = null,
+        titles: List<String> = emptyList(),
+    ) = MountFile(path, titleId, appTitleId, kind, name, version, icon, reason, titles)
+
+    @Test
+    fun `base update and dlc group into one entry, base first`() {
+        val dlc = file(
+            "/juegos/dlc.nsp", kind = "dlc", titleId = "0100000000AAB001",
+            name = null, version = null, icon = null,
+        )
+        val update = file(
+            "/juegos/Juego [0100000000AAA000][v131072].nsp", kind = "update",
+            titleId = "0100000000AAA800", version = "1.2.0",
+        )
+        val base = file("/juegos/Juego [0100000000AAA000][v0].nsp")
+
+        val entries = MountLibrary.group(listOf(dlc, update, base))
+
+        assertEquals(1, entries.size)
+        val entry = entries.single()
+        assertEquals(listOf(base, update, dlc), entry.files)
+        assertEquals("Juego Sintético", entry.name)
+        assertEquals("1.2.0", entry.version)   // la versión que se muestra es la del update
+        assertEquals(1, entry.updateCount)
+        assertEquals(1, entry.dlcCount)
+        assertTrue(entry.hasBase)
+        assertNull(entry.reason)
+    }
+
+    @Test
+    fun `a merged file counts its update and dlc from its titles`() {
+        val merged = file(
+            "/juegos/fusionado.nsp",
+            titles = listOf("0100000000AAA000", "0100000000AAA800", "0100000000AAB001"),
+        )
+        val entry = MountLibrary.group(listOf(merged)).single()
+        assertEquals(1, entry.updateCount)
+        assertEquals(1, entry.dlcCount)
+        assertTrue(entry.hasBase)
+    }
+
+    @Test
+    fun `unidentified files appear anyway, each on its own, with their reason`() {
+        val a = file(
+            "/juegos/Roto.nsp", kind = "unknown", titleId = null, appTitleId = null,
+            name = null, version = null, icon = null, reason = "corrupt",
+        )
+        val b = file(
+            "/juegos/Sin Claves.nsp", kind = "unknown", titleId = null, appTitleId = null,
+            name = null, version = null, icon = null, reason = "no_keys",
+        )
+        val entries = MountLibrary.group(listOf(a, b))
+        assertEquals(2, entries.size)
+        assertEquals("Roto", entries.first { it.reason == "corrupt" }.name)
+        assertEquals("Sin Claves", entries.first { it.reason == "no_keys" }.name)
+        assertTrue(entries.all { it.appTitleId == null })
+    }
+
+    @Test
+    fun `an update or dlc without its base says so instead of pretending`() {
+        val update = file(
+            "/juegos/update.nsp", kind = "update", titleId = "0100000000AAA800",
+        )
+        val dlc = file(
+            "/juegos/dlc.nsp", kind = "dlc", titleId = "0100000000AAB001",
+            name = null, version = null, icon = null,
+        )
+        assertEquals("update_sin_base", MountLibrary.group(listOf(update)).single().reason)
+        assertEquals("dlc_sin_base", MountLibrary.group(listOf(dlc)).single().reason)
+    }
+
+    @Test
+    fun `a prepared game is not duplicated as ready to mount`() {
+        val entry = MountLibrary.group(listOf(file("/juegos/base.nsp"))).single()
+        val other = MountLibrary.group(
+            listOf(
+                file(
+                    "/juegos/otro.nsp", titleId = "0100000000BBB000",
+                    appTitleId = "0100000000BBB000", name = "Otro",
+                )
+            )
+        ).single()
+        val visible = MountLibrary.visible(listOf(entry, other), setOf("0100000000aaa000"))
+        assertEquals(listOf(other), visible)
+    }
+
+    @Test
+    fun `porter json parses and the saved state round-trips`() {
+        val json = """
+            [{"path":"/juegos/base.nsp","title_id":"0100000000AAA000",
+              "app_title_id":"0100000000AAA000","kind":"base","name":"Juego Sintético",
+              "version":"1.2.3","icon":"0100000000AAA000.jpg","reason":null,
+              "titles":["0100000000AAA000"]},
+             {"path":"/juegos/roto.nsp","title_id":null,"app_title_id":null,
+              "kind":"unknown","name":null,"version":null,"icon":null,
+              "reason":"corrupt","titles":[]}]
+        """.trimIndent()
+        val files = MountLibrary.parsePorterJson(json)
+        assertEquals(2, files!!.size)
+        assertEquals("Juego Sintético", files[0].name)
+        assertNull(files[1].titleId)
+        assertEquals("corrupt", files[1].reason)
+
+        val restored = MountLibrary.decodeFiles(MountLibrary.encodeFiles(files))
+        assertEquals(files, restored)
+        assertNull(MountLibrary.parsePorterJson("esto no es json"))
+        assertEquals(emptyList<MountFile>(), MountLibrary.decodeFiles(null))
+    }
+
+    @Test
+    fun `relocating a moved file keeps the entry and clears the missing mark`() {
+        val base = file("/vieja/base.nsp")
+        val entries = MountLibrary.group(listOf(base))
+        val missing = MountLibrary.missingKeys(entries) { it != "/vieja/base.nsp" }
+        assertEquals(setOf("0100000000AAA000"), missing)
+
+        val moved = MountLibrary.relocate(listOf(base), "/vieja/base.nsp", "/nueva/base.nsp")
+        val regrouped = MountLibrary.group(moved)
+        assertEquals("/nueva/base.nsp", regrouped.single().mainFile!!.path)
+        assertEquals("Juego Sintético", regrouped.single().name)
+        assertTrue(MountLibrary.missingKeys(regrouped) { true }.isEmpty())
+    }
+
+    @Test
+    fun `reasons read in player language`() {
+        assertTrue(MountLibrary.reasonText("no_keys")!!.contains("prod.keys"))
+        assertTrue(MountLibrary.reasonText("update_sin_base")!!.contains("actualización"))
+        assertNull(MountLibrary.reasonText(null))
+        assertTrue(MountLibrary.reasonText("codigo_nuevo")!!.isNotBlank())
+    }
+}

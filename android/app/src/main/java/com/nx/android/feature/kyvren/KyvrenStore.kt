@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.nx.android.domain.MountEntry
+import com.nx.android.domain.MountFile
+import com.nx.android.domain.MountLibrary
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -36,6 +39,39 @@ class KyvrenStore(context: Context) {
     /** Cuántas veces se lanzó un juego desde KYVREN (hecho, para Logros). */
     var launches by mutableStateOf(prefs.getInt(KEY_LAUNCHES, 0))
         private set
+
+    /**
+     * Modo Montaje (Fase 2): la carpeta de juegos elegida y lo que el último
+     * escaneo identificó en ella, guardado para no re-escanear todo al abrir.
+     * Las miniaturas viven en [mountIconDir] (unos KB por juego); ningún
+     * paquete ni RomFS extraído.
+     */
+    var mountFolder by mutableStateOf(prefs.getString(KEY_MOUNT_FOLDER, "") ?: "")
+        private set
+
+    var mountFiles by mutableStateOf(MountLibrary.decodeFiles(prefs.getString(KEY_MOUNT_FILES, null)))
+        private set
+
+    /** Los juegos de la carpeta, agrupados base primero con update/DLC adjuntos. */
+    val mountEntries: List<MountEntry> get() = MountLibrary.group(mountFiles)
+
+    fun setMountFolder(path: String) {
+        mountFolder = path
+        prefs.edit().putString(KEY_MOUNT_FOLDER, path).apply()
+    }
+
+    fun setMountFiles(files: List<MountFile>) {
+        mountFiles = files
+        prefs.edit().putString(KEY_MOUNT_FILES, MountLibrary.encodeFiles(files)).apply()
+    }
+
+    /** Un archivo que se movió: la entrada lo sigue sin perder nombre ni icono. */
+    fun relocateMountFile(oldPath: String, newPath: String) {
+        setMountFiles(MountLibrary.relocate(mountFiles, oldPath, newPath))
+    }
+
+    /** Dónde quedan las miniaturas de la biblioteca de carpeta (sandbox de KYVREN). */
+    fun mountIconDir(): File = File(filesDir, "kyvren-montaje-iconos").apply { mkdirs() }
 
     data class HistoryEntry(val titleId: String, val name: String, val at: Long)
 
@@ -110,5 +146,7 @@ class KyvrenStore(context: Context) {
         private const val KEY_HISTORY = "historial"
         private const val KEY_BACKGROUND = "fondo"
         private const val KEY_LAUNCHES = "lanzamientos"
+        private const val KEY_MOUNT_FOLDER = "carpeta_juegos"
+        private const val KEY_MOUNT_FILES = "biblioteca_montaje"
     }
 }

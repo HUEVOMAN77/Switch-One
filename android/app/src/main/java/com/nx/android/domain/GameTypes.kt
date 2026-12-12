@@ -27,6 +27,10 @@ data class GameEntry(
     val work: File?,            // 构建工作区
     val sourcePath: String?,    // 上次构建用的源文件路径（文件可能已经不在了）
     val imported: PortablePack.Imported? = null,   // 导入的包：路径就是它的身份
+    // Modo Montaje (KYVREN, Fase 2): un juego de la carpeta elegida, identificado
+    // desde su NCA de control y SIN paquete en disco («Listo para montar»).
+    // Todavía no juega por montaje: Jugar ofrece preparar el paquete universal.
+    val mount: MountEntry? = null,
 ) {
     /** 上次构建用的那个源文件：还在吗 */
     val source: File? get() = sourcePath?.let { File(it) }?.takeIf { it.isFile }
@@ -42,11 +46,12 @@ data class GameEntry(
     val exportable: Boolean get() = pack != null && !isImported
 
     /** 卡片的稳定标识：导入的卡按自己的路径认，本地的卡按 title ID 认 */
-    val key: String get() = imported?.path ?: titleId
+    val key: String get() = imported?.path ?: mount?.key ?: titleId
 
     /** 卡上的名字：包清单里的游戏名；导入的卡用登记时记下的名字；没有包就用记住的源路径中的文件名 */
     val label: String get() = pack?.name?.trim()?.takeIf { it.isNotEmpty() }
         ?: imported?.name?.trim()?.takeIf { it.isNotEmpty() }
+        ?: mount?.name?.trim()?.takeIf { it.isNotEmpty() }
         ?: sourcePath?.let { GameIdentity.displayName(File(it)) }
         ?: titleId
 
