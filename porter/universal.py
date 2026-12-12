@@ -10,6 +10,18 @@ The keys are game.tsv's own names, and only the ones the host reads at run time:
 held together by tests/test_universal.py. A key the deductions do not state is left out: the host keeps its neutral default
 and logs every key it applied, so the run log says exactly what the layer was told and what it was not.
 
+Fase 3 (graphics without a shader table): the shaders are discovered in the game's own files by the split's general
+readers (shader_split.py, the same readers an experimental port uses) and translated on the phone by dmsh_xlate
+(shader_vk.py) into the pack's shaders.dmsv -- no profile table travels, and the tables the split writes live only in
+the scratch profile the deductions already use. A shader no game file holds (compiled by the game at run time) is
+captured by the host at its first use (gfx_vk_shader.c vk_shader_missing, into the pack's captured_shaders/);
+merge_captures() below brings those captures into the build folder before the next universal pack is made, so that
+pack's bundle translates them too, and the bundle cache (product_cache, keyed on the split package, the translator
+and the captures) makes every later pack reuse the translation instead of repeating it. Translating inside the host
+at the very draw that first needs a shader is not done: the translator is a .NET program (dmsh_xlate.dll) the porter
+runs as its own process, and the host has no .NET runtime to run it in-process; the capture-then-translate path is
+the same mechanism the bundle already used for captured shaders, moved to the universal pack.
+
 Fase 2 (base services): the one partition the survey cannot finish on the phone is a game with virtual address memory
 (sys_resource) that also sets a heap. profile_guess leaves it a 128 MB heap region and the Mac heap check grows it once it
 sees the heap request (profile_guess.heap_signals); a universal pack has no heap check, so SetHeapSize would be refused
@@ -86,3 +98,31 @@ def rows_of(game):
     for key, values in game.rows:
         out.setdefault(key, '\t'.join(values).strip())
     return out
+
+
+def merge_captures(src, dst):
+    """The run-time shader captures a pack holds (src: <pack>/captured_shaders, written by the host at a shader's
+    first use) brought into the build folder's capture folder (dst: <build folder>/android/captured_shaders), where
+    shader_vk.py --capture translates them into the next pack's bundle. The pack is rebuilt whole, so a capture left
+    only in the pack would be deleted with it; the build folder keeps captures from pack to pack. Only a capture's
+    own name travels (<16 hex>.bin, the key its content hashes to; shader_vk.py checks the hash), a capture already
+    in dst stays as it is, and each copy lands by rename so a killed merge leaves no half capture. Returns the
+    names brought over. A missing src is no captures, not an error."""
+    import os, re, shutil
+    from pathlib import Path
+    src, dst = Path(src), Path(dst)
+    if not src.is_dir():
+        return []
+    got = []
+    for f in sorted(src.iterdir()):
+        if not f.is_file() or not re.fullmatch(r'[0-9a-f]{16}\.bin', f.name):
+            continue
+        out = dst / f.name
+        if out.is_file():
+            continue
+        dst.mkdir(parents=True, exist_ok=True)
+        tmp = dst / (f.name + '.part')
+        shutil.copyfile(f, tmp)
+        os.replace(tmp, out)
+        got.append(f.name)
+    return got

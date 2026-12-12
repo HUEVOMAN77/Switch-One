@@ -250,7 +250,7 @@ class Options(pipeline.Options):
     allow_damaged: bool = False         # a damaged NSP (files failing the NCA's hash check): nx_extract writes those files as read instead of stopping (it does not repair them; the game may fail when played)
     texture_transcode: bool = False    # transcode BC textures instead of decoding them on the CPU: the pack asks the host (DM_VK_TEX_TRANSCODE=1 in env.txt) and the host picks the destination per format from the ACTIVE driver's features at run time (BC7 and BC6H to ASTC, BC1-BC5 to ETC2 or EAC; BC1 with alpha and signed BC4/BC5 still decode on the CPU). Only a game that renders with NVN can use it; an OpenGL game uses the device's own driver for its textures. The host transcodes since the transcode mission (Fases 1-4), with an on-disk cache since Fase 4
     vulkan_driver_dir: Path = None     # a folder of arm64 Vulkan drivers: the pack carries them all and the game's configuration panel lets the player pick one
-    universal: bool = False            # the universal layer (Fase 1): no profile, no porting stage -- the survey's deductions go into the pack's game.cfg, the host is the one universal libdmhost.so (build.py --universal), and no shaders are translated yet (the run log names each missing one). A profile in the repository is ignored on purpose: this path proves the game loads without it
+    universal: bool = False            # the universal layer: no profile, no porting stage -- the survey's deductions go into the pack's game.cfg, the host is the one universal libdmhost.so (build.py --universal), and the shaders are discovered in the game's own files and translated into the pack's bundle with no profile table (Fase 3; shaders() below). A profile in the repository is ignored on purpose: this path proves the game loads without it
 
 
 def linux_host_args(game, out, jobs, release=True):
@@ -877,15 +877,24 @@ class PhonePort(pipeline.Port):
     def check_graphics(self):
         """Check graphics support and device requirements for shader preparation before rewriting or compiling."""
         if getattr(getattr(self, 'o', None), 'universal', False):
-            # No shader stage follows (shaders() below), so none of its decoder requirements apply: only which API the game
-            # draws with, for the host's sake. Vulkan was already refused in universal_profile, from the survey.
+            # Fase 3: the shader stage follows (shaders() below), discovering the shaders in the game's own files with
+            # the split's general readers and translating them with no profile table. The steps that boot the game to
+            # decode or compile shaders (the game's own Oodle decoder, its own GLSLC) are not run for a universal pack:
+            # they lean on the tested build's profile patches, which a universal pack does not have. Shaders kept only
+            # in those forms are not discovered here; the host captures each one at its first use and the next
+            # universal pack translates the captures (porter/universal.py merge_captures). None of that stops the pack:
+            # a universal pack is made anyway and the run log says what is missing. Vulkan was already refused in
+            # universal_profile, from the survey.
             src = profile_guess.build_sources(self.game / 'ExeFS', self.game / 'RomFS', self.g.words('modules'))
             gfx = src['graphics'][0]
             self.gl = gfx == 'gl'
             self.oodle_why = self.ue_why = self.uel_why = self.glslc_why = ''
             if self.gl: say(f"{self.app_name} renders with OpenGL ({src['graphics'][1]}): the Android host hands its GL calls to the device's OpenGL ES driver")
-            elif getattr(self, 'universal_graphics', None) == 'nvn': say(f'{self.app_name} renders with NVN: the universal host replays it, and the shaders it asks for are named in the run log (none are translated yet)')
-            else: say(f'[RED] {self.app_name}: the graphics API is not proven ({src["graphics"][1]}); the game loads anyway and the run log says what it asks for')
+            elif getattr(self, 'universal_graphics', None) == 'nvn': say(f'{self.app_name} renders with NVN: the universal host replays it, and its shaders are discovered in its own files and translated into the pack (no profile table)')
+            else: say(f'[RED] {self.app_name}: the graphics API is not proven ({src["graphics"][1]}); the game loads anyway, its shaders are still discovered and translated if the split finds them, and the run log says what it asks for')
+            if not self.gl:
+                for k in ('oodle_packs', 'ue_decode', 'ue_legacy', 'glslc_capture'):
+                    if src[k][0]: say(f'[RED] shaders kept as {src[k][1]} are not discovered for a universal pack (that step boots the game with the tested build\'s profile patches): each such shader is captured at its first use and translated into the next universal pack')
             return
         src = profile_guess.build_sources(self.game / 'ExeFS', self.game / 'RomFS', self.g.words('modules'))
         gfx = src['graphics'][0]
@@ -1080,16 +1089,38 @@ class PhonePort(pipeline.Port):
             raise BuildError(f'the device has only {avail:.0f} MB of memory free: the shader translation has no room to run; close the other apps and start it again')
         return n, avail
 
+    def pull_captures(self):
+        # The captures in the pack itself first: in the app's mode the pack is a local folder and the host writes
+        # captured_shaders/ into it (DM_ROOT), and the pack is rebuilt whole, so without this merge a rebuild would
+        # delete the captures it exists to translate. Then the device pull (pipeline.py), for a pack installed on a
+        # device over adb.
+        try:
+            got = universal.merge_captures(self.data_dir() / 'captured_shaders', self.aw / 'captured_shaders')
+        except OSError as e:
+            say(f'[RED] shaders captured in the pack not brought into the build folder ({e}): the next pack translates them')
+            got = []
+        if got: say(f'{len(got)} shader(s) captured at run time in the pack: {" ".join(n[:16] for n in got)} (translated into this pack\'s bundle)')
+        super().pull_captures()
+
     def shaders(self):
         if self.o.universal and not getattr(self, 'gl', False):
-            # Fase 1: no shader table, no translation stage. The pack carries no bundle; the host logs the missing bundle
-            # once and names every shader the game asks for, which is the report this phase exists to produce. Translating
-            # at first use is Fase 3.
-            self.dmsv = None
-            for st in ('shader split', 'Vulkan shaders'):
-                PROG.stage(st); PROG.end('none: a universal pack carries no shader bundle yet (the run log names each missing shader)')
-            say('[RED] shaders: none translated for a universal pack yet; the game loads and asks for its services, and the run log names every shader it needs')
+            # Fase 3: no profile table. The split's general readers discover the shaders in the game's own files
+            # (the tables they write live only in the scratch profile, as an experimental port's provisional tables
+            # do) and dmsh_xlate translates them on the phone into the pack's shaders.dmsv, beside the run-time
+            # captures pull_captures brought in. The bundle is cached on disk keyed on those inputs, so the next
+            # universal pack reuses the translation. Best effort, unlike a profile port: a game whose shaders the
+            # split cannot find, or a phone with no room to translate, still gets its pack -- it loads, the host
+            # captures each missing shader at its first use, and the next universal pack translates the captures.
+            try:
+                self._shaders_translated()
+            except BuildError as e:
+                self.dmsv = None
+                PROG.end('none: no shader bundle in this pack (see below)')
+                say(f'[RED] shaders: none translated for this universal pack ({e}); the game still loads, each shader it asks for is captured at its first use, and making the universal pack again translates the captures')
             return
+        self._shaders_translated()
+
+    def _shaders_translated(self):
         if getattr(self, 'gl', False):   # an OpenGL ES game: the driver compiles its shaders on the device
             self.dmsv = None
             for st in ('shader split', 'Vulkan shaders'): PROG.stage(st); PROG.end('none: the game renders with OpenGL ES')

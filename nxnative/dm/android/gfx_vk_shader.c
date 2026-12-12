@@ -22,7 +22,7 @@ static const uint8_t *g_bundle; static uint32_t g_nent; static const bent *g_ent
 void vk_shaders_open(const char *path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC); struct stat st;
     if (fd < 0 || fstat(fd, &st)) { if (getenv("DM_GL_ACTIVE")) VKLOG("no shader bundle at %s: an OpenGL ES game (gl_android.c) needs none", path);
-                                    else if (dm_cfg.universal) VKLOG("[RED] no shader bundle at %s: a universal pack carries none yet (shaders translate at first use, a later phase): nothing will be drawn, and each shader the game asks for is named below", path);
+                                    else if (dm_cfg.universal) VKLOG("[RED] no shader bundle at %s: this universal pack carries none (its shaders could not be discovered or translated when the pack was made): nothing will be drawn, and each shader the game asks for is captured below for the next universal pack", path);
                                     else VKLOG("[RED] no shader bundle at %s: nothing will be drawn", path); if (fd >= 0) close(fd); return; }
     const uint8_t *b = st.st_size >= 12 ? mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED; close(fd);
     if (b == MAP_FAILED || memcmp(b, "DMSV", 4)) { VKLOG("[RED] %s is not a shader bundle", path); if (b != MAP_FAILED) munmap((void *)b, (size_t)st.st_size); return; }
@@ -96,7 +96,9 @@ static uint32_t *bundle_spv(const bent *e, uint32_t *nw) {
 }
 
 // Run-time capture: a shader a draw needs that the bundle does not have is saved as DM_ROOT/captured_shaders/<key>.bin ("DMSC", u32 control length, u32 code length, the control
-// section as its key hashed it, the code area), and the porter translates the folder into the bundle at the next port (porter/pipeline.py, shader_vk.py --capture).
+// section as its key hashed it, the code area), and the porter translates the folder into the bundle at the next port (porter/pipeline.py, shader_vk.py --capture). A universal
+// pack (porter/universal.py, Fase 3) has no profile table: its bundle holds the shaders discovered in the game's files, and a shader no file holds is captured here at its
+// first use and translated into the next universal pack (porter/phone_port.py pull_captures merges the pack's captures into the build folder before the pack is rebuilt).
 // Xenoblade Chronicles 3 sets hundreds of programs whose code is in no game file (GLSLC outputs of its Firehawk effects, and vertex / pixel shaders of models: a machine near
 // the camera in Everlight Plain drew as a black silhouette, its depth pre-pass drawn and its G-buffer draw skipped); 51 of them in the opening and the first field.
 // The game may free a control section once SetShaders returns, so SetShaders keeps a copy of each one the bundle lacks (shader_set); the file is written only when a draw misses

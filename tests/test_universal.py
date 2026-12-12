@@ -1,5 +1,6 @@
 # Ruta en el repo: tests/test_universal.py
-"""The universal layer, Fase 1: a game loads without a profile.
+"""The universal layer: a game loads without a profile (Fase 1), its base services answer (Fase 2) and its
+shaders are discovered in its own files and translated with no profile table (Fase 3).
 
 What is held together here, without a phone or a game file: the pack's game.cfg keys are exactly the host's table
 (dm/host/dm_game_cfg.c cfg_keys), the deductions a pack must state are refused when missing, only run-time keys travel,
@@ -96,7 +97,7 @@ class UniversalPack(unittest.TestCase):
             self.assertNotIn('profile_h', man)
             self.assertIn('universal=on', (dst / 'game.cfg').read_text(encoding='utf-8'))
             self.assertFalse((dst / 'profile').exists(), 'a universal pack carries no profile')
-            self.assertFalse((dst / 'shaders.dmsv').exists(), 'no shader bundle yet (Fase 3)')
+            self.assertFalse((dst / 'shaders.dmsv').exists(), 'no bundle passed, none written (Fase 3 passes the translated one)')
             on_disk = json.loads((dst / 'nx2a-data.json').read_text(encoding='utf-8'))
             self.assertTrue(on_disk['universal'])
 
@@ -116,6 +117,69 @@ class UniversalCli(unittest.TestCase):
         self.assertIn('--universal', args)
         self.assertNotIn('--game', args)
 
+
+
+class UniversalShaders(unittest.TestCase):
+    """Fase 3: graphics without a shader table."""
+
+    def test_captures_merge_into_the_build_folder(self):
+        # A shader no game file holds is captured in the pack at its first use; the pack is rebuilt whole, so the
+        # captures must move into the build folder or the rebuild that would translate them deletes them.
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            pack, build = root / 'pack' / 'captured_shaders', root / 'build' / 'captured_shaders'
+            pack.mkdir(parents=True); build.mkdir(parents=True)
+            (pack / '0123456789abcdef.bin').write_bytes(b'DMSC-new')
+            (pack / 'fedcba9876543210.bin').write_bytes(b'DMSC-pack-copy')
+            (build / 'fedcba9876543210.bin').write_bytes(b'DMSC-build-copy')
+            (pack / 'notes.txt').write_bytes(b'not a capture')
+            (pack / '0123456789abcdef.bin.part').write_bytes(b'half a capture')
+            got = universal.merge_captures(pack, build)
+            self.assertEqual(got, ['0123456789abcdef.bin'])
+            self.assertEqual((build / '0123456789abcdef.bin').read_bytes(), b'DMSC-new')
+            self.assertEqual((build / 'fedcba9876543210.bin').read_bytes(), b'DMSC-build-copy',
+                             'a capture already in the build folder stays as it is')
+            self.assertFalse((build / 'notes.txt').exists())
+            self.assertEqual(universal.merge_captures(root / 'missing', build), [], 'no pack captures is not an error')
+            self.assertEqual(universal.merge_captures(pack, build), [], 'merging again brings nothing new')
+
+    def _port(self):
+        from porter.phone_port import Options, PhonePort
+        port = PhonePort.__new__(PhonePort)
+        port.o = Options(folder=Path('/game'), universal=True)
+        port.gl = False
+        return port
+
+    def test_universal_shaders_translate_without_a_table(self):
+        port = self._port()
+        port._shaders_translated = lambda: setattr(port, 'dmsv', Path('/pack/shaders.dmsv'))
+        port.shaders()
+        self.assertEqual(port.dmsv, Path('/pack/shaders.dmsv'))
+
+    def test_universal_shaders_best_effort(self):
+        # A game whose shaders cannot be discovered or translated still gets its pack (no bundle): it loads, the
+        # host captures each missing shader at its first use, and the next universal pack translates the captures.
+        from porter.upstream import BuildError
+        port = self._port()
+        def fail():
+            raise BuildError('the shader split found no shaders in main or the RomFS')
+        port._shaders_translated = fail
+        port.shaders()   # must not raise
+        self.assertIsNone(port.dmsv)
+
+    def test_pull_captures_merges_the_pack_first(self):
+        from porter import pipeline
+        from porter.phone_port import PhonePort
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            pack = root / 'pack'; (pack / 'captured_shaders').mkdir(parents=True)
+            (pack / 'captured_shaders' / '0123456789abcdef.bin').write_bytes(b'DMSC')
+            port = self._port()
+            port.aw = root / 'build' / 'android'; port.aw.mkdir(parents=True)
+            port.data_dir = lambda: pack
+            with mock.patch.object(pipeline.Port, 'pull_captures', lambda self: None):
+                PhonePort.pull_captures(port)
+            self.assertEqual((port.aw / 'captured_shaders' / '0123456789abcdef.bin').read_bytes(), b'DMSC')
 
 if __name__ == '__main__':
     unittest.main()

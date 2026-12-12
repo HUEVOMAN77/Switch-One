@@ -1636,7 +1636,7 @@
     <!-- Jugar sin portear, Fase 3: el perfil automático. -->
     <string name="autoprofile_label">Perfil automático (experimental)</string>
     <string name="builds_universal">Jugar sin portear (beta, sin perfil)</string>
-    <string name="builds_universal_hint">La capa universal: sin perfil y sin etapa de porteo. Las constantes deducidas de los archivos del juego viajan en el paquete y el único host universal carga el juego. Los shaders todavía no se traducen, así que la imagen puede quedar negra: el registro dice qué pide el juego y qué falta.</string>
+    <string name="builds_universal_hint">La capa universal: sin perfil y sin etapa de porteo. Las constantes deducidas de los archivos del juego viajan en el paquete y el único host universal carga el juego. Sus shaders se descubren en los archivos del juego y se traducen en el teléfono, sin tabla de perfil; un shader que ningún archivo trae se captura en su primer uso y se traduce en el siguiente paquete.</string>
     <string name="autoprofile_game_hint">Este juego aún no tiene perfil, así que el port encuesta sus archivos y adivina uno. Puede que no arranque: el primer arranque dice qué probar después.</string>
     <string name="autoprofile_guesses">Lo que encontró la encuesta</string>
     <string name="autoprofile_guesses_modules">Módulos cargados: %1$s</string>
