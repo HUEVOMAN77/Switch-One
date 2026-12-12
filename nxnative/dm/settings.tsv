@@ -76,6 +76,8 @@ DM_METAL_HUD	str		debug,ios	?	front_mac.m front_ios.m main.m	Apple's HUD over th
 DM_MOTION	bool		debug	start	front_android.c	the device's gyroscope no longer moves player 1's six-axis sensor (`dm_motion_set`, `host/hle_hid.c`; aiming by motion, as Tears of the Kingdom's bow): accelerometer-only shaking still generates the fixed side-to-side motion. On by default when the device has a gyroscope; automatic shaking still overrides it below the shake threshold. The pause menu's Game tab flips it live (Motion aiming, `OVM_MOTION`): the gyroscope registers or unregisters at once, and settings.txt's `motion=` shadows the env value from the first press
 DM_MOTION_LOG	bool		debug	start	front_android.c	logs the mapped motion once a second (`front end: motion (rotation …) acc … G, gyro … rev/s`): lying flat face up reads acc ≈ (0, 0, −1); lying flat, raising the top edge reads gyro x positive and turning left gyro z positive. Each change of the display's rotation logs `front end: display rotation …
 DM_MOTION_RAW	float		debug	start	front_android.c	opt in to preserving measured acceleration and angular velocity during strong phone flicks instead of the automatic `DM_BTN_SHAKE` waveform. Off by default; no profile enables it until Android hand/directional throws and aiming are qualified. Requires an active gyroscope; no gyro or `DM_MOTION=0` ke
+DM_MOUNT_BLOCK_CACHE_MB	int	32	porter	start	mount/dm_mount.c	Modo Montaje: RAM block cache of the dump reader (dm/mount), in MB; decrypted/decompressed blocks only, the game is read from the original dump
+DM_MOUNT_KEYS	str		porter	start	mount/dm_mount.c	Modo Montaje: the player's prod.keys path for the dump reader (dm/mount); keys stay in the :play process memory and are never logged
 DM_MOVIE	str		debug	?	main.c	
 DM_MOVIE_AAC_MPEG_ORDER	str		debug	?	audioconverter_mediacodec.c	
 DM_MOVIE_AUDIO_SLOTS	int		profile	start	hle_movie.c	audio output buffers of a movie with sound (4 up to the decoder's maximum). Default: the maximum
@@ -218,6 +220,7 @@ DM_QOS_MAP	bool		debug	?	hle_thread.c
 DM_RENDER_SCALE	float		debug	live	hle_nvn.c loader.c	games with a render-scale stub (Tears of the Kingdom, Breath of the Wild): the 3D views at that fraction of the game's size; 1.0 gives the game's own dynamic resolution back
 DM_RES_CHECK	str		debug,ios	?	nvn_mtl.m	
 DM_ROMFS	str		porter	?	front_android.c	a RomFS folder outside the app's files folder (porter install --romfs-at)
+DM_ROMFS_MOUNT	str		porter	start	hle_fs.c	Modo Montaje: path of the original dump (NSP/XCI/NSZ/XCZ) to mount read-only instead of an extracted RomFS folder; unset = the classic folder. Fase 3 opens and logs it; the rom provider switch is Fase 4
 DM_ROMFS_OVERLAY	str		debug	?	hle_fs.c	
 DM_ROMFS_ZSTD	bool	0	porter	?	hle_fs.c	1 = the RomFS holds zstd-packed files (porter writes it for a packed RomFS)
 DM_ROOT	str		app	?	gfx_vk_exec.c gfx_vk_pipeline_cache.inc gfx_vk_present.c …	the app's files folder (the Android front end sets it)
