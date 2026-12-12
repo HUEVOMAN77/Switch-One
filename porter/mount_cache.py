@@ -1,0 +1,93 @@
+# Modo Montaje, Fase 5: «módulos en caché».
+#
+# Tras una preparación montada exitosa (porter/phone_port.py, --mount-romfs
+# en modo app universal) el RomFS extraído se borra: el juego se lee del
+# dump original (Fase 4) y en disco quedan solo los módulos (ExeFS +
+# reescritos), game.cfg, el bundle de shaders y las cachés. Este módulo es
+# la parte pura de eso: el sello que deja la preparación
+# (<build folder>/mount-cache.json, con la huella del dump por
+# tamaño+mtime) y la poda del RomFS extraído. Una preparación posterior
+# con el mismo dump y el sello válido no re-extrae ni re-camina el RomFS:
+# reusa módulos, gráficos, rewrite y paquete de shaders, y solo traduce
+# capturas nuevas. Si el dump cambió (tamaño o mtime), el sello no vale y
+# la preparación vuelve a extraer una vez, como la primera.
+#
+# No es montaje total y no se disfraza de tal: la primera preparación
+# todavía extrae (el split de shaders camina archivos reales; leerlos del
+# montaje en Python es la Fase 6) y sin carpeta extraída ya no hay
+# fallback si el dump no se puede montar (el host lo dice en el registro).
+import json
+import shutil
+from pathlib import Path
+
+STAMP = 'mount-cache.json'
+
+
+def dump_fingerprint(dump):
+    """La huella barata de un dump: tamaño y mtime. Leer el archivo entero
+    para hashearlo costaría lo que el montaje ahorra; un dump reemplazado
+    por otro del mismo tamaño y mtime es el riesgo aceptado y dicho."""
+    st = Path(dump).stat()
+    return {'size': st.st_size, 'mtime_ns': st.st_mtime_ns}
+
+
+def write_stamp(work, data):
+    """El sello, entero o nada (tmp + replace): un sello a medias no debe
+    habilitar un reuso que después falle a mitad de preparación."""
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    tmp = work / (STAMP + '.part')
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    tmp.replace(work / STAMP)
+    return work / STAMP
+
+
+def read_stamp(work):
+    """El sello de una preparación montada anterior, o None si no hay o
+    está roto (un sello roto es como no tener sello: se extrae de nuevo)."""
+    try:
+        data = json.loads((Path(work) / STAMP).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def stamp_matches(stamp, dump, title_id):
+    """Si el sello es de este juego y de este dump tal como está hoy."""
+    if not stamp or not dump:
+        return False
+    if str(stamp.get('title_id', '')).upper() != str(title_id).upper():
+        return False
+    try:
+        fp = dump_fingerprint(dump)
+    except OSError:
+        return False
+    return stamp.get('dump_size') == fp['size'] and stamp.get('dump_mtime_ns') == fp['mtime_ns']
+
+
+def tree_bytes(root):
+    root = Path(root)
+    if root.is_file():
+        return root.stat().st_size
+    if not root.is_dir():
+        return 0
+    return sum(p.stat().st_size for p in root.rglob('*') if p.is_file())
+
+
+def prune_extracted_romfs(work):
+    """Borra el RomFS extraído de la carpeta de construcción (todas las
+    versiones) y su copia zstd si una preparación clásica anterior la dejó.
+    Quedan ExeFS, control e icono: los módulos en caché. Devuelve los
+    bytes liberados. Nunca toca el dump original ni el paquete."""
+    work = Path(work)
+    freed = 0
+    targets = []
+    extract = work / 'extract'
+    if extract.is_dir():
+        targets += [d / 'RomFS' for d in sorted(extract.iterdir()) if d.is_dir()]
+    targets.append(work / 'android' / 'romfs_zstd')
+    for target in targets:
+        if target.is_dir():
+            freed += tree_bytes(target)
+            shutil.rmtree(target, ignore_errors=True)
+    return freed

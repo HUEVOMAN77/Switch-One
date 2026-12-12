@@ -8,7 +8,8 @@
 #   standard.ttf   the player's font for the system's shared fonts, with --shared-font (env.txt's DM_SHARED_FONT)
 #   game.cfg       a universal pack only: the constants deduced from the game files (porter/universal.py), which the one universal host applies at launch (dm/host/dm_game_cfg.c)
 #   env.txt        host switches: the game language, the DLC folder, the profile's env rows, then the port's (--fps60, --mt-replay, --no-menu-button); a mounted pack (Modo Montaje Fase 4) also carries
-#                  DM_ROMFS_MOUNT=<the original dump> and DM_MOUNT_KEYS=<the player's prod.keys>: the host serves rom from the dump, DM_ROMFS's folder stays the fallback;
+#                  DM_ROMFS_MOUNT=<the original dump> and DM_MOUNT_KEYS=<the player's prod.keys>: the host serves rom from the dump; a Fase 5
+#                  modules-in-cache pack carries no DM_ROMFS row at all (the extracted RomFS was pruned, there is no fallback folder);
 #                  on the device the installer adds its
 #                  DM_ROMFS row after them when the app reads its RomFS from another folder (porter/install.py, --romfs-at): that is a fact of one device, not of the pack
 #   settings.txt   the pause menu's first-launch defaults (the profile's setting rows, then the port's: --touch); the installer never replaces the player's own
@@ -89,8 +90,9 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     and the manifest says the same, so the app knows the pack needs that folder.
     game_cfg: a universal pack's game.cfg text (porter/universal.py); the manifest then says universal, and no profile travels.
     romfs_mount: the original dump the host mounts rom from (Modo Montaje Fase 4, DM_ROMFS_MOUNT in env.txt, the manifest's romfs_mount);
-    mount_keys: the player's prod.keys for that mount (DM_MOUNT_KEYS). The extracted RomFS folder (romfs_at) stays in env.txt as the
-    fallback the host reads when the dump cannot be mounted; the pack itself carries no RomFS copy either way.
+    mount_keys: the player's prod.keys for that mount (DM_MOUNT_KEYS). The extracted RomFS folder (romfs_at), when given, stays in
+    env.txt as the fallback the host reads when the dump cannot be mounted; a modules-in-cache pack (Fase 5) gives none, the
+    extracted RomFS having been pruned. The pack itself carries no RomFS copy either way.
     Returns the manifest"""
     package = package or profile.package
     if romfs_at: romfs = None   # the RomFS is read from that folder, not from the pack
