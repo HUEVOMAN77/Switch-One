@@ -209,10 +209,11 @@ def wrap_sha256(pfs0):
     return bytes(section) + pfs0, bytes(hash_data)
 
 
-def fs_header(fs_type, hash_type, enc_type, hash_data, generation, secure):
+def fs_header(fs_type, hash_type, enc_type, hash_data, generation, secure, patch_info=b''):
     h = bytearray(0x200)
     struct.pack_into('<HBBB', h, 0, 2, fs_type, hash_type, enc_type)
     h[8:8 + 0xF8] = hash_data
+    h[0x100:0x100 + len(patch_info)] = patch_info   # BKTR patch_info (Fase 6)
     struct.pack_into('<II', h, 0x140, generation, secure)
     return bytes(h)
 
@@ -224,18 +225,23 @@ def build_nca(title_id, content_type, sections, rights_id=b'\0' * 16,
     (nca_bytes, plaintext_nca_bytes, section_ranges)."""
     offsets = []
     at = 0xC00
-    for _t, plain, _h, _hd, _e in sections:
+    for _t, plain, _h, _hd, _e, *_x in sections:
         offsets.append(at)
         at = align(at + len(plain), 0x200)
     plain_nca = bytearray(at)
     nonces = []
-    for i, (_t, plain, _h, _hd, enc) in enumerate(sections):
-        nonce = struct.pack('>II', 2, 0x11223344 + i)
+    for i, (_t, plain, _h, _hd, enc, *_x) in enumerate(sections):
+        # CTR upper IV: BE(secure_value) || BE(generation), as Horizon
+        # writes it (generation=2, secure=0x11223344+i in the FsHeader).
+        nonce = struct.pack('>II', 0x11223344 + i, 2)
         nonces.append(nonce)
         plain_nca[offsets[i]:offsets[i] + len(plain)] = plain
     headers = []
-    for i, (fs_type, _p, hash_type, hash_data, enc) in enumerate(sections):
-        headers.append(fs_header(fs_type, hash_type, enc, hash_data, 2, 0x11223344 + i))
+    for i, (fs_type, _p, hash_type, hash_data, enc, *extra) in enumerate(sections):
+        patch_info = extra[0].get('patch_info', b'') if extra else b''
+        if extra and 'start' in extra[0]:
+            assert offsets[i] == extra[0]['start'], (offsets[i], extra[0]['start'])
+        headers.append(fs_header(fs_type, hash_type, enc, hash_data, 2, 0x11223344 + i, patch_info))
     while len(headers) < 4:
         headers.append(bytes(0x200))
     header = bytearray(0xC00)
@@ -247,7 +253,7 @@ def build_nca(title_id, content_type, sections, rights_id=b'\0' * 16,
     struct.pack_into('<Q', header, 0x210, title_id)
     header[0x220] = GENERATION
     header[0x230:0x240] = rights_id
-    for i, (_t, plain, _h, _hd, _e) in enumerate(sections):
+    for i, (_t, plain, _h, _hd, _e, *_x) in enumerate(sections):
         struct.pack_into('<II', header, 0x240 + i * 0x10,
                          offsets[i] // 0x200, align(offsets[i] + len(plain), 0x200) // 0x200)
         header[0x280 + i * 0x20:0x280 + (i + 1) * 0x20] = hashlib.sha256(headers[i]).digest()
@@ -263,7 +269,7 @@ def build_nca(title_id, content_type, sections, rights_id=b'\0' * 16,
     for i in range(6):
         nca[i * 0x200:(i + 1) * 0x200] = xts_sector_encrypt(i, bytes(header[i * 0x200:(i + 1) * 0x200]))
     ranges = []
-    for i, (_t, plain, _h, _hd, enc) in enumerate(sections):
+    for i, (_t, plain, _h, _hd, enc, *_x) in enumerate(sections):
         ranges.append((offsets[i], len(plain), enc, nonces[i]))
         if enc == 3:
             nca[offsets[i]:offsets[i] + len(plain)] = ctr(SECTION_KEY, nonces[i], offsets[i], plain)
@@ -279,6 +285,93 @@ def program_sections(romfs_files, modules, enc_romfs=3, ivfc_levels=2):
     exefs_section, exefs_hd = wrap_sha256(build_pfs0(sorted(modules.items())))
     return [(1, exefs_section, 2, exefs_hd, 3),
             (0, romfs_section, 3, romfs_hd, enc_romfs)]
+
+
+
+def build_bucket_table(raw_entries, entry_size, end_offset):
+    """Bucket-tree table bytes (node storage + entry sets, 0x4000 each)
+    plus its 16-byte BKTR header, as the FsHeader patch_info carries it."""
+    per_node = (0x4000 - 0x10) // entry_size
+    sets = [raw_entries[i:i + per_node] for i in range(0, len(raw_entries), per_node)] or [[]]
+    offsets_per_node = (0x4000 - 0x10) // 8
+    l2 = 0
+    if len(sets) > offsets_per_node:
+        l2_count = (len(sets) + offsets_per_node - 1) // offsets_per_node
+        l2 = (len(sets) - (offsets_per_node - (l2_count - 1)) + offsets_per_node - 1) // offsets_per_node
+    node = bytearray((1 + l2) * 0x4000)
+    # L1 node: index 0, count of set offsets, tree end offset; then the
+    # first key of each entry set (the reader validates the shape).
+    struct.pack_into('<IIQ', node, 0, 0, min(len(sets), offsets_per_node), end_offset)
+    for i, group in enumerate(sets[:offsets_per_node]):
+        struct.pack_into('<Q', node, 0x10 + i * 8, struct.unpack_from('<Q', group[0])[0] if group else 0)
+    body = bytearray()
+    for i, group in enumerate(sets):
+        entry_set = bytearray(0x4000)
+        set_end = end_offset
+        struct.pack_into('<IIQ', entry_set, 0, i, len(group), set_end)
+        for j, raw in enumerate(group):
+            entry_set[0x10 + j * entry_size:0x10 + (j + 1) * entry_size] = raw
+        body += entry_set
+    header = struct.pack('<4sIII', b'BKTR', 1, len(raw_entries), 0)
+    return bytes(node) + bytes(body), header
+
+
+def build_bktr_section(base_section, merged_files, section_start, secure=0x11223345):
+    """An update RomFS section (AesCtrEx/BKTR) whose virtual section is the
+    merged RomFS, over the base section's plaintext. Virtual 0x4000 blocks
+    identical to the base at the same offset become original ranges; the
+    rest are patch data under three subsections (two CTR generations and
+    one not-encrypted), then the indirect and aes-ctr-ex bucket tables
+    encrypted with the plain section CTR. Returns (section_bytes_for_nca,
+    section_plaintext_for_ncz, hash_data, patch_info, stats)."""
+    virtual, hash_data = wrap_ivfc(build_romfs(merged_files))
+    block = 0x4000
+    reloc = []          # (virt, phys, is_patch)
+    patch = bytearray()
+    at = 0
+    while at < len(virtual):
+        chunk = virtual[at:at + block]
+        is_patch = base_section[at:at + len(chunk)] != chunk
+        if reloc and reloc[-1][2] == is_patch and \
+                reloc[-1][1] + (at - reloc[-1][0]) == (len(patch) if is_patch else at):
+            pass   # extend the current run
+        else:
+            reloc.append((at, len(patch) if is_patch else at, is_patch))
+        if is_patch:
+            patch += chunk
+        at += len(chunk)
+    indirect_off = align(len(patch), 0x200)
+    patch_plain = bytes(patch).ljust(indirect_off, b'\0')
+    reloc_raw = [struct.pack('<QQI', virt, phys, 1 if is_patch else 0)
+                 for virt, phys, is_patch in reloc]
+    indirect_table, indirect_header = build_bucket_table(reloc_raw, 20, len(virtual))
+    aes_off = indirect_off + len(indirect_table)
+    # Subsections over the patch data: generation 7, generation 9, plain;
+    # then the tables region under the FsHeader generation (2).
+    third = align(indirect_off // 3, 16)
+    subsecs = [(0, 1, 7), (third, 1, 9), (2 * third, 0, 0), (indirect_off, 1, 2)]
+    subsec_raw = [struct.pack('<QB3xI', off, enc, gen) for off, enc, gen in subsecs]
+    aes_table, aes_header = build_bucket_table(subsec_raw, 16, aes_off)
+    # Encrypt patch data per subsection (counter from the absolute offset).
+    patch_enc = bytearray(patch_plain)
+    for (off, enc, gen), (next_off, _e, _g) in zip(subsecs, subsecs[1:] + [(indirect_off, 0, 0)]):
+        if enc and off < indirect_off:
+            end = min(next_off, indirect_off)
+            nonce = struct.pack('>II', secure, gen)
+            patch_enc[off:end] = ctr(SECTION_KEY, nonce, section_start + off, patch_plain[off:end])
+    # Tables under the plain section CTR (FsHeader generation 2).
+    nonce = struct.pack('>II', secure, 2)
+    indirect_enc = ctr(SECTION_KEY, nonce, section_start + indirect_off, indirect_table)
+    aes_enc = ctr(SECTION_KEY, nonce, section_start + aes_off, aes_table)
+    patch_info = (struct.pack('<QQ', indirect_off, len(indirect_table)) + indirect_header +
+                  struct.pack('<QQ', aes_off, len(aes_table)) + aes_header)
+    stats = {'reloc': reloc, 'virtual': virtual,
+             'original_bytes': sum((reloc[i + 1][0] if i + 1 < len(reloc) else len(virtual)) - r[0]
+                                   for i, r in enumerate(reloc) if not r[2]),
+             'patch_bytes': len(patch)}
+    return (bytes(patch_enc) + indirect_enc + aes_enc,
+            patch_plain + indirect_table + aes_table,
+            hash_data, patch_info, stats)
 
 
 def nca_entry(nca):
@@ -394,11 +487,65 @@ class MountReader(unittest.TestCase):
         stream_ncz = build_ncz(cls.program_nca, cls.program_plain, cls.ranges, stream=True)
         cls.stream_nsz = d / 'stream.nsz'
         cls.stream_nsz.write_bytes(build_pfs0([(hashlib.sha256(cls.program_nca).hexdigest()[:32] + '.ncz', stream_ncz)]))
-        # Update alone: BKTR RomFS section.
+        # Update alone: BKTR RomFS section (no patch_info: refused for
+        # having no base, before the tables are even looked at).
         update_sections = program_sections(ROMFS_FILES, MODULES, enc_romfs=4)
         update_nca, _, _ = build_nca(TITLE_ID | 0x800, 0, update_sections)
         cls.update_nsp = d / 'update.nsp'
         cls.update_nsp.write_bytes(build_pfs0([nca_entry(update_nca)]))
+        # ---- Fase 6: layered base + BKTR update + DLC -------------------
+        # The merged RomFS the update produces: one file changed, one
+        # added, one deleted; the rest (the 3 MB big.bin included) reads
+        # from the base dump through original BKTR ranges.
+        cls.merged_files = dict(ROMFS_FILES)
+        cls.merged_files['data/small.txt'] = b'hola actualizacion\n'
+        cls.merged_files['update/added.txt'] = b'nuevo en el update\n' * 50
+        del cls.merged_files['sound/bank.bnk']
+        cls.update_modules = {'main': b'\x7fNSO-main-update' * 4000,
+                              'sdk': MODULES['sdk'], 'rtld': MODULES['rtld']}
+        base_section = sections[1][1]
+        upd_exefs_section, upd_exefs_hd = wrap_sha256(
+            build_pfs0(sorted(cls.update_modules.items())))
+        romfs_start = align(0xC00 + len(upd_exefs_section), 0x200)
+        bktr_sec, bktr_plain, bktr_hd, patch_info, cls.bktr_stats = build_bktr_section(
+            base_section, cls.merged_files, romfs_start)
+        assert cls.bktr_stats['original_bytes'] > (1 << 20)  # base ranges really exercised
+        assert cls.bktr_stats['patch_bytes'] > 0
+        upd_sections = [(1, upd_exefs_section, 2, upd_exefs_hd, 3),
+                        (0, bktr_sec, 3, bktr_hd, 4,
+                         {'patch_info': patch_info, 'start': romfs_start})]
+        upd_nca, upd_plain, upd_ranges = build_nca(TITLE_ID | 0x800, 0, upd_sections)
+        cls.bktr_update_nsp = d / 'update-bktr.nsp'
+        cls.bktr_update_nsp.write_bytes(build_pfs0([nca_entry(upd_nca)]))
+        # The same update as an NSZ: the expanded section is plaintext
+        # (patch data and tables decrypted), as nsz stores it.
+        upd_plain_ncz = bytearray(upd_plain)
+        upd_plain_ncz[romfs_start:romfs_start + len(bktr_plain)] = bktr_plain
+        upd_ncz = build_ncz(upd_nca, bytes(upd_plain_ncz), upd_ranges)
+        cls.bktr_update_nsz = d / 'update-bktr.nsz'
+        cls.bktr_update_nsz.write_bytes(build_pfs0(
+            [(hashlib.sha256(upd_nca).hexdigest()[:32] + '.ncz', upd_ncz)]))
+        # A plain full-RomFS update (no BKTR): its RomFS wins whole.
+        plain_upd_sections = program_sections(cls.merged_files, cls.update_modules)
+        plain_upd_nca, _, _ = build_nca(TITLE_ID | 0x800, 0, plain_upd_sections)
+        cls.plain_update_nsp = d / 'update-plain.nsp'
+        cls.plain_update_nsp.write_bytes(build_pfs0([nca_entry(plain_upd_nca)]))
+        # DLC index 3 (data NCA, RomFS only) and a merged dump with all.
+        cls.dlc_files = {'dlc/extra.bin': b'contenido descargable' * 300,
+                         'dlc/readme.txt': b'dlc tres\n'}
+        dlc_sections = program_sections(cls.dlc_files, {'main': b'x'})[1:]
+        dlc_nca, _, _ = build_nca(TITLE_ID + 0x1000 + 3, 4, dlc_sections)
+        cls.dlc_nsp = d / 'dlc.nsp'
+        cls.dlc_nsp.write_bytes(build_pfs0([nca_entry(dlc_nca)]))
+        cls.merged_nsp = d / 'merged.nsp'
+        cls.merged_nsp.write_bytes(build_pfs0(
+            [nca_entry(cls.program_nca), nca_entry(upd_nca), nca_entry(dlc_nca)]))
+        # A BKTR update with a damaged indirect table.
+        damaged = bytearray(upd_nca)
+        indirect_off = struct.unpack_from('<Q', patch_info, 0)[0]
+        damaged[romfs_start + indirect_off + 0x4010] ^= 0xFF   # first indirect entry
+        cls.bad_bktr_nsp = d / 'update-bktr-damaged.nsp'
+        cls.bad_bktr_nsp.write_bytes(build_pfs0([nca_entry(bytes(damaged))]))
         # Corrupted variants.
         bad, _, _ = build_nca(TITLE_ID, 0, sections, corrupt='ivfc')
         cls.bad_ivfc = d / 'bad-ivfc.nsp'
@@ -498,11 +645,11 @@ class MountReader(unittest.TestCase):
         self.assertEqual(r.stdout, BIG)
 
     def test_info_and_open_time(self):
-        r = self.run_harness('info', str(self.keys), str(self.base_nsp), str(self.update_nsp))
+        r = self.run_harness('info', str(self.keys), str(self.base_nsp), str(self.bktr_update_nsp))
         self.assertEqual(r.returncode, 0, r.stderr.decode())
         out = r.stdout.decode()
         self.assertIn(f'title {TITLE_ID:016X}', out)
-        self.assertIn('1 update', out)
+        self.assertIn('+ update', out)
         self.assertIn('1 control', out)
         r = self.run_harness('bench', str(self.keys), str(self.base_nsp), '20')
         self.assertEqual(r.returncode, 0, r.stderr.decode())
@@ -536,6 +683,101 @@ class MountReader(unittest.TestCase):
             r = self.run_harness('info', str(self.keys), str(dump))
             self.assertNotEqual(r.returncode, 0, dump)
             self.assertIn(needle, r.stderr.decode(), dump)
+
+
+    # ---- Fase 6: update/DLC overlay -------------------------------------
+
+    def assert_merged(self, dumps):
+        """rom is the merged RomFS (update wins), ExeFS the update's."""
+        r = self.run_harness('list', str(self.keys), dumps)
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        listed = {}
+        for line in r.stdout.decode().splitlines():
+            kind, rest = line.split(' ', 1)
+            if kind == 'f':
+                path, size = rest.rsplit(' ', 1)
+                listed[path.lstrip('/')] = int(size)
+        self.assertEqual(listed, {p: len(b) for p, b in self.merged_files.items()})
+        for path, want in self.merged_files.items():
+            r = self.run_harness('cat', str(self.keys), dumps, '/' + path)
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
+            self.assertEqual(hashlib.sha256(r.stdout).hexdigest(),
+                             hashlib.sha256(want).hexdigest(), path)
+        # The deleted base file is gone; the changed one is the update's.
+        r = self.run_harness('cat', str(self.keys), dumps, '/sound/bank.bnk')
+        self.assertNotEqual(r.returncode, 0)
+        # Unaligned ranges across patch/original boundaries and cache blocks.
+        for off, length in [(0, 17), (65535, 70000), ((256 << 10) - 3, 6),
+                            ((1 << 20) + 13, 123457), (len(BIG) - 10, 100)]:
+            r = self.run_harness('range', str(self.keys), dumps, '/data/big.bin',
+                                 str(off), str(length))
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
+            self.assertEqual(r.stdout, BIG[off:off + length], f'range {off}+{length}')
+        # ExeFS modules are the update's.
+        for name, want in self.update_modules.items():
+            r = self.run_harness('exefs-cat', str(self.keys), dumps, name)
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
+            self.assertEqual(r.stdout, want, name)
+
+    def test_bktr_update_overlay_separate_dumps(self):
+        self.assert_merged(f'{self.base_nsp}:{self.bktr_update_nsp}')
+        r = self.run_harness('info', str(self.keys), str(self.base_nsp),
+                             str(self.bktr_update_nsp))
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        self.assertIn('BKTR overlay', r.stdout.decode())
+
+    def test_bktr_update_overlay_merged_dump_and_dlc(self):
+        self.assert_merged(str(self.merged_nsp))
+        r = self.run_harness('prov-aoc-indices', str(self.keys), str(self.merged_nsp))
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        self.assertEqual(r.stdout.decode().split(), ['3'])
+        r = self.run_harness('prov-aoc-list', str(self.keys), str(self.merged_nsp), '3')
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        listed = {line.split(' ', 1)[1].rsplit(' ', 1)[0].lstrip('/')
+                  for line in r.stdout.decode().splitlines() if line.startswith('f ')}
+        self.assertEqual(listed, set(self.dlc_files))
+        for path, want in self.dlc_files.items():
+            r = self.run_harness('prov-aoc-cat', str(self.keys), str(self.merged_nsp),
+                                 '3', '/' + path)
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
+            self.assertEqual(r.stdout, want, path)
+        # An index that is not mounted answers not found, not empty.
+        r = self.run_harness('prov-aoc-cat', str(self.keys), str(self.merged_nsp),
+                             '4', '/dlc/readme.txt')
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_dlc_separate_dump_beside_base(self):
+        dumps = f'{self.base_nsp}:{self.dlc_nsp}'
+        r = self.run_harness('prov-aoc-indices', str(self.keys), dumps)
+        self.assertEqual(r.stdout.decode().split(), ['3'])
+        r = self.run_harness('prov-aoc-cat', str(self.keys), dumps, '3', '/dlc/readme.txt')
+        self.assertEqual(r.stdout, self.dlc_files['dlc/readme.txt'])
+        # rom is still the base's, untouched by the DLC layer.
+        r = self.run_harness('cat', str(self.keys), dumps, '/data/small.txt')
+        self.assertEqual(r.stdout, ROMFS_FILES['data/small.txt'])
+
+    def test_plain_update_romfs_wins(self):
+        self.assert_merged(f'{self.base_nsp}:{self.plain_update_nsp}')
+
+    def test_bktr_update_as_nsz(self):
+        self.assert_merged(f'{self.base_nsp}:{self.bktr_update_nsz}')
+
+    def test_provider_layered_dump_list(self):
+        dumps = f'{self.base_nsp}:{self.bktr_update_nsp}:{self.dlc_nsp}'
+        r = self.run_harness('prov-info', str(self.keys), dumps, '0')
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        self.assertIn('state 1', r.stdout.decode())
+        r = self.run_harness('prov-cat', str(self.keys), dumps, '/update/added.txt')
+        self.assertEqual(r.stdout, self.merged_files['update/added.txt'])
+        r = self.run_harness('prov-cat', str(self.keys), dumps, '/data/small.txt')
+        self.assertEqual(r.stdout, self.merged_files['data/small.txt'])
+
+    def test_damaged_bktr_table_is_refused_with_reason(self):
+        r = self.run_harness('info', str(self.keys), str(self.base_nsp),
+                             str(self.bad_bktr_nsp))
+        self.assertNotEqual(r.returncode, 0)
+        err = r.stderr.decode()
+        self.assertTrue(any(w in err for w in ('indirect', 'BKTR', 'master hash')), err)
 
     # ---- Fase 4: the rom provider over the reader -------------------------
 

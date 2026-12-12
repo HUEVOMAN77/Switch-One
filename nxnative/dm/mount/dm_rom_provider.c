@@ -1,6 +1,7 @@
 // Modo Montaje (KYVREN), Fase 4: see dm_rom_provider.h. The provider owns
 // one dm_mount for the process's life in the host (hle_fs.c never closes
 // it, as the mount table is permanent); the test harness closes its own.
+#define _GNU_SOURCE
 #include "dm_rom_provider.h"
 #include <errno.h>
 #include <stdio.h>
@@ -10,6 +11,8 @@
 struct dm_rom_provider {
     dm_mount *mount;
     char *dump_path;
+    int aoc_index;   // -1: rom; otherwise the DLC index served
+    int shared;      // an aoc provider: the mount belongs to the rom provider
 };
 
 static void say(char *reason, size_t reasonn, const char *text) {
@@ -23,8 +26,21 @@ dm_rom_provider *dm_rom_provider_open(const char *dump_path, const char *keys_pa
     say(reason, reasonn, "");
     if (!dump_path || !*dump_path) return NULL;   // classic: no mount requested
     char err[512];
-    const char *paths[1] = {dump_path};
-    dm_mount *m = dm_mount_open(paths, 1, keys_path, err, sizeof err);
+    // ':'-separated dump list: base, newest update, DLC (Fase 6). A dump
+    // path with a ':' in it cannot be named this way; shared storage on
+    // Android (where dumps live) forbids ':' in file names anyway.
+    char *list = strdup(dump_path);
+    const char *paths[64];
+    int npaths = 0;
+    if (list) {
+        char *save = NULL;
+        for (char *tok = strtok_r(list, ":", &save); tok && npaths < 64;
+             tok = strtok_r(NULL, ":", &save))
+            if (*tok) paths[npaths++] = tok;
+    }
+    dm_mount *m = npaths ? dm_mount_open(paths, npaths, keys_path, err, sizeof err) : NULL;
+    if (!npaths) snprintf(err, sizeof err, "mount: no dump file given");
+    free(list);
     if (m && !dm_mount_has_romfs(m)) {
         // A program NCA with only an ExeFS section opens in the reader (the
         // NSO phase will want it), but it cannot serve `rom`: say so and
@@ -50,13 +66,14 @@ dm_rom_provider *dm_rom_provider_open(const char *dump_path, const char *keys_pa
         return NULL;
     }
     p->mount = m;
+    p->aoc_index = -1;
     if (state) *state = DM_ROM_MOUNTED;
     return p;
 }
 
 void dm_rom_provider_close(dm_rom_provider *p) {
     if (!p) return;
-    dm_mount_close(p->mount);
+    if (!p->shared) dm_mount_close(p->mount);
     free(p->dump_path);
     free(p);
 }
@@ -75,31 +92,55 @@ uint64_t dm_rom_provider_title_id(const dm_rom_provider *p) {
 }
 
 uint64_t dm_rom_provider_work_size(const dm_rom_provider *p) {
-    return p ? dm_mount_romfs_work_size(p->mount) : 0;
+    if (!p) return 0;
+    return p->aoc_index >= 0 ? dm_mount_aoc_work_size(p->mount, p->aoc_index)
+                             : dm_mount_romfs_work_size(p->mount);
+}
+int dm_rom_provider_aoc_indices(dm_rom_provider *p, int *out, int max) {
+    return p ? dm_mount_aoc_indices(p->mount, out, max) : 0;
+}
+dm_rom_provider *dm_rom_provider_aoc_open(dm_rom_provider *p, int index) {
+    if (!p) { errno = EINVAL; return NULL; }
+    int indices[256];
+    int n = dm_mount_aoc_indices(p->mount, indices, 256);
+    int found = 0;
+    for (int i = 0; i < n && i < 256; i++) if (indices[i] == index) found = 1;
+    if (!found) { errno = ENOENT; return NULL; }
+    dm_rom_provider *a = calloc(1, sizeof *a);
+    if (!a || !(a->dump_path = strdup(p->dump_path))) {
+        free(a); errno = ENOMEM; return NULL;
+    }
+    a->mount = p->mount;
+    a->aoc_index = index;
+    a->shared = 1;
+    return a;
 }
 
 int dm_rom_provider_stat(dm_rom_provider *p, const char *rest, dm_mount_entry *out) {
     if (!p || !rest || !out) { errno = EINVAL; return -1; }
-    return dm_mount_stat(p->mount, rest, out);
+    return p->aoc_index >= 0 ? dm_mount_aoc_stat(p->mount, p->aoc_index, rest, out)
+                             : dm_mount_stat(p->mount, rest, out);
 }
 
 int dm_rom_provider_list(dm_rom_provider *p, const char *rest,
                          int (*cb)(void *ctx, const char *name, int is_dir, uint64_t size),
                          void *ctx) {
     if (!p || !rest || !cb) { errno = EINVAL; return -1; }
-    return dm_mount_list(p->mount, rest, cb, ctx);
+    return p->aoc_index >= 0 ? dm_mount_aoc_list(p->mount, p->aoc_index, rest, cb, ctx)
+                             : dm_mount_list(p->mount, rest, cb, ctx);
 }
 
 dm_mount_file *dm_rom_provider_open_file(dm_rom_provider *p, const char *rest,
                                          uint64_t *size_out) {
     if (!p || !rest) { errno = EINVAL; return NULL; }
-    return dm_mount_open_file(p->mount, rest, size_out);
+    return p->aoc_index >= 0 ? dm_mount_aoc_open_file(p->mount, p->aoc_index, rest, size_out)
+                             : dm_mount_open_file(p->mount, rest, size_out);
 }
 
 int dm_rom_provider_write_errno(dm_rom_provider *p, const char *rest, int create) {
     if (create && p && rest) {
         dm_mount_entry e;
-        if (!dm_mount_stat(p->mount, rest, &e)) return EEXIST;
+        if (!dm_rom_provider_stat(p, rest, &e)) return EEXIST;
     }
     return EROFS;
 }

@@ -14,6 +14,10 @@
 //   t_mount prov-range <keys> <dump> <path> <off> <len>
 //   t_mount prov-stat  <keys> <dump> <path>   "dir" / "file <size>", errno name on failure
 //   t_mount prov-write <keys> <dump> <path> <create 0|1>   the write errno, by name
+//   <dump> may be a ':'-separated list (base:update:dlc, Fase 6 layers)
+//   t_mount prov-aoc-indices <keys> <dumps>   mounted DLC indices, one per line
+//   t_mount prov-aoc-list <keys> <dumps> <index>
+//   t_mount prov-aoc-cat  <keys> <dumps> <index> <path>
 #include "../dm_mount.h"
 #include "../dm_rom_provider.h"
 #include <errno.h>
@@ -24,8 +28,14 @@
 
 static dm_mount *open_or_die(const char *keys, const char *dump) {
     char err[512];
-    const char *paths[1] = {dump};
-    dm_mount *m = dm_mount_open(paths, 1, keys, err, sizeof err);
+    // ':'-separated dump list, as DM_ROMFS_MOUNT carries it (Fase 6 layers).
+    char *list = strdup(dump);
+    const char *paths[64]; int npaths = 0;
+    char *save = NULL;
+    for (char *tok = strtok_r(list, ":", &save); tok && npaths < 64; tok = strtok_r(NULL, ":", &save))
+        if (*tok) paths[npaths++] = tok;
+    dm_mount *m = dm_mount_open(paths, npaths, keys, err, sizeof err);
+    free(list);
     if (!m) { fprintf(stderr, "open failed: %s\n", err); exit(1); }
     return m;
 }
@@ -103,6 +113,39 @@ static int provider_main(const char *mode, int argc, char **argv) {
     }
     if (!p) { fprintf(stderr, "provider not mounted (state %d): %s\n", state, reason); return 1; }
     int rc = 0;
+    if (!strcmp(mode, "prov-aoc-indices")) {
+        int indices[256]; int n = dm_rom_provider_aoc_indices(p, indices, 256);
+        for (int i = 0; i < n && i < 256; i++) printf("%d\n", indices[i]);
+        dm_rom_provider_close(p);
+        return 0;
+    }
+    if (!strncmp(mode, "prov-aoc-", 9) && argc > 4) {
+        // prov-aoc-cat <keys> <dumps> <index> <path>; prov-aoc-list likewise
+        dm_rom_provider *a = dm_rom_provider_aoc_open(p, atoi(argv[4]));
+        if (!a) { fprintf(stderr, "aoc %s: %s\n", argv[4], errno_name(errno)); dm_rom_provider_close(p); return 1; }
+        if (!strcmp(mode, "prov-aoc-list")) {
+            prov_walk_ctx ctx = {a, "", 0};
+            if (dm_rom_provider_list(a, "/", prov_walk_cb, &ctx) || ctx.bad) rc = 1;
+        } else if (!strcmp(mode, "prov-aoc-cat") && argc > 5) {
+            uint64_t size = 0;
+            dm_mount_file *f = dm_rom_provider_open_file(a, argv[5], &size);
+            if (!f) { fprintf(stderr, "prov-aoc-cat %s: %s\n", argv[5], errno_name(errno)); rc = 1; }
+            else {
+                uint8_t buf[65536]; uint64_t off = 0;
+                while (off < size) {
+                    size_t take = size - off > sizeof buf ? sizeof buf : (size_t)(size - off);
+                    ssize_t r = dm_mount_file_pread(f, off, buf, take);
+                    if (r <= 0) { rc = 1; break; }
+                    fwrite(buf, 1, (size_t)r, stdout);
+                    off += (uint64_t)r;
+                }
+                dm_mount_file_close(f);
+            }
+        } else rc = 2;
+        dm_rom_provider_close(a);
+        dm_rom_provider_close(p);
+        return rc;
+    }
     if (!strcmp(mode, "prov-list")) {
         prov_walk_ctx ctx = {p, "", 0};
         const char *dir = argc > 4 ? argv[4] : "/";

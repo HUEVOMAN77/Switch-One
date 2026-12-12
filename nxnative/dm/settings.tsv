@@ -9,7 +9,7 @@ DM_ADAPT_OPMODE_RESET	bool	0	profile	start	perf_android.c	an operation mode chan
 DM_ADAPT_UP_PCT	int	90	profile	?	perf_android.c	the governor steps up a rate when frames fit in this percent of the faster rate's budget (1..99)
 DM_ALIAS_WINDOWS	bool		debug	?	hle_svc.c	
 DM_AOC_DIR	str		porter	?	hle_fs.c hle_misc.c	the folder of the add-on content (DLC) the porter installed
-DM_AOC_OWNED	int		debug	?	hle_misc.c	
+DM_AOC_OWNED	str		porter	start	hle_misc.c	add-on content indices the game owns, comma-separated (Modo Montaje Fase 6: DLC mounted from the original dumps has no extracted folder to list); 0 = none, a test switch
 DM_AUDIO	int		debug	start	hle_audio.c	silent sink (Android defaults to real output)
 DM_AUDIO_DUMP	str		debug	?	hle_audio.c	
 DM_AUDIO_MUTE	bool		debug	?	hle_audio.c	diagnostic: the whole real-output path (AudioUnit callback pacing, background take-over) but with the output silenced (lifecycle tests on the Mac without noise)
@@ -220,7 +220,7 @@ DM_QOS_MAP	bool		debug	?	hle_thread.c
 DM_RENDER_SCALE	float		debug	live	hle_nvn.c loader.c	games with a render-scale stub (Tears of the Kingdom, Breath of the Wild): the 3D views at that fraction of the game's size; 1.0 gives the game's own dynamic resolution back
 DM_RES_CHECK	str		debug,ios	?	nvn_mtl.m	
 DM_ROMFS	str		porter	?	front_android.c	a RomFS folder outside the app's files folder (porter install --romfs-at)
-DM_ROMFS_MOUNT	str		porter	start	hle_fs.c	Modo Montaje: path of the original dump (NSP/XCI/NSZ/XCZ) whose RomFS serves the guest rom mount read-only (Fase 4 provider in hle_fs.c over dm/mount); unset = the classic extracted folder, which stays the fallback when the dump cannot be mounted
+DM_ROMFS_MOUNT	str		porter	start	hle_fs.c	Modo Montaje: ':'-separated original dumps (base, then newest update and DLC; NSP/XCI/NSZ/XCZ) whose layered RomFS serves the guest rom mount read-only (Fase 4 provider, Fase 6 BKTR update overlay + DLC aoc in hle_fs.c over dm/mount); unset = the classic extracted folder, which stays the fallback when the dumps cannot be mounted
 DM_ROMFS_OVERLAY	str		debug	?	hle_fs.c	
 DM_ROMFS_ZSTD	bool	0	porter	?	hle_fs.c	1 = the RomFS holds zstd-packed files (porter writes it for a packed RomFS)
 DM_ROOT	str		app	?	gfx_vk_exec.c gfx_vk_pipeline_cache.inc gfx_vk_present.c …	the app's files folder (the Android front end sets it)

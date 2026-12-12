@@ -137,9 +137,12 @@ static inline void zf_close(int fd) { (void)fd; }
 static inline int zf_size(int dfd, const char *name, struct stat *st) { (void)dfd; (void)name; (void)st; return 0; }
 #endif
 
-// Modo Montaje (KYVREN), Fase 4: DM_ROMFS_MOUNT=<dump path> (with
-// DM_MOUNT_KEYS naming the player's prod.keys) makes the original
-// NSP/XCI/NSZ/XCZ the provider of `rom`: open/stat/list/read resolve
+// Modo Montaje (KYVREN), Fases 4-6: DM_ROMFS_MOUNT=<dump list> (base, then
+// the newest update and the DLC dumps, ':'-separated; with DM_MOUNT_KEYS
+// naming the player's prod.keys) makes the original NSP/XCI/NSZ/XCZ the
+// provider of `rom` (the update's BKTR overlay over the base when an
+// update is in the list) and of each mounted add-on content index:
+// open/stat/list/read resolve
 // against the mounted RomFS index (dm/mount/dm_rom_provider.c over the
 // Fase 3 reader) instead of the extracted folder, with the same guest
 // semantics and the same errors. The folder (DM_ROMFS) stays as the
@@ -155,6 +158,7 @@ static inline int zf_size(int dfd, const char *name, struct stat *st) { (void)df
 #include "dm_rom_provider.h"
 static dm_rom_provider *g_rom_prov;
 static int g_rom_prov_tried;
+static const char *envdir(const char *var, const char *rel, char *buf, size_t n);   // below
 static dm_mount_file *g_mf[65536];        // fd -> mounted file (the fd itself is a /dev/null placeholder)
 static uint64_t g_mf_size[65536];
 static dm_rom_provider *rom_provider_for(const char *fallback_dir) {
@@ -178,8 +182,27 @@ static dm_rom_provider *rom_provider_for(const char *fallback_dir) {
             dump, reason, fallback_dir ? fallback_dir : "(unset)");
     return g_rom_prov;
 }
+
+// Fase 6: the mounted DLC provider for one aoc index, from the same dump
+// list as rom (opened once, kept for the process like the rom provider).
+// NULL when rom is classic/fallback or the index is not in the dumps: the
+// extracted aoc folder then serves, or the index answers not found.
+static dm_rom_provider *g_aoc_prov[2001];   // aoc indices run 1..2000 (hle_misc.c)
+static dm_rom_provider *aoc_provider_for(int index) {
+    if (index < 0 || index >= (int)(sizeof g_aoc_prov / sizeof *g_aoc_prov)) return NULL;
+    if (g_aoc_prov[index]) return g_aoc_prov[index];
+    char b[1024];
+    dm_rom_provider *rom = rom_provider_for(envdir("DM_ROMFS", "romfs", b, sizeof b));
+    if (!rom) return NULL;
+    g_aoc_prov[index] = dm_rom_provider_aoc_open(rom, index);
+    if (g_aoc_prov[index])
+        LOG("fs: add-on content %d mounted from the original dump(s) %s", index,
+            getenv("DM_ROMFS_MOUNT") ?: "");
+    return g_aoc_prov[index];
+}
 #else
 static inline dm_rom_provider *rom_provider_for(const char *fallback_dir) { (void)fallback_dir; return NULL; }
+static inline dm_rom_provider *aoc_provider_for(int index) { (void)index; return NULL; }
 #endif
 
 static const char *envdir(const char *var, const char *rel, char *buf, size_t n) {
@@ -567,18 +590,31 @@ static int aoc_dir(char *dir, size_t n, int index) {
     const char *base = getenv("DM_AOC_DIR"); struct stat st;
     return base && *base && snprintf(dir, n, "%s/%d", base, index) < (int)n && !stat(dir, &st) && S_ISDIR(st.st_mode);
 }
-HLE_FORCE("_ZN2nn2fs31QueryMountAddOnContentCacheSizeEPmi", "fsp-srv; add-on content reads the host directory directly, the cache is the size of its RomFS file table", Result, h_fs_QueryAocCache, size_t *out, int index) {
+HLE_FORCE("_ZN2nn2fs31QueryMountAddOnContentCacheSizeEPmi", "fsp-srv; add-on content reads the host directory directly, the cache is the size of its RomFS file table; mounted from the dump (Modo Montaje Fase 6), the cache is that DLC RomFS table's size", Result, h_fs_QueryAocCache, size_t *out, int index) {
     char dir[1024];
     *out = aoc_dir(dir, sizeof dir, index) ? romfs_work_size(dir) : 0x1000;   // an index the host does not have: the earlier minimum; the mount then fails
+#if defined(__ANDROID__)
+    dm_rom_provider *prov = aoc_provider_for(index);
+    if (prov) { uint64_t w = dm_rom_provider_work_size(prov); if (w > *out) *out = (size_t)w; }
+#endif
     return RES_OK;
 }
-HLE_FORCE("_ZN2nn2fs17MountAddOnContentEPKciPvm", "fsp-srv; add-on content → DM_AOC_DIR/<index> (read-only)", Result, h_fs_MountAoc, const char *name, int index, void *cache, size_t sz) {
+HLE_FORCE("_ZN2nn2fs17MountAddOnContentEPKciPvm", "fsp-srv; add-on content → DM_AOC_DIR/<index> (read-only), or the mounted DLC dump (Modo Montaje Fase 6)", Result, h_fs_MountAoc, const char *name, int index, void *cache, size_t sz) {
     (void)cache; (void)sz; char dir[1024];
-    if (!aoc_dir(dir, sizeof dir, index)) {
-        LOG("fs mount add-on content %s: index %d does not exist (DM_AOC_DIR=%s)", name, index, getenv("DM_AOC_DIR") ? getenv("DM_AOC_DIR") : "unset");
+    int have_dir = aoc_dir(dir, sizeof dir, index);
+    dm_rom_provider *prov = aoc_provider_for(index);   // Fase 6: DLC in the dump list wins over the extracted folder
+    if (!have_dir && !prov) {
+        LOG("fs mount add-on content %s: index %d does not exist (DM_AOC_DIR=%s, DM_ROMFS_MOUNT=%s)", name, index,
+            getenv("DM_AOC_DIR") ? getenv("DM_AOC_DIR") : "unset",
+            getenv("DM_ROMFS_MOUNT") ? "set, index not in the dumps" : "unset");
         return RES_TARGET_NOT_FOUND;
     }
-    return mount(name, dir, 1);   // mount_ex logs it
+    Result r = mount(name, have_dir ? dir : "", 1);   // mount_ex logs it; a mounted-only index has no folder
+    if (r == RES_OK && prov) {
+        PATH_LOCK();
+        for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) { g_mnt[i].rom_prov = prov; break; }
+    }
+    return r;
 }
 // System data archives are firmware content, which the tool does not ship. DM_SYSDATA=<folder>: the player's own, one RomFS folder per title, <folder>/<16-digit title ID>
 // (porter --firmware extracts the profile's sysdata titles from their firmware dump into the data pack). Without it, 0100000000000802, MiiModel (Mario Kart 8 Deluxe mounts it as

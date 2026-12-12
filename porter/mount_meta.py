@@ -431,7 +431,11 @@ def _read_control(source, header, tickets, keys, ncz_sections):
     encryption = _check_section_supported(fs_header)
     romfs_rel, romfs_size = _romfs_range(fs_header, end - start)
     generation, secure_value = struct.unpack_from('<II', fs_header, 0x140)
-    nonce = struct.pack('>II', generation, secure_value)
+    # El IV superior CTR es BE(secure_value) || BE(generation): Horizon
+    # escribe el u64 (secure<<32 | generation) en big-endian (Atmosphere
+    # AesCtrStorage::MakeIv; hactool invierte los bytes guardados, que es
+    # lo mismo). Hasta la Fase 5 las mitades iban cambiadas.
+    nonce = struct.pack('>II', secure_value, generation)
 
     candidates = []   # (clave, nonce)
     if encryption == 1:

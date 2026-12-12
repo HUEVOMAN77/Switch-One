@@ -9,6 +9,9 @@
 //     Engage: F001 → 1 (E0), F002 → 2 (H0); the content itself is in the 2.0.0 update's RomFS and each DLC package holds one empty marker file; the game calls MountAddOnContent for each index ListAddOnContent returns (hle_fs.c).
 //   No DM_AOC_DIR: none (on a Switch 2 Mario 1.2.1 uses it to tell whether the upgrade pack is owned, and the user has no Mario add-on content files).
 //   DM_AOC_OWNED=0: always none (test switch, for runs without the DLC).
+//   DM_AOC_OWNED=1,3,…: those indices too (Modo Montaje Fase 6: DLC mounted
+//     from the original dumps has no extracted folder to list, so the pack
+//     names the indices its dump list carries; union with the folder's).
 static int g_aoc[64], g_naoc = -1;
 static int aoc_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 static void aoc_load(void) {
@@ -16,14 +19,29 @@ static void aoc_load(void) {
     g_naoc = 0;
     const char *e = getenv("DM_AOC_OWNED"), *dir = getenv("DM_AOC_DIR"); const char *why = "no DM_AOC_DIR";
     if (e && !strcmp(e, "0")) why = "DM_AOC_OWNED=0";
-    else if (dir && *dir) {
-        why = dir; DIR *d = opendir(dir); struct dirent *ent;
-        while (d && (ent = readdir(d)) && g_naoc < (int)(sizeof g_aoc / sizeof *g_aoc)) {
-            char *end; long i = strtol(ent->d_name, &end, 10);
-            if (ent->d_name[0] >= '1' && ent->d_name[0] <= '9' && !*end && i <= 2000) g_aoc[g_naoc++] = (int)i;
+    else {
+        if (e && *e) {
+            why = "DM_AOC_OWNED";
+            const char *p = e;
+            while (*p && g_naoc < (int)(sizeof g_aoc / sizeof *g_aoc)) {
+                char *end; long i = strtol(p, &end, 10);
+                if (end == p) break;
+                if (i >= 1 && i <= 2000) g_aoc[g_naoc++] = (int)i;
+                p = *end == ',' ? end + 1 : end;
+            }
         }
-        if (d) closedir(d);
+        if (dir && *dir) {
+            why = dir; DIR *d = opendir(dir); struct dirent *ent;
+            while (d && (ent = readdir(d)) && g_naoc < (int)(sizeof g_aoc / sizeof *g_aoc)) {
+                char *end; long i = strtol(ent->d_name, &end, 10);
+                if (ent->d_name[0] >= '1' && ent->d_name[0] <= '9' && !*end && i <= 2000) g_aoc[g_naoc++] = (int)i;
+            }
+            if (d) closedir(d);
+        }
         qsort(g_aoc, g_naoc, sizeof *g_aoc, aoc_int_cmp);
+        int w = 0;   // union: drop duplicates between the env list and the folder
+        for (int i = 0; i < g_naoc; i++) if (!w || g_aoc[i] != g_aoc[w - 1]) g_aoc[w++] = g_aoc[i];
+        g_naoc = w;
     }
     char list[256] = ""; for (int i = 0; i < g_naoc; i++) snprintf(list + strlen(list), sizeof list - strlen(list), "%s%d", i ? "," : "", g_aoc[i]);
     LOG("aoc: reporting %d add-on contents {%s} (%s)", g_naoc, list, why);

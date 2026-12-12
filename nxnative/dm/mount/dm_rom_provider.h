@@ -30,8 +30,11 @@ enum {
     DM_ROM_FAILED = 3,    // the dump did not open and there is no folder either
 };
 
-// Open the provider for one dump path (NULL/empty = classic, no mount
-// requested). keys_path is the player's prod.keys (NULL reads DM_MOUNT_KEYS,
+// Open the provider for a dump path list (NULL/empty = classic, no mount
+// requested): the base dump, then the newest update and the DLC dumps,
+// ':'-separated as DM_ROMFS_MOUNT carries them (Fase 6 overlay; one merged
+// dump is a list of one). keys_path is the player's prod.keys (NULL reads
+// DM_MOUNT_KEYS,
 // as dm_mount_open does). fallback_exists says whether the classic RomFS
 // folder is there to fall back to. Returns the provider only when mounted;
 // *state says which case it was and reason (when given) carries the plain
@@ -62,3 +65,11 @@ dm_mount_file *dm_rom_provider_open_file(dm_rom_provider *p, const char *rest,
 // The errno a write to this path answers: EEXIST for a create over an
 // existing entry, EROFS for every other write. Never 0.
 int dm_rom_provider_write_errno(dm_rom_provider *p, const char *rest, int create);
+
+// DLC mounted beside rom (Fase 6): the aoc indices the dumps carry, and a
+// provider serving one index's RomFS (same stat/list/open/write answers).
+// The aoc provider shares the rom provider's mount: closing it does not
+// close the mount, and it must not outlive the rom provider. NULL when the
+// index is not mounted (the classic aoc folder then serves, or not found).
+int dm_rom_provider_aoc_indices(dm_rom_provider *p, int *out, int max);
+dm_rom_provider *dm_rom_provider_aoc_open(dm_rom_provider *p, int index);

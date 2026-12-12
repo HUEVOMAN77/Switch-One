@@ -271,6 +271,7 @@ typedef struct {
     uint8_t fs_header[SECTOR];
     uint64_t fs_off, fs_size;   // the filesystem inside the section, once opened
     uint8_t key[16], nonce[8];  // section CTR key/nonce, once resolved
+    uint32_t generation, secure;  // FsHeader 0x140/0x144 (the CTR upper IV halves)
     int opened;
 } section_t;
 
@@ -304,19 +305,42 @@ typedef struct cent {
     struct cent *hnext, *lprev, *lnext;
 } cent_t;
 
+// One served filesystem layer (Fase 6): the base program, the update
+// program (its RomFS is the BKTR virtual section over the base, or a plain
+// full RomFS), or one DLC data NCA. The RomFS index tables stay in RAM;
+// file bytes are read by ranges from the dump(s) underneath.
+typedef struct layer {
+    nca_t *nca;
+    int romfs_sec, exefs_sec;   // section indices in nca (-1: none)
+    uint8_t *dir_table, *file_table;
+    uint64_t dir_table_size, file_table_size, romfs_data_off, romfs_size;
+    uint64_t n_dirs, n_files;
+    struct { char name[64]; uint64_t off, size; } *exefs; int n_exefs;
+    // BKTR (AesCtrEx + indirect) virtual RomFS section, update layers only:
+    // relocation entries map virtual section offsets onto the patch data
+    // (is_patch) or the base section; subsection entries give the CTR
+    // generation for each physical patch range. Tables are the bucket
+    // trees of the FsHeader patch_info, parsed once at open.
+    int bktr;
+    struct { uint64_t virt, phys; uint32_t is_patch; } *reloc; int n_reloc;
+    struct { uint64_t off; uint32_t generation; uint8_t encrypted; } *subsec; int n_subsec;
+    uint64_t virt_size;         // virtual section size (indirect tree end)
+    uint64_t phys_data_size;    // patch data size (before the tables)
+    struct layer *base;         // the base layer a BKTR section reads through
+} layer_t;
+
 struct dm_mount {
     dump_t *dumps; int n_dumps;
     key_ent *keys; int n_keys;
     ticket_t *tickets; int n_tickets;
     nca_t *ncas; int n_ncas, cap_ncas;
-    nca_t *program;             // the base program NCA served
-    int romfs_sec, exefs_sec;   // section indices in program (-1: none)
-    // RomFS index: the two tables in RAM; entries are walked by offset
-    uint8_t *dir_table, *file_table;
-    uint64_t dir_table_size, file_table_size, romfs_data_off, romfs_size;
-    uint64_t n_dirs, n_files;
-    // ExeFS index
-    struct { char name[64]; uint64_t off, size; } *exefs; int n_exefs;
+    nca_t *program;             // the base program NCA
+    layer_t *base_layer;        // base program layer
+    layer_t *update_layer;      // update program layer, when given
+    layer_t *rom_layer;         // the layer serving rom (update, else base)
+    layer_t *exefs_layer;       // the layer serving ExeFS (update, else base)
+    int has_update;
+    struct { int index; layer_t *layer; } *aoc; int n_aoc;  // DLC by aoc index
     // LRU block cache of decrypted/decompressed plaintext blocks
     pthread_mutex_t cache_mu;
     cent_t *buckets[4096];
@@ -328,7 +352,8 @@ struct dm_mount {
 
 struct dm_mount_file {
     dm_mount *m;
-    uint64_t off;               // absolute offset in the program NCA
+    layer_t *layer;
+    uint64_t off;               // offset in the layer's (virtual) RomFS section
     uint64_t size;
 };
 
@@ -642,7 +667,7 @@ static int cache_read(dm_mount *m, uint64_t key, uint32_t off_in_block, void *bu
     pthread_mutex_unlock(&m->cache_mu);
     return (int)n;
 }
-typedef struct { nca_t *nca; int sec; uint64_t block_off; } plain_fill_ctx;
+typedef struct { nca_t *nca; int sec; uint64_t block_off; layer_t *bktr; } plain_fill_ctx;
 // Fill one 256 KiB plaintext block of a plain NCA (or an NCZ's encrypted
 // head): raw bytes from the dump, with the part inside the section decrypted.
 static int fill_plain_block(dm_mount *m, void *vctx, uint8_t **out, uint32_t *len) {
@@ -650,24 +675,49 @@ static int fill_plain_block(dm_mount *m, void *vctx, uint8_t **out, uint32_t *le
     nca_t *nca = ctx->nca;
     section_t *sec = &nca->sec[ctx->sec];
     dump_t *d = &m->dumps[nca->dump];
+    uint64_t raw_off = ctx->bktr ? sec->start + ctx->block_off : ctx->block_off;
     uint64_t want = CACHE_BLOCK;
-    if (ctx->block_off + want > nca->nca_size) want = nca->nca_size - ctx->block_off;
-    if (nca->is_ncz && ctx->block_off + want > NCZ_HEAD) want = NCZ_HEAD - ctx->block_off;
+    if (raw_off + want > nca->nca_size) want = nca->nca_size - raw_off;
+    if (nca->is_ncz && raw_off + want > NCZ_HEAD) want = NCZ_HEAD - raw_off;
     uint8_t *data = malloc(CACHE_BLOCK);
     if (!data) { errno = ENOMEM; return -1; }
     memset(data, 0, CACHE_BLOCK);
-    if (want && pread_full(d->fd, data, (size_t)want, nca->entry_off + ctx->block_off)) {
+    if (want && pread_full(d->fd, data, (size_t)want, nca->entry_off + raw_off)) {
         free(data); errno = EIO;
         mlog("mount: reading %s at %#llx failed (%s) -- the dump file moved or the storage dropped it?",
-             d->path, (unsigned long long)(nca->entry_off + ctx->block_off), strerror(errno));
+             d->path, (unsigned long long)(nca->entry_off + raw_off), strerror(errno));
         return -1;
     }
     // Decrypt the intersection with the section. A plain NCA uses the
     // resolved section key; an NCZ head uses the clear key/counter of the
     // NCZ section table (the bytes before 0x4000 stayed encrypted there).
+    // A BKTR patch block (ctx->bktr, block_off section-relative physical)
+    // decrypts per subsection: nonce BE(secure) || BE(subsection
+    // generation), counter from the absolute NCA offset, as Horizon's
+    // AesCtrCounterExtendedStorage builds it; a subsection marked
+    // not-encrypted stays as it is.
+    if (ctx->bktr) {
+        uint64_t lo = ctx->block_off, hi = lo + CACHE_BLOCK;
+        if (hi > ctx->bktr->phys_data_size) hi = ctx->bktr->phys_data_size;
+        for (int i = 0; i < ctx->bktr->n_subsec && lo < hi; i++) {
+            uint64_t so = ctx->bktr->subsec[i].off;
+            uint64_t se = i + 1 < ctx->bktr->n_subsec ? ctx->bktr->subsec[i + 1].off
+                                                      : ctx->bktr->phys_data_size;
+            uint64_t a = lo > so ? lo : so, b = hi < se ? hi : se;
+            if (a >= b || !ctx->bktr->subsec[i].encrypted) continue;
+            uint8_t nonce[8] = {sec->secure >> 24, sec->secure >> 16, sec->secure >> 8, sec->secure,
+                                ctx->bktr->subsec[i].generation >> 24, ctx->bktr->subsec[i].generation >> 16,
+                                ctx->bktr->subsec[i].generation >> 8, ctx->bktr->subsec[i].generation};
+            aes_ctx c; aes_key(&c, sec->key);
+            aes_ctr_xor(&c, nonce, sec->start + a, data + (a - ctx->block_off), (size_t)(b - a));
+            wipe(&c, sizeof c);
+        }
+        *out = data; *len = CACHE_BLOCK;
+        return 0;
+    }
     uint64_t lo = ctx->block_off > sec->start ? ctx->block_off : sec->start;
     uint64_t hi = ctx->block_off + CACHE_BLOCK < sec->end ? ctx->block_off + CACHE_BLOCK : sec->end;
-    if (lo < hi && sec->enc_type == 3) {
+    if (lo < hi && (sec->enc_type == 3 || sec->enc_type == 4)) {
         if (nca->is_ncz) {
             for (int i = 0; i < nca->n_ncz_secs; i++) {
                 uint64_t so = nca->ncz_secs[i].off, se = so + nca->ncz_secs[i].size;
@@ -734,12 +784,71 @@ static ssize_t section_read(dm_mount *m, nca_t *nca, int sec_idx, uint64_t abs_o
             uint32_t in = (uint32_t)(at - block_off);
             size_t take = CACHE_BLOCK - in; if (take > n - done) take = n - done;
             if (nca->is_ncz && at + take > NCZ_HEAD) take = (size_t)(NCZ_HEAD - at);
-            plain_fill_ctx ctx = {nca, sec_idx, block_off};
+            plain_fill_ctx ctx = {nca, sec_idx, block_off, NULL};
             uint64_t key = (uint64_t)nca->uid << 40 | (uint64_t)sec_idx << 32 | (uint32_t)(block_off / CACHE_BLOCK);
             got = cache_read(m, key, in, p + done, take, fill_plain_block, &ctx);
         }
         if (got <= 0) return -1;
         done += (size_t)got;
+    }
+    return (ssize_t)done;
+}
+
+
+// Read a layer's RomFS section at a section-relative (virtual, for BKTR)
+// offset. Plain layers are one physical section read; a BKTR layer walks
+// the relocation entries: patch ranges come from the update's own physical
+// data (AesCtrEx-decrypted per subsection, or plaintext inside an NCZ),
+// original ranges from the base layer's section at the same kind of
+// offset -- the precedence Horizon itself applies, so the update's files
+// win and untouched base files read from the base dump.
+static ssize_t layer_read(dm_mount *m, layer_t *layer, uint64_t off, void *buf, size_t n) {
+    section_t *sec = &layer->nca->sec[layer->romfs_sec];
+    if (!layer->bktr)
+        return section_read(m, layer->nca, layer->romfs_sec, sec->start + off, buf, n);
+    uint8_t *p = buf; size_t done = 0;
+    while (done < n) {
+        uint64_t at = off + done;
+        if (at >= layer->virt_size) { errno = EIO; return -1; }
+        // Last relocation entry with virt <= at (entries are sorted).
+        int lo = 0, hi = layer->n_reloc - 1, idx = -1;
+        while (lo <= hi) {
+            int mid = (lo + hi) / 2;
+            if (layer->reloc[mid].virt <= at) { idx = mid; lo = mid + 1; } else hi = mid - 1;
+        }
+        if (idx < 0) { errno = EIO; return -1; }
+        uint64_t phys = layer->reloc[idx].phys + (at - layer->reloc[idx].virt);
+        uint64_t end = idx + 1 < layer->n_reloc ? layer->reloc[idx + 1].virt : layer->virt_size;
+        size_t take = n - done;
+        if (take > end - at) take = (size_t)(end - at);
+        ssize_t r;
+        if (layer->reloc[idx].is_patch) {
+            if (phys + take > layer->phys_data_size) { errno = EIO; return -1; }
+            if (layer->nca->is_ncz) {
+                // Inside an NCZ the expanded section is plaintext already.
+                r = section_read(m, layer->nca, layer->romfs_sec, sec->start + phys, p + done, take);
+            } else {
+                size_t got = 0;
+                while (got < take) {
+                    uint64_t block_off = (phys + got) & ~(uint64_t)(CACHE_BLOCK - 1);
+                    uint32_t in = (uint32_t)(phys + got - block_off);
+                    size_t t2 = CACHE_BLOCK - in; if (t2 > take - got) t2 = take - got;
+                    plain_fill_ctx ctx = {layer->nca, layer->romfs_sec, block_off, layer};
+                    uint64_t key = (uint64_t)layer->nca->uid << 40 |
+                                   (uint64_t)(layer->romfs_sec | 0x80) << 32 |
+                                   (uint32_t)(block_off / CACHE_BLOCK);
+                    int g = cache_read(m, key, in, p + done + got, t2, fill_plain_block, &ctx);
+                    if (g <= 0) return -1;
+                    got += (size_t)g;
+                }
+                r = (ssize_t)take;
+            }
+        } else {
+            if (!layer->base) { errno = EIO; return -1; }
+            r = layer_read(m, layer->base, phys, p + done, take);
+        }
+        if (r < 0) return -1;
+        done += (size_t)r;
     }
     return (ssize_t)done;
 }
@@ -807,9 +916,17 @@ static int section_key_candidates(dm_mount *m, nca_t *nca, key_cand *cands, int 
 // Verify a section's hash tree head and locate its filesystem. The master
 // hash covers the first hash level, so checking it at open proves the key
 // and the section head without reading the whole section.
-static int section_fs_range(dm_mount *m, nca_t *nca, int sec_idx, char *err, size_t errn) {
+// Section-relative read for filesystem location: virtual for a BKTR RomFS
+// section (the IVFC levels live in virtual space), physical otherwise.
+static ssize_t sec_read_rel(dm_mount *m, layer_t *layer, int sec_idx, uint64_t off, void *buf, size_t n) {
+    if (layer->bktr && sec_idx == layer->romfs_sec) return layer_read(m, layer, off, buf, n);
+    return section_read(m, layer->nca, sec_idx, layer->nca->sec[sec_idx].start + off, buf, n);
+}
+static int section_fs_range(dm_mount *m, layer_t *layer, int sec_idx, char *err, size_t errn) {
+    nca_t *nca = layer->nca;
     section_t *sec = &nca->sec[sec_idx];
-    uint64_t sec_size = sec->end - sec->start;
+    uint64_t sec_size = layer->bktr && sec_idx == layer->romfs_sec ? layer->virt_size
+                                                                   : sec->end - sec->start;
     const uint8_t *hd = sec->fs_header + 8;   // hash_data
     if (sec->hash_type == 1) { sec->fs_off = 0; sec->fs_size = sec_size; return 0; }
     if (sec->hash_type == 3) {   // IVFC (RomFS)
@@ -830,7 +947,7 @@ static int section_fs_range(dm_mount *m, nca_t *nca, int sec_idx, char *err, siz
         uint64_t at = first_off, left = first_size;
         while (left) {
             uint8_t buf[65536]; size_t take = left > sizeof buf ? sizeof buf : (size_t)left;
-            if (section_read(m, nca, sec_idx, sec->start + at, buf, take) < 0)
+            if (sec_read_rel(m, layer, sec_idx, at, buf, take) < 0)
                 return fail(err, errn, EIO, "mount: reading the RomFS hash level failed");
             sha256_update(&sc, buf, take); at += take; left -= take;
         }
@@ -851,7 +968,7 @@ static int section_fs_range(dm_mount *m, nca_t *nca, int sec_idx, char *err, siz
         uint64_t at = first_off, left = first_size;
         while (left) {
             uint8_t buf[65536]; size_t take = left > sizeof buf ? sizeof buf : (size_t)left;
-            if (section_read(m, nca, sec_idx, sec->start + at, buf, take) < 0)
+            if (sec_read_rel(m, layer, sec_idx, at, buf, take) < 0)
                 return fail(err, errn, EIO, "mount: reading the ExeFS hash layer failed");
             sha256_update(&sc, buf, take); at += take; left -= take;
         }
@@ -864,9 +981,174 @@ static int section_fs_range(dm_mount *m, nca_t *nca, int sec_idx, char *err, siz
     }
     return fail(err, errn, EOPNOTSUPP, "mount: section hash type %u is not read yet", sec->hash_type);
 }
+
+// ---- BKTR tables (Fase 6) ------------------------------------------------------
+// An update's RomFS section is AesCtrEx (enc_type 4): patch data, then the
+// indirect (relocation) bucket tree, then the AesCtrEx (subsection) bucket
+// tree, all named by the FsHeader patch_info at +0x100. The tables are
+// encrypted with the plain section CTR (upper IV from the FsHeader), like
+// Horizon's meta storages. A bucket tree table is node storage (an L1 node
+// of offsets, plus L2 nodes when there are very many entry sets) followed
+// by entry sets; every node/set is 0x4000 with a 0x10 header
+// (index, count, end offset). We need the entries in order, not the tree
+// search, so the sets are read straight through and validated.
+#define BKTR_NODE 0x4000
+static uint64_t bktr_node_bytes(int entry_count, int entry_size) {
+    int per_node = (BKTR_NODE - 0x10) / entry_size;
+    int sets = (entry_count + per_node - 1) / per_node;
+    int offsets_per_node = (BKTR_NODE - 0x10) / 8;
+    int l2 = 0;
+    if (sets > offsets_per_node) {
+        int l2_count = (sets + offsets_per_node - 1) / offsets_per_node;
+        l2 = (sets - (offsets_per_node - (l2_count - 1)) + offsets_per_node - 1) / offsets_per_node;
+    }
+    return (uint64_t)(1 + l2) * BKTR_NODE;
+}
+static int parse_bucket_table(dm_mount *m, layer_t *layer, int sec_idx,
+                              uint64_t table_off, uint64_t table_size, const uint8_t header[16],
+                              int entry_size, const char *what, char *err, size_t errn,
+                              uint8_t **entries_out, int *n_out, uint64_t *end_out) {
+    if (memcmp(header, "BKTR", 4) || rd32(header + 4) > 1)
+        return fail(err, errn, EINVAL, "mount: the update's %s table has no BKTR header (wrong key or a damaged dump)", what);
+    int entry_count = (int)rd32(header + 8);
+    if (entry_count <= 0 || entry_count > 4000000)
+        return fail(err, errn, EINVAL, "mount: implausible %s entry count %d in the update", what, entry_count);
+    int per_node = (BKTR_NODE - 0x10) / entry_size;
+    int sets = (entry_count + per_node - 1) / per_node;
+    uint64_t node_bytes = bktr_node_bytes(entry_count, entry_size);
+    if (table_size > (64ull << 20) || node_bytes + (uint64_t)sets * BKTR_NODE > table_size)
+        return fail(err, errn, EINVAL, "mount: the update's %s table runs past its section", what);
+    uint8_t *table = malloc((size_t)table_size);
+    if (!table) return fail(err, errn, ENOMEM, "mount: out of memory for the %s table", what);
+    section_t *sec = &layer->nca->sec[sec_idx];
+    if (section_read(m, layer->nca, sec_idx, sec->start + table_off, table, (size_t)table_size) != (ssize_t)table_size) {
+        free(table);
+        return fail(err, errn, EIO, "mount: reading the update's %s table failed", what);
+    }
+    // L1 node: index 0, count of offsets, end offset of the whole tree.
+    if (rd32(table) != 0 || rd32(table + 4) == 0 || rd32(table + 4) > (BKTR_NODE - 0x10) / 8) {
+        free(table);
+        return fail(err, errn, EINVAL, "mount: the update's %s table node is broken (wrong key?)", what);
+    }
+    *end_out = rd64(table + 8);
+    uint8_t *entries = malloc((size_t)entry_count * entry_size);
+    if (!entries) { free(table); return fail(err, errn, ENOMEM, "mount: out of memory"); }
+    int done = 0;
+    for (int set = 0; set < sets; set++) {
+        const uint8_t *node = table + node_bytes + (uint64_t)set * BKTR_NODE;
+        int count = (int)rd32(node + 4);
+        if ((int)rd32(node) != set || count <= 0 || count > per_node || done + count > entry_count) {
+            free(table); free(entries);
+            return fail(err, errn, EINVAL, "mount: the update's %s entry set %d is broken (wrong key?)", what, set);
+        }
+        memcpy(entries + (size_t)done * entry_size, node + 0x10, (size_t)count * entry_size);
+        done += count;
+    }
+    free(table);
+    if (done != entry_count) {
+        free(entries);
+        return fail(err, errn, EINVAL, "mount: the update's %s table holds %d of %d entries", what, done, entry_count);
+    }
+    *entries_out = entries; *n_out = entry_count;
+    return 0;
+}
+static void bktr_clear(layer_t *layer) {
+    free(layer->reloc); layer->reloc = NULL; layer->n_reloc = 0;
+    free(layer->subsec); layer->subsec = NULL; layer->n_subsec = 0;
+    layer->bktr = 0; layer->virt_size = 0; layer->phys_data_size = 0;
+}
+// Parse and validate both BKTR tables of an update RomFS section. The
+// section key candidate must already be in sec->key (the tables decrypt
+// with it); a wrong candidate fails validation here or at the IVFC hash.
+static int parse_bktr(dm_mount *m, layer_t *layer, int sec_idx, char *err, size_t errn) {
+    section_t *sec = &layer->nca->sec[sec_idx];
+    const uint8_t *patch = sec->fs_header + 0x100;
+    uint64_t indirect_off = rd64(patch), indirect_size = rd64(patch + 8);
+    uint64_t aes_off = rd64(patch + 0x20), aes_size = rd64(patch + 0x28);
+    uint64_t sec_size = sec->end - sec->start;
+    if (!indirect_size || !aes_size || indirect_off + indirect_size > aes_off ||
+        aes_off + aes_size > sec_size || !indirect_off)
+        return fail(err, errn, EINVAL,
+                    "mount: the update's BKTR layout is broken (indirect %#llx+%#llx, aes-ctr-ex %#llx+%#llx, section %#llx)",
+                    (unsigned long long)indirect_off, (unsigned long long)indirect_size,
+                    (unsigned long long)aes_off, (unsigned long long)aes_size,
+                    (unsigned long long)sec_size);
+    uint8_t *raw = NULL; int n = 0; uint64_t virt_end = 0, phys_end = 0;
+    if (parse_bucket_table(m, layer, sec_idx, indirect_off, indirect_size, patch + 0x10, 20,
+                           "indirect", err, errn, &raw, &n, &virt_end))
+        return -1;
+    layer->reloc = calloc((size_t)n, sizeof *layer->reloc);
+    if (!layer->reloc) { free(raw); return fail(err, errn, ENOMEM, "mount: out of memory"); }
+    layer->n_reloc = n;
+    layer->virt_size = virt_end;
+    layer->phys_data_size = indirect_off;
+    uint64_t base_size = 0;
+    if (layer->base && layer->base->romfs_sec >= 0) {
+        section_t *bs = &layer->base->nca->sec[layer->base->romfs_sec];
+        base_size = bs->end - bs->start;
+    }
+    for (int i = 0; i < n; i++) {
+        const uint8_t *e = raw + (size_t)i * 20;
+        layer->reloc[i].virt = rd64(e);
+        layer->reloc[i].phys = rd64(e + 8);
+        layer->reloc[i].is_patch = rd32(e + 16);
+        int bad = layer->reloc[i].is_patch > 1 ||
+                  (i == 0 && layer->reloc[i].virt != 0) ||
+                  (i > 0 && layer->reloc[i].virt <= layer->reloc[i - 1].virt) ||
+                  layer->reloc[i].virt >= virt_end ||
+                  (layer->reloc[i].is_patch && layer->reloc[i].phys >= indirect_off) ||
+                  (!layer->reloc[i].is_patch && !layer->base) ||
+                  (!layer->reloc[i].is_patch && layer->reloc[i].phys >= base_size);
+        if (bad) {
+            uint64_t virt = layer->reloc[i].virt, phys = layer->reloc[i].phys;
+            uint32_t is_patch = layer->reloc[i].is_patch;
+            int no_base = !layer->base;
+            free(raw); bktr_clear(layer);
+            return fail(err, errn, EINVAL,
+                        "mount: the update's indirect entry %d is broken (virt %#llx phys %#llx patch %u)%s",
+                        i, (unsigned long long)virt, (unsigned long long)phys, is_patch,
+                        no_base ? " -- and no base game was given to read the original ranges from" : "");
+        }
+    }
+    free(raw); raw = NULL;
+    if (parse_bucket_table(m, layer, sec_idx, aes_off, aes_size, patch + 0x30, 16,
+                           "aes-ctr-ex", err, errn, &raw, &n, &phys_end)) {
+        bktr_clear(layer);
+        return -1;
+    }
+    if (phys_end != aes_off) {
+        free(raw); bktr_clear(layer);
+        return fail(err, errn, EINVAL, "mount: the update's aes-ctr-ex tree ends at %#llx, its table sits at %#llx",
+                    (unsigned long long)phys_end, (unsigned long long)aes_off);
+    }
+    layer->subsec = calloc((size_t)n, sizeof *layer->subsec);
+    if (!layer->subsec) { free(raw); bktr_clear(layer); return fail(err, errn, ENOMEM, "mount: out of memory"); }
+    layer->n_subsec = n;
+    for (int i = 0; i < n; i++) {
+        const uint8_t *e = raw + (size_t)i * 16;
+        layer->subsec[i].off = rd64(e);
+        layer->subsec[i].encrypted = e[8];
+        layer->subsec[i].generation = rd32(e + 12);
+        int bad = layer->subsec[i].encrypted > 1 ||
+                  (i == 0 && layer->subsec[i].off != 0) ||
+                  (i > 0 && layer->subsec[i].off <= layer->subsec[i - 1].off) ||
+                  layer->subsec[i].off >= aes_off;
+        if (bad) {
+            uint64_t off = layer->subsec[i].off;
+            free(raw); bktr_clear(layer);
+            return fail(err, errn, EINVAL, "mount: the update's aes-ctr-ex entry %d is broken (off %#llx)",
+                        i, (unsigned long long)off);
+        }
+    }
+    free(raw);
+    layer->bktr = 1;
+    return 0;
+}
+
 // Open one section of the program NCA: checks, key resolution (the section's
 // own hash/magic validates the candidate), filesystem location.
-static int open_section(dm_mount *m, nca_t *nca, int sec_idx, const char *what, char *err, size_t errn) {
+static int open_section(dm_mount *m, layer_t *layer, int sec_idx, const char *what, char *err, size_t errn) {
+    nca_t *nca = layer->nca;
     section_t *sec = &nca->sec[sec_idx];
     if (sec->end <= sec->start || sec->end > nca->nca_size)
         return fail(err, errn, EINVAL, "mount: the %s section runs past its NCA", what);
@@ -876,19 +1158,28 @@ static int open_section(dm_mount *m, nca_t *nca, int sec_idx, const char *what, 
         return fail(err, errn, EINVAL, "mount: the %s section header's SHA-256 does not match the NCA header (damaged dump)", what);
     if (rd64(sec->fs_header + 0x148) || rd64(sec->fs_header + 0x178))
         return fail(err, errn, EOPNOTSUPP, "mount: the %s section is sparse/compressed, which the mount does not read yet", what);
-    if (sec->enc_type == 4 && !nca->is_ncz)
+    if (sec->enc_type == 4 && sec->fs_type != 0)
         return fail(err, errn, EOPNOTSUPP,
-                    "mount: the %s section is BKTR (an update's section); reading it needs the base+update overlay, a later phase", what);
-    if (sec->enc_type != 1 && sec->enc_type != 3 && !(sec->enc_type == 4 && nca->is_ncz))
+                    "mount: the %s section is BKTR but not a RomFS; only an update's RomFS overlay is read", what);
+    if (sec->enc_type != 1 && sec->enc_type != 3 && sec->enc_type != 4)
         return fail(err, errn, EOPNOTSUPP, "mount: the %s section's encryption type %u is not read yet", what, sec->enc_type);
+    // The CTR upper IV is BE(secure_value) || BE(generation): the FsHeader
+    // stores generation then secure_value (both LE at 0x140), and Horizon
+    // writes the 64-bit upper IV (secure<<32 | generation) big-endian
+    // (Atmosphere's AesCtrStorage::MakeIv; hactool reverses the stored
+    // bytes, which is the same thing). Fases 3-5 had the two halves
+    // swapped -- self-consistent in the synthetic tests, wrong against a
+    // real dump; Fase 6 verification against those two references caught
+    // it before the BKTR overlay built on it.
     uint32_t generation = rd32(sec->fs_header + 0x140), secure = rd32(sec->fs_header + 0x144);
-    sec->nonce[0] = generation >> 24; sec->nonce[1] = generation >> 16; sec->nonce[2] = generation >> 8; sec->nonce[3] = generation;
-    sec->nonce[4] = secure >> 24; sec->nonce[5] = secure >> 16; sec->nonce[6] = secure >> 8; sec->nonce[7] = secure;
+    sec->generation = generation; sec->secure = secure;
+    sec->nonce[0] = secure >> 24; sec->nonce[1] = secure >> 16; sec->nonce[2] = secure >> 8; sec->nonce[3] = secure;
+    sec->nonce[4] = generation >> 24; sec->nonce[5] = generation >> 16; sec->nonce[6] = generation >> 8; sec->nonce[7] = generation;
     // Candidates: none needed for an unencrypted section or an NCZ (its
     // plaintext is what decompresses; the head keys ride in its table).
     key_cand cands[2]; int ncands = 1;
     memset(cands, 0, sizeof cands);
-    if (sec->enc_type == 3 && !nca->is_ncz) {
+    if ((sec->enc_type == 3 || sec->enc_type == 4) && !nca->is_ncz) {
         char missing[64];
         ncands = section_key_candidates(m, nca, cands, 2, missing, sizeof missing, err, errn);
         if (ncands < 0) return -1;
@@ -897,18 +1188,22 @@ static int open_section(dm_mount *m, nca_t *nca, int sec_idx, const char *what, 
     for (int i = 0; i < ncands; i++) {
         memcpy(sec->key, cands[i].key, 16);
         char cand_err[512] = "";
-        if (section_fs_range(m, nca, sec_idx, cand_err, sizeof cand_err) == 0) {
+        // A BKTR section's tables parse (and validate) before its virtual
+        // filesystem can be located; the IVFC master hash over the virtual
+        // space then proves the whole overlay, base ranges included.
+        int bktr_ok = sec->enc_type != 4 || parse_bktr(m, layer, sec_idx, cand_err, sizeof cand_err) == 0;
+        if (bktr_ok && section_fs_range(m, layer, sec_idx, cand_err, sizeof cand_err) == 0) {
             // The filesystem's own magic is the last check (a hashless section
             // has no master hash to prove the key with).
             uint8_t magic[0x50];
-            uint64_t at = sec->start + sec->fs_off;
-            if (sec->fs_size >= sizeof magic && section_read(m, nca, sec_idx, at, magic, sizeof magic) == sizeof magic) {
+            if (sec->fs_size >= sizeof magic && sec_read_rel(m, layer, sec_idx, sec->fs_off, magic, sizeof magic) == sizeof magic) {
                 int ok = sec->fs_type == 0 ? rd64(magic) == 0x50 : !memcmp(magic, "PFS0", 4);
                 if (ok) { sec->opened = 1; wipe(cands, sizeof cands); return 0; }
                 snprintf(cand_err, sizeof cand_err, "mount: the %s filesystem does not start where its section says (wrong key?)", what);
             } else snprintf(cand_err, sizeof cand_err, "mount: the %s section is too small to hold a filesystem", what);
         }
         snprintf(last_err, sizeof last_err, "%s", cand_err);
+        if (sec->enc_type == 4) bktr_clear(layer);
         // A wrong candidate cached decrypted blocks under this section: drop
         // them before the next candidate (or a later retry) reads them back.
         pthread_mutex_lock(&m->cache_mu);
@@ -916,7 +1211,7 @@ static int open_section(dm_mount *m, nca_t *nca, int sec_idx, const char *what, 
             cent_t **slot = &m->buckets[b];
             while (*slot) {
                 cent_t *c = *slot;
-                if ((c->key >> 40) == (uint64_t)nca->uid && ((c->key >> 32) & 0xFF) == (uint64_t)sec_idx) {
+                if ((c->key >> 40) == (uint64_t)nca->uid && ((c->key >> 32) & 0x7F) == (uint64_t)sec_idx) {
                     *slot = c->hnext;
                     if (c->lprev) c->lprev->lnext = c->lnext; else m->lru_head = c->lnext;
                     if (c->lnext) c->lnext->lprev = c->lprev; else m->lru_tail = c->lprev;
@@ -939,46 +1234,45 @@ static int open_section(dm_mount *m, nca_t *nca, int sec_idx, const char *what, 
 #define ROMFS_NONE 0xFFFFFFFFu
 typedef struct { uint32_t parent, sibling, child_dir, child_file, hash_next, name_size; } romfs_dir;
 typedef struct { uint32_t parent, sibling; uint64_t off, size; uint32_t hash_next, name_size; } romfs_file;
-static int romfs_dir_at(dm_mount *m, uint32_t at, romfs_dir *out, const char **name) {
-    if (at == ROMFS_NONE || (uint64_t)at + 0x18 > m->dir_table_size) return -1;
-    const uint8_t *p = m->dir_table + at;
+static int romfs_dir_at(layer_t *layer, uint32_t at, romfs_dir *out, const char **name) {
+    if (at == ROMFS_NONE || (uint64_t)at + 0x18 > layer->dir_table_size) return -1;
+    const uint8_t *p = layer->dir_table + at;
     out->parent = rd32(p); out->sibling = rd32(p + 4); out->child_dir = rd32(p + 8);
     out->child_file = rd32(p + 12); out->hash_next = rd32(p + 16); out->name_size = rd32(p + 20);
-    if ((uint64_t)at + 0x18 + out->name_size > m->dir_table_size || out->name_size > 0x300) return -1;
+    if ((uint64_t)at + 0x18 + out->name_size > layer->dir_table_size || out->name_size > 0x300) return -1;
     *name = (const char *)p + 0x18;
     return 0;
 }
-static int romfs_file_at(dm_mount *m, uint32_t at, romfs_file *out, const char **name) {
-    if (at == ROMFS_NONE || (uint64_t)at + 0x20 > m->file_table_size) return -1;
-    const uint8_t *p = m->file_table + at;
+static int romfs_file_at(layer_t *layer, uint32_t at, romfs_file *out, const char **name) {
+    if (at == ROMFS_NONE || (uint64_t)at + 0x20 > layer->file_table_size) return -1;
+    const uint8_t *p = layer->file_table + at;
     out->parent = rd32(p); out->sibling = rd32(p + 4);
     out->off = rd64(p + 8); out->size = rd64(p + 16);
     out->hash_next = rd32(p + 24); out->name_size = rd32(p + 28);
-    if ((uint64_t)at + 0x20 + out->name_size > m->file_table_size || out->name_size > 0x300) return -1;
-    if (m->romfs_data_off + out->off + out->size > m->romfs_size) return -1;
+    if ((uint64_t)at + 0x20 + out->name_size > layer->file_table_size || out->name_size > 0x300) return -1;
+    if (layer->romfs_data_off + out->off + out->size > layer->romfs_size) return -1;
     *name = (const char *)p + 0x20;
     return 0;
 }
-static int parse_romfs(dm_mount *m, char *err, size_t errn) {
-    nca_t *nca = m->program;
-    section_t *sec = &nca->sec[m->romfs_sec];
+static int parse_romfs(dm_mount *m, layer_t *layer, char *err, size_t errn) {
+    section_t *sec = &layer->nca->sec[layer->romfs_sec];
     uint8_t header[0x50];
-    if (section_read(m, nca, m->romfs_sec, sec->start + sec->fs_off, header, sizeof header) != sizeof header)
+    if (sec_read_rel(m, layer, layer->romfs_sec, sec->fs_off, header, sizeof header) != sizeof header)
         return fail(err, errn, EIO, "mount: reading the RomFS header failed");
     if (rd64(header) != 0x50) return fail(err, errn, EINVAL, "mount: not a RomFS header in the program section");
     uint64_t dir_off = rd64(header + 24), dir_size = rd64(header + 32);
     uint64_t file_off = rd64(header + 56), file_size = rd64(header + 64);
-    m->romfs_data_off = rd64(header + 72);
-    m->romfs_size = sec->fs_size;
+    layer->romfs_data_off = rd64(header + 72);
+    layer->romfs_size = sec->fs_size;
     if (dir_off + dir_size > sec->fs_size || file_off + file_size > sec->fs_size ||
-        dir_size > MAX_TABLE_BYTES || file_size > MAX_TABLE_BYTES || m->romfs_data_off > sec->fs_size)
+        dir_size > MAX_TABLE_BYTES || file_size > MAX_TABLE_BYTES || layer->romfs_data_off > sec->fs_size)
         return fail(err, errn, EINVAL, "mount: RomFS tables run past their section");
-    m->dir_table = malloc(dir_size ? (size_t)dir_size : 1);
-    m->file_table = malloc(file_size ? (size_t)file_size : 1);
-    if (!m->dir_table || !m->file_table) return fail(err, errn, ENOMEM, "mount: out of memory for the RomFS index");
-    m->dir_table_size = dir_size; m->file_table_size = file_size;
-    if (section_read(m, nca, m->romfs_sec, sec->start + sec->fs_off + dir_off, m->dir_table, (size_t)dir_size) != (ssize_t)dir_size ||
-        section_read(m, nca, m->romfs_sec, sec->start + sec->fs_off + file_off, m->file_table, (size_t)file_size) != (ssize_t)file_size)
+    layer->dir_table = malloc(dir_size ? (size_t)dir_size : 1);
+    layer->file_table = malloc(file_size ? (size_t)file_size : 1);
+    if (!layer->dir_table || !layer->file_table) return fail(err, errn, ENOMEM, "mount: out of memory for the RomFS index");
+    layer->dir_table_size = dir_size; layer->file_table_size = file_size;
+    if (sec_read_rel(m, layer, layer->romfs_sec, sec->fs_off + dir_off, layer->dir_table, (size_t)dir_size) != (ssize_t)dir_size ||
+        sec_read_rel(m, layer, layer->romfs_sec, sec->fs_off + file_off, layer->file_table, (size_t)file_size) != (ssize_t)file_size)
         return fail(err, errn, EIO, "mount: reading the RomFS tables failed");
     // Walk the whole tree once: counts for the log, and every chain, name and
     // file range proven in bounds before the game ever asks.
@@ -991,17 +1285,17 @@ static int parse_romfs(dm_mount *m, char *err, size_t errn) {
     while (sp && !bad) {
         uint32_t at = stack[--sp];
         romfs_dir d; const char *name;
-        if (romfs_dir_at(m, at, &d, &name)) { bad = 1; break; }
-        m->n_dirs++;
+        if (romfs_dir_at(layer, at, &d, &name)) { bad = 1; break; }
+        layer->n_dirs++;
         for (uint32_t f = d.child_file; f != ROMFS_NONE;) {
             romfs_file fe; const char *fname;
-            if (++steps > step_cap || romfs_file_at(m, f, &fe, &fname)) { bad = 1; break; }
-            m->n_files++;
+            if (++steps > step_cap || romfs_file_at(layer, f, &fe, &fname)) { bad = 1; break; }
+            layer->n_files++;
             f = fe.sibling;
         }
         for (uint32_t sub = d.child_dir; sub != ROMFS_NONE && !bad;) {
             romfs_dir sd; const char *sname;
-            if (++steps > step_cap || romfs_dir_at(m, sub, &sd, &sname)) { bad = 1; break; }
+            if (++steps > step_cap || romfs_dir_at(layer, sub, &sd, &sname)) { bad = 1; break; }
             if (sp == cap) {
                 cap *= 2;
                 uint32_t *p = realloc(stack, cap * sizeof(uint32_t));
@@ -1019,7 +1313,7 @@ static int parse_romfs(dm_mount *m, char *err, size_t errn) {
 // Resolve a guest path to a directory entry offset, and optionally a file in
 // it. Returns 0 with *dir_at set (and *file_at != ROMFS_NONE when the path
 // names a file), -1 with errno.
-static int romfs_lookup(dm_mount *m, const char *path, uint32_t *dir_at, uint32_t *file_at) {
+static int romfs_lookup(layer_t *layer, const char *path, uint32_t *dir_at, uint32_t *file_at) {
     uint32_t dir = 0;
     *file_at = ROMFS_NONE;
     const char *p = path;
@@ -1032,24 +1326,24 @@ static int romfs_lookup(dm_mount *m, const char *path, uint32_t *dir_at, uint32_
         if (len == 1 && p[0] == '.') { p = end ? end : p + len; continue; }
         if (len == 2 && p[0] == '.' && p[1] == '.') {
             romfs_dir d; const char *name;
-            if (romfs_dir_at(m, dir, &d, &name) || d.parent == ROMFS_NONE) { errno = ENOENT; return -1; }
+            if (romfs_dir_at(layer, dir, &d, &name) || d.parent == ROMFS_NONE) { errno = ENOENT; return -1; }
             dir = d.parent;
             p = end ? end : p + len;
             continue;
         }
         romfs_dir d; const char *name;
-        if (romfs_dir_at(m, dir, &d, &name)) { errno = EIO; return -1; }
+        if (romfs_dir_at(layer, dir, &d, &name)) { errno = EIO; return -1; }
         uint32_t found_dir = ROMFS_NONE, found_file = ROMFS_NONE;
         for (uint32_t sub = d.child_dir; sub != ROMFS_NONE;) {
             romfs_dir sd; const char *sname;
-            if (romfs_dir_at(m, sub, &sd, &sname)) { errno = EIO; return -1; }
+            if (romfs_dir_at(layer, sub, &sd, &sname)) { errno = EIO; return -1; }
             if (sd.name_size == len && !memcmp(sname, p, len)) { found_dir = sub; break; }
             sub = sd.sibling;
         }
         if (found_dir == ROMFS_NONE && last) {
             for (uint32_t f = d.child_file; f != ROMFS_NONE;) {
                 romfs_file fe; const char *fname;
-                if (romfs_file_at(m, f, &fe, &fname)) { errno = EIO; return -1; }
+                if (romfs_file_at(layer, f, &fe, &fname)) { errno = EIO; return -1; }
                 if (fe.name_size == len && !memcmp(fname, p, len)) { found_file = f; break; }
                 f = fe.sibling;
             }
@@ -1062,54 +1356,55 @@ static int romfs_lookup(dm_mount *m, const char *path, uint32_t *dir_at, uint32_
     *dir_at = dir;
     return 0;
 }
-int dm_mount_stat(dm_mount *m, const char *path, dm_mount_entry *out) {
-    if (!m || m->romfs_sec < 0) { errno = EINVAL; return -1; }
+static int layer_stat(layer_t *layer, const char *path, dm_mount_entry *out) {
+    if (!layer || layer->romfs_sec < 0) { errno = EINVAL; return -1; }
     uint32_t dir, file;
-    if (romfs_lookup(m, path, &dir, &file)) return -1;
+    if (romfs_lookup(layer, path, &dir, &file)) return -1;
     if (file != ROMFS_NONE) {
         romfs_file fe; const char *name;
-        if (romfs_file_at(m, file, &fe, &name)) { errno = EIO; return -1; }
+        if (romfs_file_at(layer, file, &fe, &name)) { errno = EIO; return -1; }
         out->is_dir = 0; out->size = fe.size;
     } else { out->is_dir = 1; out->size = 0; }
     return 0;
 }
-int dm_mount_list(dm_mount *m, const char *dir_path,
-                  int (*cb)(void *, const char *, int, uint64_t), void *ctx) {
-    if (!m || m->romfs_sec < 0) { errno = EINVAL; return -1; }
+static int layer_list(layer_t *layer, const char *dir_path,
+                      int (*cb)(void *, const char *, int, uint64_t), void *ctx) {
+    if (!layer || layer->romfs_sec < 0) { errno = EINVAL; return -1; }
     uint32_t dir, file;
-    if (romfs_lookup(m, dir_path, &dir, &file)) return -1;
+    if (romfs_lookup(layer, dir_path, &dir, &file)) return -1;
     if (file != ROMFS_NONE) { errno = ENOTDIR; return -1; }
     romfs_dir d; const char *name;
-    if (romfs_dir_at(m, dir, &d, &name)) { errno = EIO; return -1; }
+    if (romfs_dir_at(layer, dir, &d, &name)) { errno = EIO; return -1; }
     char buf[0x301];
     for (uint32_t sub = d.child_dir; sub != ROMFS_NONE;) {
         romfs_dir sd; const char *sname;
-        if (romfs_dir_at(m, sub, &sd, &sname)) { errno = EIO; return -1; }
+        if (romfs_dir_at(layer, sub, &sd, &sname)) { errno = EIO; return -1; }
         memcpy(buf, sname, sd.name_size); buf[sd.name_size] = 0;
         if (cb(ctx, buf, 1, 0)) return 0;
         sub = sd.sibling;
     }
     for (uint32_t f = d.child_file; f != ROMFS_NONE;) {
         romfs_file fe; const char *fname;
-        if (romfs_file_at(m, f, &fe, &fname)) { errno = EIO; return -1; }
+        if (romfs_file_at(layer, f, &fe, &fname)) { errno = EIO; return -1; }
         memcpy(buf, fname, fe.name_size); buf[fe.name_size] = 0;
         if (cb(ctx, buf, 0, fe.size)) return 0;
         f = fe.sibling;
     }
     return 0;
 }
-dm_mount_file *dm_mount_open_file(dm_mount *m, const char *path, uint64_t *size_out) {
-    if (!m || m->romfs_sec < 0) { errno = EINVAL; return NULL; }
+static dm_mount_file *layer_open_file(dm_mount *m, layer_t *layer, const char *path, uint64_t *size_out) {
+    if (!m || !layer || layer->romfs_sec < 0) { errno = EINVAL; return NULL; }
     uint32_t dir, file;
-    if (romfs_lookup(m, path, &dir, &file)) return NULL;
+    if (romfs_lookup(layer, path, &dir, &file)) return NULL;
     if (file == ROMFS_NONE) { errno = EISDIR; return NULL; }
     romfs_file fe; const char *name;
-    if (romfs_file_at(m, file, &fe, &name)) { errno = EIO; return NULL; }
+    if (romfs_file_at(layer, file, &fe, &name)) { errno = EIO; return NULL; }
     dm_mount_file *f = malloc(sizeof *f);
     if (!f) { errno = ENOMEM; return NULL; }
-    section_t *sec = &m->program->sec[m->romfs_sec];
+    section_t *sec = &layer->nca->sec[layer->romfs_sec];
     f->m = m;
-    f->off = sec->start + sec->fs_off + m->romfs_data_off + fe.off;
+    f->layer = layer;
+    f->off = sec->fs_off + layer->romfs_data_off + fe.off;
     f->size = fe.size;
     if (size_out) *size_out = fe.size;
     return f;
@@ -1118,7 +1413,7 @@ ssize_t dm_mount_file_pread(dm_mount_file *f, uint64_t off, void *buf, size_t n)
     if (!f) { errno = EINVAL; return -1; }
     if (off >= f->size) return 0;
     if (n > f->size - off) n = (size_t)(f->size - off);
-    ssize_t r = section_read(f->m, f->m->program, f->m->romfs_sec, f->off + off, buf, n);
+    ssize_t r = layer_read(f->m, f->layer, f->off + off, buf, n);
     if (r < 0 && f->m->read_errors_logged < 8) {
         int e = errno;
         f->m->read_errors_logged++;
@@ -1138,13 +1433,51 @@ ssize_t dm_mount_pread(dm_mount *m, const char *path, uint64_t off, void *buf, s
     return r;
 }
 
+
+int dm_mount_stat(dm_mount *m, const char *path, dm_mount_entry *out) {
+    return layer_stat(m ? m->rom_layer : NULL, path, out);
+}
+int dm_mount_list(dm_mount *m, const char *dir,
+                  int (*cb)(void *, const char *, int, uint64_t), void *ctx) {
+    return layer_list(m ? m->rom_layer : NULL, dir, cb, ctx);
+}
+dm_mount_file *dm_mount_open_file(dm_mount *m, const char *path, uint64_t *size_out) {
+    return layer_open_file(m, m ? m->rom_layer : NULL, path, size_out);
+}
+static layer_t *aoc_layer(dm_mount *m, int index) {
+    if (!m) return NULL;
+    for (int i = 0; i < m->n_aoc; i++) if (m->aoc[i].index == index) return m->aoc[i].layer;
+    return NULL;
+}
+int dm_mount_aoc_indices(const dm_mount *m, int *out, int max) {
+    if (!m) return 0;
+    for (int i = 0; i < m->n_aoc && i < max; i++) out[i] = m->aoc[i].index;
+    return m->n_aoc;
+}
+int dm_mount_aoc_stat(dm_mount *m, int index, const char *path, dm_mount_entry *out) {
+    layer_t *layer = aoc_layer(m, index);
+    if (!layer) { errno = ENOENT; return -1; }
+    return layer_stat(layer, path, out);
+}
+int dm_mount_aoc_list(dm_mount *m, int index, const char *dir,
+                      int (*cb)(void *, const char *, int, uint64_t), void *ctx) {
+    layer_t *layer = aoc_layer(m, index);
+    if (!layer) { errno = ENOENT; return -1; }
+    return layer_list(layer, dir, cb, ctx);
+}
+dm_mount_file *dm_mount_aoc_open_file(dm_mount *m, int index, const char *path, uint64_t *size_out) {
+    layer_t *layer = aoc_layer(m, index);
+    if (!layer) { errno = ENOENT; return NULL; }
+    return layer_open_file(m, layer, path, size_out);
+}
+
 // ---- ExeFS index -------------------------------------------------------------------
-static int parse_exefs(dm_mount *m, char *err, size_t errn) {
-    nca_t *nca = m->program;
-    section_t *sec = &nca->sec[m->exefs_sec];
+static int parse_exefs(dm_mount *m, layer_t *layer, char *err, size_t errn) {
+    nca_t *nca = layer->nca;
+    section_t *sec = &nca->sec[layer->exefs_sec];
     uint64_t base = sec->start + sec->fs_off;
     uint8_t head[16];
-    if (sec->fs_size < sizeof head || section_read(m, nca, m->exefs_sec, base, head, sizeof head) != sizeof head ||
+    if (sec->fs_size < sizeof head || section_read(m, nca, layer->exefs_sec, base, head, sizeof head) != sizeof head ||
         memcmp(head, "PFS0", 4))
         return fail(err, errn, EINVAL, "mount: the ExeFS does not start with a PFS0 table");
     uint32_t n = rd32(head + 4), st = rd32(head + 8);
@@ -1152,11 +1485,11 @@ static int parse_exefs(dm_mount *m, char *err, size_t errn) {
         return fail(err, errn, EINVAL, "mount: implausible ExeFS table (%u modules)", n);
     uint8_t *table = malloc((size_t)n * 0x18 + st + 1);
     if (!table) return fail(err, errn, ENOMEM, "mount: out of memory");
-    if (section_read(m, nca, m->exefs_sec, base + 16, table, (size_t)n * 0x18 + st) != (ssize_t)((size_t)n * 0x18 + st)) {
+    if (section_read(m, nca, layer->exefs_sec, base + 16, table, (size_t)n * 0x18 + st) != (ssize_t)((size_t)n * 0x18 + st)) {
         free(table); return fail(err, errn, EIO, "mount: reading the ExeFS table failed");
     }
-    m->exefs = calloc(n ? n : 1, sizeof *m->exefs);
-    if (!m->exefs) { free(table); return fail(err, errn, ENOMEM, "mount: out of memory"); }
+    layer->exefs = calloc(n ? n : 1, sizeof *layer->exefs);
+    if (!layer->exefs) { free(table); return fail(err, errn, ENOMEM, "mount: out of memory"); }
     uint64_t data = base + 16 + (uint64_t)n * 0x18 + st;
     for (uint32_t i = 0; i < n; i++) {
         const uint8_t *e = table + (size_t)i * 0x18;
@@ -1166,31 +1499,33 @@ static int parse_exefs(dm_mount *m, char *err, size_t errn) {
         const char *name = st ? (const char *)table + (size_t)n * 0x18 + name_off : "";
         size_t maxlen = st - name_off, len = 0;
         while (len < maxlen && name[len]) len++;
-        if (len >= sizeof m->exefs[0].name) len = sizeof m->exefs[0].name - 1;
-        memcpy(m->exefs[i].name, name, len); m->exefs[i].name[len] = 0;
-        if (data + off + size > base + sec->fs_size) { free(table); return fail(err, errn, EINVAL, "mount: ExeFS module %s runs past its section", m->exefs[i].name); }
-        m->exefs[i].off = data + off;
-        m->exefs[i].size = size;
-        m->n_exefs++;
+        if (len >= sizeof layer->exefs[0].name) len = sizeof layer->exefs[0].name - 1;
+        memcpy(layer->exefs[i].name, name, len); layer->exefs[i].name[len] = 0;
+        if (data + off + size > base + sec->fs_size) { free(table); return fail(err, errn, EINVAL, "mount: ExeFS module %s runs past its section", layer->exefs[i].name); }
+        layer->exefs[i].off = data + off;
+        layer->exefs[i].size = size;
+        layer->n_exefs++;
     }
     free(table);
     return 0;
 }
 int dm_mount_exefs_list(dm_mount *m, int (*cb)(void *, const char *, int, uint64_t), void *ctx) {
-    if (!m || m->exefs_sec < 0) { errno = EINVAL; return -1; }
-    for (int i = 0; i < m->n_exefs; i++)
-        if (cb(ctx, m->exefs[i].name, 0, m->exefs[i].size)) return 0;
+    layer_t *layer = m ? m->exefs_layer : NULL;
+    if (!layer || layer->exefs_sec < 0) { errno = EINVAL; return -1; }
+    for (int i = 0; i < layer->n_exefs; i++)
+        if (cb(ctx, layer->exefs[i].name, 0, layer->exefs[i].size)) return 0;
     return 0;
 }
 ssize_t dm_mount_exefs_pread(dm_mount *m, const char *name, uint64_t off, void *buf, size_t n,
                              uint64_t *size_out) {
-    if (!m || m->exefs_sec < 0) { errno = EINVAL; return -1; }
-    for (int i = 0; i < m->n_exefs; i++) {
-        if (strcmp(m->exefs[i].name, name)) continue;
-        if (size_out) *size_out = m->exefs[i].size;
-        if (off >= m->exefs[i].size) return 0;
-        if (n > m->exefs[i].size - off) n = (size_t)(m->exefs[i].size - off);
-        return section_read(m, m->program, m->exefs_sec, m->exefs[i].off + off, buf, n);
+    layer_t *layer = m ? m->exefs_layer : NULL;
+    if (!layer || layer->exefs_sec < 0) { errno = EINVAL; return -1; }
+    for (int i = 0; i < layer->n_exefs; i++) {
+        if (strcmp(layer->exefs[i].name, name)) continue;
+        if (size_out) *size_out = layer->exefs[i].size;
+        if (off >= layer->exefs[i].size) return 0;
+        if (n > layer->exefs[i].size - off) n = (size_t)(layer->exefs[i].size - off);
+        return section_read(m, layer->nca, layer->exefs_sec, layer->exefs[i].off + off, buf, n);
     }
     errno = ENOENT;
     return -1;
@@ -1198,7 +1533,8 @@ ssize_t dm_mount_exefs_pread(dm_mount *m, const char *name, uint64_t off, void *
 
 // ---- open / close ---------------------------------------------------------------------
 uint64_t dm_mount_title_id(const dm_mount *m) { return m && m->program ? m->program->title_id : 0; }
-int dm_mount_has_romfs(const dm_mount *m) { return m && m->romfs_sec >= 0; }
+int dm_mount_has_romfs(const dm_mount *m) { return m && m->rom_layer && m->rom_layer->romfs_sec >= 0; }
+int dm_mount_has_update(const dm_mount *m) { return m && m->has_update; }
 // The hash table size of the RomFS builder, as hle_fs.c sizes the same cache
 // for a folder RomFS: 3 below 3 entries, odd below 19, else the next number
 // with no prime factor up to 17.
@@ -1208,29 +1544,52 @@ static uint64_t romfs_buckets(uint64_t n) {
     while (!(n % 2 && n % 3 && n % 5 && n % 7 && n % 11 && n % 13 && n % 17)) n++;
     return n;
 }
-uint64_t dm_mount_romfs_work_size(const dm_mount *m) {
-    if (!dm_mount_has_romfs(m)) return 0;
+static uint64_t layer_work_size(const layer_t *layer) {
+    if (!layer || layer->romfs_sec < 0) return 0;
     // The tables as parsed are the entries and names the real cache holds.
-    return 4 * romfs_buckets(m->n_dirs) + m->dir_table_size +
-           4 * romfs_buckets(m->n_files) + m->file_table_size;
+    return 4 * romfs_buckets(layer->n_dirs) + layer->dir_table_size +
+           4 * romfs_buckets(layer->n_files) + layer->file_table_size;
+}
+uint64_t dm_mount_romfs_work_size(const dm_mount *m) {
+    return m ? layer_work_size(m->rom_layer) : 0;
+}
+uint64_t dm_mount_aoc_work_size(const dm_mount *m, int index) {
+    if (!m) return 0;
+    for (int i = 0; i < m->n_aoc; i++)
+        if (m->aoc[i].index == index) return layer_work_size(m->aoc[i].layer);
+    return 0;
 }
 void dm_mount_info(const dm_mount *m, char *buf, size_t n) {
     if (!m || !m->program) { snprintf(buf, n, "mount: not open"); return; }
-    int updates = 0, dlc = 0, control = 0;
+    int control = 0, other = 0;
     for (int i = 0; i < m->n_ncas; i++) {
-        uint64_t low = m->ncas[i].title_id & 0xFFF;
         if (m->ncas[i].content_type == 2) control++;
-        else if (m->ncas[i].content_type == 0 && low == 0x800) updates++;
-        else if (low) dlc++;
+        else if (&m->ncas[i] != m->program &&
+                 !(m->update_layer && &m->ncas[i] == m->update_layer->nca) &&
+                 m->ncas[i].content_type != 4) other++;
     }
+    layer_t *rom = m->rom_layer, *exe = m->exefs_layer;
+    char aoc[128] = "";
+    for (int i = 0; i < m->n_aoc; i++)
+        snprintf(aoc + strlen(aoc), sizeof aoc - strlen(aoc), "%s%d", i ? "," : "", m->aoc[i].index);
     snprintf(buf, n,
-             "mount: title %016llX from %s, RomFS %llu files in %llu dirs, ExeFS %d modules, "
-             "block cache %llu MB (hits %llu, misses %llu); catalogued besides the base: %d update, %d DLC, %d control NCA(s)",
+             "mount: title %016llX from %s%s, RomFS %llu files in %llu dirs%s, ExeFS %d modules%s, "
+             "block cache %llu MB (hits %llu, misses %llu); DLC mounted {%s}, %d control, %d other NCA(s) catalogued",
              (unsigned long long)m->program->title_id, m->dumps[m->program->dump].path,
-             (unsigned long long)m->n_files, (unsigned long long)m->n_dirs, m->n_exefs,
+             m->has_update ? " + update" : "",
+             (unsigned long long)(rom ? rom->n_files : 0), (unsigned long long)(rom ? rom->n_dirs : 0),
+             rom && rom->bktr ? " (BKTR overlay: update ranges over the base)" : "",
+             exe ? exe->n_exefs : 0,
+             exe && m->update_layer && exe == m->update_layer ? " (update)" : "",
              (unsigned long long)(m->cache_cap >> 20),
              (unsigned long long)m->cache_hits, (unsigned long long)m->cache_misses,
-             updates, dlc, control);
+             aoc, control, other);
+}
+static void layer_free(layer_t *layer) {
+    if (!layer) return;
+    free(layer->dir_table); free(layer->file_table); free(layer->exefs);
+    bktr_clear(layer);
+    free(layer);
 }
 void dm_mount_close(dm_mount *m) {
     if (!m) return;
@@ -1239,7 +1598,10 @@ void dm_mount_close(dm_mount *m) {
         while (c) { cent_t *next = c->hnext; free(c->data); free(c); c = next; }
     }
     pthread_mutex_destroy(&m->cache_mu);
-    free(m->dir_table); free(m->file_table); free(m->exefs);
+    layer_free(m->base_layer);
+    layer_free(m->update_layer);
+    for (int i = 0; i < m->n_aoc; i++) layer_free(m->aoc[i].layer);
+    free(m->aoc);
     for (int i = 0; i < m->n_ncas; i++) {
         free(m->ncas[i].ncz_comp_off);
         if (m->ncas[i].ncz_secs) { wipe(m->ncas[i].ncz_secs, (size_t)m->ncas[i].n_ncz_secs * sizeof *m->ncas[i].ncz_secs); free(m->ncas[i].ncz_secs); }
@@ -1258,6 +1620,33 @@ void dm_mount_close(dm_mount *m) {
     free(m->dumps);
     free(m);
 }
+static layer_t *layer_new(nca_t *nca) {
+    layer_t *layer = calloc(1, sizeof *layer);
+    if (!layer) return NULL;
+    layer->nca = nca;
+    layer->romfs_sec = layer->exefs_sec = -1;
+    for (int i = 0; i < 4; i++) {
+        section_t *sec = &nca->sec[i];
+        if (sec->end <= sec->start) continue;
+        if (sec->fs_type == 0 && layer->romfs_sec < 0) layer->romfs_sec = i;
+        if (sec->fs_type == 1 && layer->exefs_sec < 0) layer->exefs_sec = i;
+    }
+    return layer;
+}
+static int layer_open(dm_mount *m, layer_t *layer, const char *name, char *err, size_t errn) {
+    char what[64];
+    if (layer->exefs_sec >= 0) {
+        snprintf(what, sizeof what, "%s ExeFS", name);
+        if (open_section(m, layer, layer->exefs_sec, what, err, errn) || parse_exefs(m, layer, err, errn))
+            return -1;
+    }
+    if (layer->romfs_sec >= 0) {
+        snprintf(what, sizeof what, "%s RomFS", name);
+        if (open_section(m, layer, layer->romfs_sec, what, err, errn) || parse_romfs(m, layer, err, errn))
+            return -1;
+    }
+    return 0;
+}
 dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *keys_path,
                         char *err, size_t errn) {
     struct timespec t0, t1;
@@ -1272,7 +1661,6 @@ dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *k
     dm_mount *m = calloc(1, sizeof *m);
     if (!m) { fail(err, errn, ENOMEM, "mount: out of memory"); return NULL; }
     pthread_mutex_init(&m->cache_mu, NULL);
-    m->romfs_sec = m->exefs_sec = -1;
     const char *cache_env = getenv("DM_MOUNT_BLOCK_CACHE_MB");
     long cache_mb = cache_env ? atol(cache_env) : 32;
     if (cache_mb < 1) cache_mb = 1;
@@ -1297,41 +1685,86 @@ dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *k
         if (read_container(&m->dumps[i], err, errn)) { dm_mount_close(m); return NULL; }
     }
     if (catalogue(m, err, errn)) { dm_mount_close(m); return NULL; }
-    // The base program NCA: content type program, title ID ending 000. An
-    // update program NCA alone cannot serve (its RomFS is BKTR against the
-    // base); DLC/control/meta are catalogued for later phases.
+    // Layers by title ID (Fase 6): the base program (…000), its update
+    // program (…800, the last one given wins -- the porter passes only the
+    // newest), and DLC data NCAs (base + 0x1000 + aoc index). A merged dump
+    // carries several of them in one file; separate dumps are given base
+    // first. An update alone cannot serve: its RomFS is BKTR against the
+    // base.
     nca_t *update = NULL;
     for (int i = 0; i < m->n_ncas; i++) {
         nca_t *nca = &m->ncas[i];
         if (nca->content_type != 0) continue;
-        if ((nca->title_id & 0xFFF) == 0) { m->program = nca; break; }
-        if ((nca->title_id & 0xFFF) == 0x800) update = nca;
+        if ((nca->title_id & 0xFFF) == 0 && !m->program) m->program = nca;
+        else if ((nca->title_id & 0xFFF) == 0x800) update = nca;
     }
     if (!m->program) {
         if (update) fail(err, errn, EOPNOTSUPP,
-                         "mount: only an update program NCA (title %016llX) was given; its RomFS is BKTR against the base game, "
-                         "which needs the base+update overlay of a later phase -- give the base dump too",
+                         "mount: only an update program NCA (title %016llX) was given; its RomFS is BKTR against the base game -- give the base dump too",
                          (unsigned long long)update->title_id);
         else fail(err, errn, EINVAL, "mount: no base program NCA in the dump(s) given");
         dm_mount_close(m); return NULL;
     }
-    for (int i = 0; i < 4; i++) {
-        section_t *sec = &m->program->sec[i];
-        if (sec->end <= sec->start) continue;
-        if (sec->fs_type == 0 && m->romfs_sec < 0) m->romfs_sec = i;
-        if (sec->fs_type == 1 && m->exefs_sec < 0) m->exefs_sec = i;
+    if (update && (update->title_id & ~0xFFFull) != m->program->title_id) {
+        mlog("mount: ignoring an update program NCA for another title (%016llX)", (unsigned long long)update->title_id);
+        update = NULL;
     }
-    if (m->romfs_sec < 0 && m->exefs_sec < 0) {
+    m->base_layer = layer_new(m->program);
+    if (!m->base_layer) { fail(err, errn, ENOMEM, "mount: out of memory"); dm_mount_close(m); return NULL; }
+    if (m->base_layer->romfs_sec < 0 && m->base_layer->exefs_sec < 0) {
         fail(err, errn, EINVAL, "mount: the program NCA has neither a RomFS nor an ExeFS section");
         dm_mount_close(m); return NULL;
     }
-    if (m->exefs_sec >= 0 &&
-        (open_section(m, m->program, m->exefs_sec, "ExeFS", err, errn) || parse_exefs(m, err, errn))) {
-        dm_mount_close(m); return NULL;
+    if (layer_open(m, m->base_layer, "base", err, errn)) { dm_mount_close(m); return NULL; }
+    m->rom_layer = m->base_layer;
+    m->exefs_layer = m->base_layer;
+    if (update) {
+        m->update_layer = layer_new(update);
+        if (!m->update_layer) { fail(err, errn, ENOMEM, "mount: out of memory"); dm_mount_close(m); return NULL; }
+        m->update_layer->base = m->base_layer;
+        if (layer_open(m, m->update_layer, "update", err, errn)) { dm_mount_close(m); return NULL; }
+        m->has_update = 1;
+        // The update wins where it brings a filesystem: its RomFS (BKTR
+        // overlay or plain) over the base's, its ExeFS over the base's --
+        // the same precedence the porter's merged extraction packs.
+        if (m->update_layer->romfs_sec >= 0) m->rom_layer = m->update_layer;
+        if (m->update_layer->exefs_sec >= 0) m->exefs_layer = m->update_layer;
     }
-    if (m->romfs_sec >= 0 &&
-        (open_section(m, m->program, m->romfs_sec, "RomFS", err, errn) || parse_romfs(m, err, errn))) {
-        dm_mount_close(m); return NULL;
+    for (int i = 0; i < m->n_ncas; i++) {
+        nca_t *nca = &m->ncas[i];
+        if (nca->content_type != 4) continue;   // DLC data NCA
+        uint64_t app = (nca->title_id & ~0xFFFull) - 0x1000;
+        int index = (int)(nca->title_id & 0xFFF);
+        if (app != m->program->title_id || index == 0) continue;
+        int dup = 0;
+        for (int j = 0; j < m->n_aoc; j++) if (m->aoc[j].index == index) dup = 1;
+        if (dup) {
+            // A DLC title with several data NCAs: the first serves its aoc
+            // index; merging several RomFS into one index is not done and
+            // is said here rather than faked.
+            mlog("mount: DLC index %d has another data NCA (%016llX); only the first is mounted for that index",
+                 index, (unsigned long long)nca->title_id);
+            continue;
+        }
+        layer_t *layer = layer_new(nca);
+        if (!layer) { fail(err, errn, ENOMEM, "mount: out of memory"); dm_mount_close(m); return NULL; }
+        if (layer->romfs_sec < 0) { layer_free(layer); continue; }
+        char name[64];
+        snprintf(name, sizeof name, "DLC %d", index);
+        if (layer_open(m, layer, name, err, errn)) { layer_free(layer); dm_mount_close(m); return NULL; }
+        void *p = realloc(m->aoc, (size_t)(m->n_aoc + 1) * sizeof *m->aoc);
+        if (!p) { layer_free(layer); fail(err, errn, ENOMEM, "mount: out of memory"); dm_mount_close(m); return NULL; }
+        m->aoc = p;
+        m->aoc[m->n_aoc].index = index;
+        m->aoc[m->n_aoc].layer = layer;
+        m->n_aoc++;
+    }
+    // DLC indices in order, as the owned list reports them.
+    for (int i = 1; i < m->n_aoc; i++) {
+        __typeof__(m->aoc[0]) tmp = m->aoc[i];
+        int j = i - 1;
+        while (j >= 0 && m->aoc[j].index > tmp.index) { m->aoc[j + 1] = m->aoc[j]; j--; }
+        m->aoc[j + 1] = tmp;
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     char info[1024];
