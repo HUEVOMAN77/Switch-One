@@ -11,6 +11,7 @@
 #include <time.h>
 #endif
 void hlecount_flush(void);
+void stubs_called_report(const char *why);   // hle.c: the missing services the game actually called, before _exit loses them
 #if !defined(__APPLE__)
 static void *exit_fallback(void *a) {   // Android port: the 1.5 s fallback on a thread of its own (no GCD)
     (void)a; struct timespec t = {1, 500000000}; while (nanosleep(&t, &t)) ;
@@ -27,6 +28,7 @@ void dm_host_shutdown(const char *why) {
     pthread_t th; if (!pthread_create(&th, NULL, exit_fallback, NULL)) pthread_detach(th);
 #endif
     hlecount_flush();                               // DM_HLECOUNT: _exit does not run atexit, write a copy here
+    stubs_called_report(why);
     dm_audio_suspend(1);
     dm_gfx_suspend(1);
     LOG("graceful exit done (%.3f s)", (now_ns() - t0) / 1e9);

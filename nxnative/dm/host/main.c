@@ -8,9 +8,11 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <sys/stat.h>
-void probe_install(void); void hid_keys_init(void); void stubs_report(void); void crash_install(void); void guest_thread_init(void); uint32_t svc_thread_main_init(void);
+void probe_install(void); void hid_keys_init(void); void stubs_report(void); void stubs_called_report(const char *); void crash_install(void); void guest_thread_init(void); uint32_t svc_thread_main_init(void);
 typedef void (*fn0)(void); typedef void (*fn2)(uint64_t, uint64_t); typedef void (*fnp)(void *);
 static void *req(const char *n){ void *p=guest_sym(n); if(!p) die("missing symbol %s", n); return p; }
+// The crash dump: guest thread state, and the stubs the game actually called -- a crash after a missing service names it in the same log
+static void crash_dump(void) { void svc_thread_dump(void); svc_thread_dump(); stubs_called_report("crash"); }
 
 // Game arguments: argv[0] is fixed to "game", and whatever follows "--" is appended as is (on a real device nn::init takes them from the process argument area and hands them to the SDK through SetHostArgc/Argv)
 static char *g_argv[64] = {"game"}; static int g_argc = 1;
@@ -37,6 +39,7 @@ static void guest_main(void) {
     { void dm_oodle_job_maybe(void); dm_oodle_job_maybe(); }   // DM_OODLE_JOB: decode a job file with the game's own Oodle and exit (hle_oodle.c, for the offline shader tools)
     LOG(">>> nnMain"); ((fn0)req("nnMain"))();
     LOG("nnMain returned");
+    stubs_called_report("nnMain returned");   // what the game called that the layer does not implement yet (hle.c)
 }
 
 struct dm_flags g_flag;
@@ -153,7 +156,7 @@ static void host_preload(int argc, char **argv) {
         pthread_detach(th);
     }
     { void dm_term_install(void); dm_term_install(); }   // SIGTERM graceful exit (hle_lifecycle.c)
-    { void crash_set_dump_hook(void (*)(void)); void svc_thread_dump(void); crash_set_dump_hook(svc_thread_dump); }   // Dump guest thread state on a crash
+    { void crash_set_dump_hook(void (*)(void)); crash_set_dump_hook(crash_dump); }   // guest thread state and the called stubs on a crash (below)
     const char *names[MAX_MOD]; int n = 0;
     int i = 2;
     for (; i < argc && strcmp(argv[i], "--") && n < MAX_MOD; i++) names[n++] = argv[i];

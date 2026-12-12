@@ -56,6 +56,28 @@ class GameCfgKeys(unittest.TestCase):
         cfg = universal.game_cfg(ROWS, None)
         self.assertIn('none proven', cfg)
 
+    def test_no_system_resource_travels_as_zero(self):
+        # Celeste: sys_resource 0x0 is the deduction (no virtual address memory), and the host must apply it over its
+        # 32 MB neutral default -- K_SIZE0 in dm_game_cfg.c, since a plain size refuses 0 (Fase 2).
+        cfg = universal.game_cfg({**ROWS, 'sys_resource': '0x0'}, 'nvn')
+        self.assertIn('sys_resource=0x0', cfg)
+        self.assertIn('"sys_resource", K_SIZE0', CFG_C.read_text(encoding='utf-8'))
+
+    def test_virtual_memory_with_a_heap_gets_a_heap_region(self):
+        # The survey's partition for virtual address memory leaves a 128 MB heap region for the Mac heap check to
+        # grow; a universal pack has no heap check, so game.cfg grows mem_reserve (address space only) and keeps the
+        # deduced alias region. Without a heap of its own, or without virtual address memory, nothing changes.
+        rows = {**ROWS, 'mem_reserve': '0x140000000', 'mem_alias': '0x118000000', 'sys_resource': '0x1000000'}
+        cfg = universal.game_cfg(rows, 'nvn', heap_api=True)
+        self.assertIn('mem_alias=0x118000000', cfg)
+        reserve = int(re.search(r'mem_reserve=(0x[0-9a-f]+)', cfg).group(1), 16)
+        heap = reserve - 0x10000000 - 0x118000000 - 0x10000000
+        self.assertEqual(heap, universal.HEAP_REGION)
+        self.assertIn('mem_reserve grown', cfg)
+        self.assertIn('mem_reserve=0x140000000', universal.game_cfg(rows, 'nvn'))
+        self.assertIn('mem_reserve=0x140000000',
+                      universal.game_cfg({**rows, 'sys_resource': '0x0'}, 'nvn', heap_api=True))
+
 
 class UniversalPack(unittest.TestCase):
     def test_pack_carries_game_cfg_and_says_universal(self):

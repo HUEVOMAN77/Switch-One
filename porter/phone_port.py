@@ -766,6 +766,7 @@ class PhonePort(pipeline.Port):
         auto_profile.write_survey_summary(tid, facts, summary)
         for line in auto_profile.summary_lines(summary): say(line)
         self.universal_graphics = graphics
+        self.universal_heap_api = profile_guess.HEAP_API in facts['F'].get('mods', {}).get('main', {}).get('imports', ())   # the game sets a heap: game.cfg sizes its region (porter/universal.py, Fase 2)
         if graphics == 'vulkan':
             raise BuildError(f"{facts['name'] or tid} renders with Vulkan: the universal host replays NVN and OpenGL ES only so far "
                              f'(survey: {facts["survey"]})')
@@ -1346,7 +1347,8 @@ class PhonePort(pipeline.Port):
             # The deductions, refined by the rewrite (provisional_prep / refine_after_rewrite updated the scratch profile),
             # stated for the universal host. A missing required deduction is a porter bug: say so instead of shipping it.
             try:
-                game_cfg = universal.game_cfg(universal.rows_of(self.g), getattr(self, 'universal_graphics', None))
+                game_cfg = universal.game_cfg(universal.rows_of(self.g), getattr(self, 'universal_graphics', None),
+                                              heap_api=getattr(self, 'universal_heap_api', False))
             except ValueError as e:
                 raise BuildError(str(e)) from e
             say('game.cfg: the deduced constants travel in the pack (no profile); the host logs each one it applies')

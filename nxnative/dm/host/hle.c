@@ -21,14 +21,15 @@ static int is_gl_name(const char *name) {
 #define MAX_STUB 4096                 // Matches the .rept count in entry.S
 static unsigned g_nstub;
 static const char *g_stub_name[MAX_STUB];
-static uint8_t g_stub_seen[MAX_STUB];
+static _Atomic unsigned g_stub_calls[MAX_STUB];   // calls per stub, for stubs_called_report: imported is not called, and only the called ones are work
 extern uint64_t unimpl_stubs[MAX_STUB];   // 8 bytes per stub
 
 uint64_t unimpl_c(unsigned idx, uint64_t *regs) {
-    if (!g_stub_seen[idx]) {   // once per stub (a counter in the byte wrapped every 256 calls: Ace Attorney Investigations Collection calls nnProfilerRecordHeartbeat every frame)
-        g_stub_seen[idx] = 1;
+    // The safe answer for a function nobody has recreated yet: 0 reads as success to a Result return, false to a bool and
+    // null to a pointer, so the game takes its "nothing there" branch instead of dying at boot (universal layer, Fase 2).
+    // An out parameter keeps whatever the game put in it; if a game cannot live with that, the UNIMPL line names it.
+    if (atomic_fetch_add(&g_stub_calls[idx], 1) == 0)   // once per stub (Ace Attorney Investigations Collection calls nnProfilerRecordHeartbeat every frame)
         LOG("UNIMPL %s (x0=%#llx x1=%#llx x2=%#llx)", g_stub_name[idx], regs[0], regs[1], regs[2]);
-    }
     return 0;
 }
 
@@ -68,13 +69,59 @@ int hle_implements(const char *name) {
     return 0;
 }
 
+// The nn:: service a mangled name belongs to ("_ZN2nn2fs8MountRomEPKc" → "fs", len 2), for grouping the stub report by
+// service: a missing service is one job, a missing function in a served service is another. NULL for a plain C name.
+static const char *stub_service(const char *name, unsigned *len) {
+    const char *p = name;
+    if (!strncmp(p, "_ZNK2nn", 7)) p += 7;
+    else if (!strncmp(p, "_ZN2nn", 6)) p += 6;
+    else return NULL;
+    unsigned n = 0;
+    while (*p >= '0' && *p <= '9') n = n * 10 + (unsigned)(*p++ - '0');
+    if (!n || strlen(p) < n) return NULL;
+    *len = n;
+    return p;
+}
+
 void stubs_report(void) {
     // What the game asked for that the layer does not implement yet, by name, at load time (universal layer, Fase 1: the log
     // must say what is missing before the game runs, not only when a stub is first called -- UNIMPL lines still mark the call).
     LOG("stubs=%u (imports with no implementation yet; each logs UNIMPL when the game first calls it)", g_nstub);
+    // Grouped by nn:: service first (Fase 2): which services are missing whole, and how much of each
+    for (unsigned k = 0; k < g_nstub; k++) {
+        unsigned len = 0; const char *svc = stub_service(g_stub_name[k], &len);
+        if (!svc) continue;
+        int first = 1;
+        for (unsigned j = 0; j < k && first; j++) {
+            unsigned jl = 0; const char *js = stub_service(g_stub_name[j], &jl);
+            if (js && jl == len && !strncmp(js, svc, len)) first = 0;
+        }
+        if (!first) continue;
+        unsigned n = 0;
+        for (unsigned j = k; j < g_nstub; j++) {
+            unsigned jl = 0; const char *js = stub_service(g_stub_name[j], &jl);
+            if (js && jl == len && !strncmp(js, svc, len)) n++;
+        }
+        LOG("stub service nn::%.*s: %u missing", (int)len, svc, n);
+    }
     unsigned show = dm_cfg.universal ? g_nstub : (g_nstub < 20 ? g_nstub : 20);   // a universal pack's log is the report: name them all
     for (unsigned k = 0; k < show; k++) LOG("stub %u/%u: %s", k + 1, g_nstub, g_stub_name[k]);
     if (show < g_nstub) LOG("stub ...: and %u more (a universal pack's log names every one)", g_nstub - show);
+}
+
+void stubs_called_report(const char *why) {
+    // The stubs the game actually called, with counts (universal layer, Fase 2): at exit, on a crash and on graceful
+    // shutdown, so the log's last word on missing services is the called list -- the next work -- not every import the
+    // modules happen to name. No allocation, no locks: it also runs from the crash dump hook.
+    unsigned called = 0;
+    for (unsigned k = 0; k < g_nstub; k++) if (atomic_load(&g_stub_calls[k])) called++;
+    LOG("stubs called (%s): %u of %u imported with no implementation yet", why, called, g_nstub);
+    unsigned show = dm_cfg.universal ? called : (called < 20 ? called : 20), shown = 0;
+    for (unsigned k = 0; k < g_nstub && shown < show; k++) {
+        unsigned n = atomic_load(&g_stub_calls[k]);
+        if (n) { LOG("stub called %u/%u: %s (%u call%s)", ++shown, called, g_stub_name[k], n, n == 1 ? "" : "s"); }
+    }
+    if (shown < called) LOG("stub called ...: and %u more (a universal pack's log names every one)", called - shown);
 }
 
 // ---------- Host gate dispatch ----------

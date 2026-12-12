@@ -66,10 +66,10 @@ static const uint64_t def_mem_reserve = DM_GAME_MEM_RESERVE, def_mem_alias = DM_
 
 // The game.cfg keys: game.tsv's key names, each with the values game.py header() accepts for it. porter/universal.py writes
 // exactly these keys (tests/test_universal.py holds the two lists together). Kinds: STR (kept as written), SIZE (a byte count,
-// decimal or 0x hex, page-aligned), HEX (a 64-bit ID in hex), ONOFF, CHOICE (the index of the value in choices), CHOICE_INV
+// decimal or 0x hex, page-aligned; SIZE0 also takes 0), HEX (a 64-bit ID in hex), ONOFF, CHOICE (the index of the value in choices), CHOICE_INV
 // (1 - index: op_mode console is 1), INT_SET (one of the integers in choices), MODULES (space-separated module names), API
 // (device_api major.minor), TICK (gpu_tick_rate: 19.2 or 614.4 MHz, stored as ticks per 625 ns).
-enum { K_STR, K_SIZE, K_HEX, K_ONOFF, K_CHOICE, K_CHOICE_INV, K_INT_SET, K_MODULES, K_API, K_TICK };
+enum { K_STR, K_SIZE, K_SIZE0, K_HEX, K_ONOFF, K_CHOICE, K_CHOICE_INV, K_INT_SET, K_MODULES, K_API, K_TICK };
 #define F(field) offsetof(struct dm_game_cfg, field)
 static const struct { const char *name; int kind; size_t off; const char *choices; } cfg_keys[] = {
     { "universal", K_ONOFF, F(universal), NULL },
@@ -83,7 +83,7 @@ static const struct { const char *name; int kind; size_t off; const char *choice
     { "mem_stack", K_SIZE, F(mem_stack), NULL },
     { "app_pool", K_SIZE, F(app_pool), NULL },
     { "mem_used", K_SIZE, F(mem_used), NULL },
-    { "sys_resource", K_SIZE, F(sys_resource), NULL },
+    { "sys_resource", K_SIZE0, F(sys_resource), NULL },   // 0 is a real value: no system resource, no virtual address memory (Celeste; the neutral default is 32 MB, so refusing 0 left it on)
     { "game_args", K_STR, F(args), NULL },
     { "game_env", K_STR, F(env), NULL },
     { "mem_map_limit", K_ONOFF, F(mem_map_limit), NULL },
@@ -135,9 +135,9 @@ static int cfg_apply(const char *key, const char *v) {
         char *end;
         switch (cfg_keys[k].kind) {
         case K_STR: *(const char **)dst = strdup(v); return 1;
-        case K_SIZE: {
+        case K_SIZE: case K_SIZE0: {
             uint64_t n = strtoull(v, &end, 0);
-            if (*end || !n || (n & 0xfff)) break;
+            if (*end || (!n && cfg_keys[k].kind == K_SIZE) || (n & 0xfff)) break;
             *(uint64_t *)dst = n; return 1;
         }
         case K_HEX: {

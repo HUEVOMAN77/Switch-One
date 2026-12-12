@@ -16,8 +16,9 @@
 #include <pthread.h>
 
 #define SF_H0 0xd0000u   // session handles: outside the kernel handle table (0x1000 + slot, 4096 slots, hle_thread.c)
-#define SF_MAX 64
-static struct { char name[16]; int used, domain, served; unsigned seen; } g_sf[SF_MAX];   // served: in sf_served (recreated); else the safe empty answer
+#define SF_MAX 512   // a game without a profile may connect to every service it links a client for, and duplicate sessions; 64 died on it
+#define SF_SEEN 16   // object/command pairs remembered per session for the log-once rule (one slot logged alternating commands every time)
+static struct { char name[16]; int used, domain, served; unsigned seen[SF_SEEN], nseen; } g_sf[SF_MAX];   // served: in sf_served (recreated); else the safe empty answer
 static pthread_mutex_t g_sf_mu = PTHREAD_MUTEX_INITIALIZER;
 static const char *const sf_served[] = {"olsc:u", "bt", "btm:u"};
 int svc_thread(int num, uint64_t *regs);
@@ -36,7 +37,7 @@ static uint32_t sf_new(const char *name, int domain) {
     pthread_mutex_lock(&g_sf_mu);
     unsigned i = 0; while (i < SF_MAX && g_sf[i].used) i++;
     if (i == SF_MAX) die("sf: more than %d host service sessions", SF_MAX);
-    strlcpy(g_sf[i].name, name, sizeof g_sf[i].name); g_sf[i].used = 1; g_sf[i].domain = domain; g_sf[i].seen = 0;
+    strlcpy(g_sf[i].name, name, sizeof g_sf[i].name); g_sf[i].used = 1; g_sf[i].domain = domain; g_sf[i].nseen = 0;
     g_sf[i].served = 0;
     for (size_t k = 0; k < sizeof sf_served / sizeof *sf_served; k++)
         if (!strcmp(g_sf[i].name, sf_served[k])) g_sf[i].served = 1;
@@ -102,8 +103,12 @@ HLE_FORCE("_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm", "send a request 
     if (type != 4 && type != 6) { LOG("[RED] sf: %s: HIPC message type %u not served", g_sf[i].name, type); return 0xe401u; }
     if (dtype == 2) { memset(base, 0, 16); return RES_OK; }   // a domain object closed: nothing to answer
     if (magic != 0x49434653) { LOG("[RED] sf: %s: request without SFCI (%#x)", g_sf[i].name, magic); return 0xe401u; }
-    unsigned key = (obj & 0xff) << 16 | (cmd & 0xffff);   // log each object / command once
-    pthread_mutex_lock(&g_sf_mu); int first = g_sf[i].seen != key; g_sf[i].seen = key; pthread_mutex_unlock(&g_sf_mu);
+    unsigned key = (obj & 0xff) << 16 | (cmd & 0xffff) | 1u << 24;   // log each object / command once (the top bit: key 0 is a real pair)
+    pthread_mutex_lock(&g_sf_mu);
+    int first = 1;
+    for (unsigned s = 0; s < g_sf[i].nseen && s < SF_SEEN; s++) if (g_sf[i].seen[s] == key) first = 0;
+    if (first) g_sf[i].seen[g_sf[i].nseen++ % SF_SEEN] = key;   // a ring: past SF_SEEN pairs the oldest is forgotten and logs once more
+    pthread_mutex_unlock(&g_sf_mu);
     uint32_t handle = 0, special = 0, child = 0; int acquired = 0; Result result = RES_OK;
     if (!strcmp(g_sf[i].name, "bt")) {
         if (cmd == 9) { handle = sf_event(); special = 2; }   // RegisterBleEvent: one copied event handle
