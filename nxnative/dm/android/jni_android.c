@@ -13,13 +13,16 @@
 // in-game panels are the core's own.
 #include "dm.h"
 #include "front_input.h"
+#include "dm_rom_provider.h"   // Modo Montaje (KYVREN): the mount pre-check below opens the host's own rom provider
 #include <android/input.h>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <android/log.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 extern void dm_audio_route_device(int32_t id);   // hle_audio.c: the live output streams move to that device at once
 extern int32_t dm_aaudio_get_device(void);       // audiotoolbox_aaudio.c: the output device in force (0 = the system's own)
@@ -75,6 +78,46 @@ Java_com_nx_android_game_Native_start(JNIEnv *E, jclass c, jstring pack, jstring
     if (p) (*E)->ReleaseStringUTFChars(E, pack, p);
     if (i) (*E)->ReleaseStringUTFChars(E, internal, i);
     return rc == 0 ? JNI_TRUE : JNI_FALSE;   // non-zero: the save import asked to end — Java finishes without starting
+}
+
+// Modo Montaje (KYVREN) launch guard: before Native.start, the app asks
+// whether this pack's mount will open, with the host's own reader -- the
+// same dm_rom_provider_open hle_fs.c runs at the first rom access, over
+// the same dump list, keys and fallback folder the pack's env.txt names.
+// No second reader and no game started: the provider is opened, the
+// verdict is returned, and it is closed again. "" = mounted (or nothing
+// to mount); "fallback\n<reason>" = the dump did not open but the
+// extracted folder serves rom; "failed\n<reason>" = it did not open and
+// there is no folder either, so starting the host would be a black
+// screen that closes -- the app says why instead and offers the classic
+// pack. An older runtime has no such symbol; Java wraps the call in
+// runCatching and carries on as before.
+JNIEXPORT jstring JNICALL
+Java_com_nx_android_game_Native_mountCheck(JNIEnv *E, jclass c, jstring dump_list, jstring keys_path, jstring fallback_dir) {
+    (void)c;
+    const char *dump = dump_list ? (*E)->GetStringUTFChars(E, dump_list, NULL) : NULL;
+    const char *keys = keys_path ? (*E)->GetStringUTFChars(E, keys_path, NULL) : NULL;
+    const char *fallback = fallback_dir ? (*E)->GetStringUTFChars(E, fallback_dir, NULL) : NULL;
+    char out[600] = "";
+    if (dump && *dump) {
+        struct stat st;
+        int have_fallback = fallback && *fallback && !stat(fallback, &st) && S_ISDIR(st.st_mode);
+        int state = DM_ROM_CLASSIC; char reason[512] = "";
+        dm_rom_provider *prov = dm_rom_provider_open(dump, keys && *keys ? keys : NULL,
+                                                     have_fallback, &state, reason, sizeof reason);
+        if (state == DM_ROM_MOUNTED) {
+            dm_rom_provider_close(prov);
+        } else if (state == DM_ROM_FALLBACK) {
+            snprintf(out, sizeof out, "fallback\n%s", reason);
+        } else if (state == DM_ROM_FAILED) {
+            snprintf(out, sizeof out, "failed\n%s", reason);
+        }
+    }
+    if (dump) (*E)->ReleaseStringUTFChars(E, dump_list, dump);
+    if (keys) (*E)->ReleaseStringUTFChars(E, keys_path, keys);
+    if (fallback) (*E)->ReleaseStringUTFChars(E, fallback_dir, fallback);
+    if ((*E)->ExceptionCheck(E)) (*E)->ExceptionClear(E);
+    return (*E)->NewStringUTF(E, out);
 }
 
 // The Surface is here (the reference passes over: held until the surface is gone).

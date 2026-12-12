@@ -92,7 +92,7 @@ class MountLibraryTest {
     }
 
     @Test
-    fun `a prepared game is not duplicated as ready to mount`() {
+    fun `a prepared game is not duplicated as touch to prepare`() {
         val entry = MountLibrary.group(listOf(file("/juegos/base.nsp"))).single()
         val other = MountLibrary.group(
             listOf(
@@ -210,6 +210,51 @@ class MountLibraryTest {
         // Paquete clásico: sin orígenes, nada que marcar.
         assertEquals(emptyList<String>(), MountLibrary.mountOrigins(""))
         assertEquals(emptyList<String>(), MountLibrary.missingOrigins("") { false })
+    }
+
+    @Test
+    fun `fallback tags derive the application like mount_meta and group without environment`() {
+        // La misma cuenta que porter/mount_meta.py app_title_id: base …000,
+        // update …800, DLC = base + 0x1000 + índice.
+        assertEquals("0100000000AAA000", MountLibrary.appTitleIdOf("0100000000AAA000"))
+        assertEquals("0100000000AAA000", MountLibrary.appTitleIdOf("0100000000AAA800"))
+        assertEquals("0100000000AAA000", MountLibrary.appTitleIdOf("0100000000AAB001"))
+        assertEquals("0100000000AAA000", MountLibrary.appTitleIdOf("0100000000AAB00A"))
+        assertNull(MountLibrary.appTitleIdOf("no-es-un-title-id"))
+        assertNull(MountLibrary.appTitleIdOf("0100000000AAA00"))
+
+        // Sin entorno, la etiqueta [title ID] agrupa base, update y DLC en
+        // una sola entrada con base, igual que el escaneo real.
+        val files = listOf(
+            MountLibrary.fallbackFile(
+                "/juegos/Juego [0100000000AAB001][v0].nsp", "0100000000AAB001", "env_not_ready",
+            ),
+            MountLibrary.fallbackFile(
+                "/juegos/Juego [0100000000AAA800][v131072].nsp", "0100000000AAA800", "env_not_ready",
+            ),
+            MountLibrary.fallbackFile(
+                "/juegos/Juego [0100000000AAA000][v0].nsp", "0100000000AAA000", "env_not_ready",
+            ),
+        )
+        assertEquals(listOf("dlc", "update", "base"), files.map { it.kind })
+        val entry = MountLibrary.group(files).single()
+        assertEquals("0100000000AAA000", entry.key)
+        assertTrue(entry.hasBase)
+        assertEquals(1, entry.updateCount)
+        assertEquals(1, entry.dlcCount)
+        assertEquals("/juegos/Juego [0100000000AAA000][v0].nsp", entry.baseFile!!.path)
+
+        // Sin etiqueta sigue suelto y sin identificar; con etiqueta de base
+        // sigue siendo base aunque el nombre traiga la versión de un update
+        // fusionado (la [vN] no manda, como en mount_meta).
+        val untagged = MountLibrary.fallbackFile("/juegos/Suelto.nsp", null, "scan_failed")
+        assertEquals("unknown", untagged.kind)
+        assertNull(untagged.appTitleId)
+        val merged = MountLibrary.fallbackFile(
+            "/juegos/Fusionado [0100000000AAA000][v131072].nsp", "0100000000AAA000", "scan_failed",
+        )
+        assertEquals("base", merged.kind)
+        assertEquals("0100000000AAA000", merged.appTitleId)
     }
 
     @Test

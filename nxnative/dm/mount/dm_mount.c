@@ -1054,10 +1054,18 @@ static int section_fs_range(dm_mount *m, layer_t *layer, int sec_idx, char *err,
         return 0;
     }
     if (sec->hash_type == 2) {   // hierarchical SHA-256 (ExeFS partition FS)
+        // Real layout (Switchbrew HierarchicalSha256Data): layer_count is 2,
+        // region 0 is the hash table (one SHA-256 per block of the PFS0),
+        // region 1 is the PFS0 itself, and the master hash at hd+0 covers
+        // the hash table. The synthetic builder once invented a third
+        // shape (hash-of-hashes, then hashes, then data after both), the
+        // reader matched the invention, and every real ExeFS then failed
+        // its PFS0 magic check -- reported as a master-hash mismatch
+        // because the wrong-key candidate's error was the one kept.
         uint32_t layers = rd32(hd + 0x24);
-        if (layers < 1 || layers > 5) return fail(err, errn, EINVAL, "mount: ExeFS hash tree with %u layers", layers);
+        if (layers != 2) return fail(err, errn, EINVAL, "mount: ExeFS hash tree with %u layers", layers);
         uint64_t first_off = rd64(hd + 0x28), first_size = rd64(hd + 0x30);
-        uint64_t last_off = rd64(hd + 0x28 + (layers - 1) * 0x10), last_size = rd64(hd + 0x30 + (layers - 1) * 0x10);
+        uint64_t last_off = rd64(hd + 0x38), last_size = rd64(hd + 0x40);
         if (first_off + first_size > sec_size || last_off + last_size > sec_size)
             return fail(err, errn, EINVAL, "mount: an ExeFS hash layer runs past its section");
         sha256_ctx sc; sha256_init(&sc);
@@ -1071,8 +1079,8 @@ static int section_fs_range(dm_mount *m, layer_t *layer, int sec_idx, char *err,
         uint8_t digest[32]; sha256_final(&sc, digest);
         if (memcmp(digest, hd, 32))
             return fail(err, errn, EINVAL, "mount: the ExeFS section's master hash does not match (wrong key or a damaged dump)");
-        sec->fs_off = last_off + last_size;
-        sec->fs_size = sec_size - sec->fs_off;
+        sec->fs_off = last_off;
+        sec->fs_size = last_size;
         return 0;
     }
     return fail(err, errn, EOPNOTSUPP, "mount: section hash type %u is not read yet", sec->hash_type);
@@ -1281,14 +1289,17 @@ static int open_section(dm_mount *m, layer_t *layer, int sec_idx, const char *wh
         if (ncands < 0) return -1;
     }
     char last_err[512] = "";
+    int best_stage = -1;
     for (int i = 0; i < ncands; i++) {
         memcpy(sec->key, cands[i].key, 16);
         char cand_err[512] = "";
+        int stage = 0;   // 1 once the section's own hash/magic checks passed
         // A BKTR section's tables parse (and validate) before its virtual
         // filesystem can be located; the IVFC master hash over the virtual
         // space then proves the whole overlay, base ranges included.
         int bktr_ok = sec->enc_type != 4 || parse_bktr(m, layer, sec_idx, cand_err, sizeof cand_err) == 0;
         if (bktr_ok && section_fs_range(m, layer, sec_idx, cand_err, sizeof cand_err) == 0) {
+            stage = 1;
             // The filesystem's own magic is the last check (a hashless section
             // has no master hash to prove the key with).
             uint8_t magic[0x50];
@@ -1298,10 +1309,22 @@ static int open_section(dm_mount *m, layer_t *layer, int sec_idx, const char *wh
                 snprintf(cand_err, sizeof cand_err, "mount: the %s filesystem does not start where its section says (wrong key?)", what);
             } else snprintf(cand_err, sizeof cand_err, "mount: the %s section is too small to hold a filesystem", what);
         }
-        snprintf(last_err, sizeof last_err, "%s", cand_err);
+        // Keep the error of the candidate that got furthest: the right key
+        // failing the filesystem magic must not be masked by a wrong key's
+        // hash mismatch (that masking hid the real ExeFS layout bug behind
+        // "master hash does not match" on every real dump).
+        if (stage > best_stage) {
+            best_stage = stage;
+            snprintf(last_err, sizeof last_err, "%s", cand_err);
+        }
         if (sec->enc_type == 4) bktr_clear(layer);
         // A wrong candidate cached decrypted blocks under this section: drop
-        // them before the next candidate (or a later retry) reads them back.
+        // them before the next candidate (or a later retry) reads them back,
+        // and cancel any queued prefetch so it cannot refill them under the
+        // old key after the clear.
+        pthread_mutex_lock(&m->pf_mu);
+        m->pf_queued = 0;
+        pthread_mutex_unlock(&m->pf_mu);
         pthread_mutex_lock(&m->cache_mu);
         for (int b = 0; b < 4096; b++) {
             cent_t **slot = &m->buckets[b];

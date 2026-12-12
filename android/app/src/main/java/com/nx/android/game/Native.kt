@@ -33,6 +33,21 @@ object Native {
     /** [frontCaps] 的能力位 bit 2：外接屏（dm_front_external_window） */
     const val FRONT_CAPS_EXTERNAL = 4
 
+    /**
+     * Blindaje del Modo Montaje (KYVREN): comprobación previa del montaje
+     * con el mismo lector del host (`dm_rom_provider_open`, el que
+     * `hle_fs.c` usa al primer acceso a rom), antes de [start]. [dumpList]
+     * es la lista base:actualización:DLC de DM_ROMFS_MOUNT, [keysPath] el
+     * prod.keys de DM_MOUNT_KEYS y [fallbackDir] la carpeta extraída a la
+     * que el host caería. Devuelve "" si montó (o si no había montaje que
+     * comprobar), "fallback\n<motivo>" si no montó pero la carpeta sirve, y
+     * "failed\n<motivo>" si no montó y no hay respaldo: ahí no se arranca
+     * el host, porque entraría a pantalla negra. Un runtime viejo no tiene
+     * el símbolo: quien llama envuelve en runCatching y sigue como antes
+     * (la biblioteca ya protege con la evidencia del registro).
+     */
+    @JvmStatic external fun mountCheck(dumpList: String, keysPath: String, fallbackDir: String): String
+
     /** 游戏性能模式（系统的游戏档位推给宿主，宿主据此换节奏策略） */
     @JvmStatic external fun perfGameMode(mode: Int)
 

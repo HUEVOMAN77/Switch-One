@@ -664,3 +664,63 @@ entorno de KYVREN y de Switch One.
 Al entregar decí: el head exacto que compilaste, si el certificado dice
 CN=KYVREN, y cualquier error de compilación completo (Kotlin incluido).
 ```
+
+## Blindaje de lanzamiento (montaje que falla en el host)
+
+Hecho en el Nova 10: Wonder montado y Silksong (antes corría por paquete)
+se preparaban bien, pero al jugar el lector del host rechazaba el montaje
+(master hash de ExeFS), no había carpeta extraída de respaldo (la Fase 5
+la poda) y el juego abría pantalla negra y se cerraba sin decir nada. La
+preparación ligera no predice ese fallo: el porter extrae bien con su
+lector y el que fallaba era el del host. El hueco de producto era que la
+biblioteca lanzaba el paquete montado por defecto sin saber si rom iba a
+montar, y sin caer al paquete clásico preparado ni avisar.
+
+El blindaje, sin una segunda implementación del lector:
+
+1. Comprobación previa con el mismo lector: en `:play`, en la corrutina
+   de preparación y antes de `Native.start`, `Native.mountCheck` (gancho
+   JNI mínimo en `jni_android.c`) abre el provider del host
+   (`dm_rom_provider_open`, el mismo de `hle_fs.c`) sobre la lista de
+   dumps, las claves y la carpeta de respaldo que nombra `env.txt`. Si el
+   estado es FAILED, el host no arranca: la pantalla de carga dice el
+   motivo en español y el fallo queda registrado en el paquete
+   (`kyvren-montaje-fallo.txt`, con huella de dumps y claves). Si cayó a
+   la carpeta extraída, el juego corre y se avisa en una línea. Si montó,
+   queda `kyvren-montaje-ok.txt` con huella que incluye el host, para no
+   abrir el montaje dos veces en cada arranque; un host nuevo se vuelve a
+   comprobar una vez. Un runtime viejo sin el gancho no bloquea.
+2. La biblioteca sabe antes de entrar a `:play`: `MountLaunchGuard`
+   (domain) lee ese marcador o la línea que el host ya dejó en `log.txt`
+   («could not be mounted … no extracted RomFS folder»), solo si describe
+   los mismos dumps y claves. Con fallo conocido, Jugar cae al paquete
+   clásico preparado del mismo juego si existe (otro volumen o copia
+   importada; la biblioteca muestra un solo paquete por juego y el
+   montado nuevo le ganaba al clásico viejo) con un aviso de una línea;
+   con la carpeta extraída presente, avisa y lanza (el host cae a ella);
+   sin respaldo, mensaje claro con el motivo y oferta de preparar el
+   paquete clásico antes de jugar, o de probar el montado de nuevo como
+   elección explícita. Nunca se lanza a pantalla negra sabiendo que rom
+   no montó, y la elección explícita del jugador no se pisa.
+
+## Flujo carpeta → tocar → jugar (2026-12-12)
+
+La métrica de uso es la de un emulador maduro, sin emulación: clave y
+firmware se ponen una vez (primer uso, firmware opcional y saltable,
+nunca descargado), la carpeta de juegos se elige una vez y los juegos
+aparecen solos con nombre, portada y versión; update y DLC de la misma
+carpeta se asocian solos y no hay duplicados (`visible()` +
+`distinctBy { it.key }`). Al abrir KYVREN la carpeta se re-escanea en
+silencio sin vaciar jamás la biblioteca si el acceso falló. La primera
+preparación de cada juego (módulos reescritos, shaders, learn, FPS,
+auto-driver) sigue existiendo: se esconde en una cola secuencial en
+segundo plano sobre `PortService`, cancelable, sin bloquear la interfaz,
+con pausa entre juegos por batería baja sin cargar o térmico severo.
+Estados por juego: «Listo», «Preparando…», «En cola», «Tocar para
+preparar», «No se pudo preparar · tocar para ver». Tocar un juego listo
+entra directo; tocar uno sin preparar lo pone al frente (el de fondo en
+curso termina primero) y auto-lanza al terminar. Si la preparación de
+un juego tocado falla, diálogo en español con el motivo real y salidas
+(reintentar, paquete clásico, compartir registro); el fallo de fondo
+marca la tarjeta y la cola sigue. Sin cola persistente: si el proceso
+muere, al reabrir el reescaneo y el reencolado recuperan el flujo.

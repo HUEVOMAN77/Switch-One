@@ -6,7 +6,9 @@ import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -111,7 +114,9 @@ import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.GameStatus
 import com.nx.android.domain.MountCache
 import com.nx.android.domain.MountFile
+import com.nx.android.domain.MountLaunchGuard
 import com.nx.android.domain.MountLibrary
+import com.nx.android.domain.Ported
 import com.nx.android.domain.PreparedNotice
 import com.nx.android.domain.FirmwareAssistant
 import com.nx.android.domain.TurboMode
@@ -162,6 +167,41 @@ private enum class KyvSection(val label: String, val icon: ImageVector) {
     CONFIGURACION("Configuración", Icons.Filled.Settings),
 }
 
+/** Un trabajo de preparación en la cola de KYVREN (montaje o clásico). */
+private data class KyvPrepareJob(
+    /** Clave estable: mount.key/titleId en mayúsculas, nunca la GameEntry. */
+    val key: String,
+    val name: String,
+    val titleId: String,
+    val basePath: String,
+    /** Ruta del dump base a montar, o null para el paquete clásico. */
+    val mountPath: String?,
+    /** Edward lo tocó: va al frente, auto-lanza si [autoLaunch] y su fallo se dice. */
+    val tapped: Boolean,
+    val autoLaunch: Boolean,
+) {
+    val mount: Boolean get() = mountPath != null
+}
+
+/** El fallo de una preparación que Edward tocó (o que tocó para ver en su tarjeta). */
+private data class KyvPrepareError(
+    val key: String,
+    val name: String,
+    val titleId: String,
+    val basePath: String,
+    val mountPath: String?,
+    val autoLaunch: Boolean,
+    val reason: String,
+    val entry: GameEntry?,
+)
+
+/** Estado de preparación visible en grilla, Inicio y detalle. */
+private enum class KyvPrepareState { PREPARING, QUEUED, FAILED }
+
+/** La clave de cola de una tarjeta: mount.key/titleId en mayúsculas. */
+private fun kyvPrepareKey(entry: GameEntry): String =
+    (entry.mount?.appTitleId ?: entry.mount?.key ?: entry.titleId).uppercase()
+
 @Composable
 fun KyvrenRoot(
     prefs: PrefsStore,
@@ -184,19 +224,34 @@ fun KyvrenRoot(
     var detail by remember { mutableStateOf<GameEntry?>(null) }
     var confirmAdd by remember { mutableStateOf<File?>(null) }
     var setupDone by remember { mutableStateOf(prefs.bool(PrefsStore.OB_COMPLETED)) }
-    var autoLaunchName by remember { mutableStateOf<String?>(null) }
-    var pendingSource by remember { mutableStateOf<File?>(null) }
     var mountScanning by remember { mutableStateOf(false) }
     var mountNotice by remember { mutableStateOf<GameEntry?>(null) }
-    // Fase 7: paquete ya montado cuyo archivo original se movió, y si la
-    // preparación en curso pidió montar (para decir el fallback clásico).
+    // Fase 7: paquete ya montado cuyo archivo original se movió.
     var preparedMountNotice by remember { mutableStateOf<GameEntry?>(null) }
-    var pendingMount by remember { mutableStateOf(false) }
+    // Cola de preparación en segundo plano (métrica carpeta→tocar→jugar):
+    // secuencial sobre el mismo PortService, keyeada por mount.key/titleId
+    // en mayúsculas porque al terminar, visible() oculta la entrada de
+    // montaje y la GameEntry deja de existir como tal.
+    var prepareQueue by remember { mutableStateOf<List<KyvPrepareJob>>(emptyList()) }
+    var currentPrepare by remember { mutableStateOf<KyvPrepareJob?>(null) }
+    var currentPrepareSeenRunning by remember { mutableStateOf(false) }
+    var failedPrepares by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var prepareError by remember { mutableStateOf<KyvPrepareError?>(null) }
+    var queuePausedReason by remember { mutableStateOf<String?>(null) }
+    var queuePauseOverride by remember { mutableStateOf(false) }
+    var queuePauseCanOverride by remember { mutableStateOf(false) }
+    var autoScanStarted by remember { mutableStateOf(false) }
+    // Blindaje de lanzamiento: montaje que se sabe que falla en el host y
+    // sin paquete clásico de respaldo; se avisa en vez de lanzar a negro.
+    var mountFailureNotice by remember {
+        mutableStateOf<Pair<GameEntry, MountLaunchGuard.Failure>?>(null)
+    }
     val mountIconDir = remember { store.mountIconDir() }
 
     // Modo Montaje (Fase 2): los juegos de la carpeta elegida, identificados
-    // sin preparar nada, conviven con la biblioteca preparada. Un juego ya
-    // preparado no se duplica: su tarjeta preparada es la que juega.
+    // desde su NCA de control, conviven con la biblioteca preparada. La
+    // primera vez se preparan en segundo plano; después entran directo. Un
+    // juego ya preparado no se duplica: su tarjeta preparada es la que juega.
     val preparedIds = library.games
         .filter { library.statusOf(it) == GameStatus.DONE }
         .map { it.titleId }.toSet()
@@ -228,74 +283,318 @@ fun KyvrenRoot(
     val selected = games.firstOrNull { it.key == selectedKey }
         ?: games.firstOrNull { library.statusOf(it) == GameStatus.DONE }
         ?: games.firstOrNull()
+    val prepareStates: Map<String, KyvPrepareState> = buildMap {
+        failedPrepares.keys.forEach { put(it, KyvPrepareState.FAILED) }
+        prepareQueue.forEach { put(it.key, KyvPrepareState.QUEUED) }
+        currentPrepare?.let { put(it.key, KyvPrepareState.PREPARING) }
+    }
+    // Aviso de carpeta una sola vez tras entrar, solo si nunca eligió una y
+    // no lo cerró antes: quien ya completó el primer uso no es molestado
+    // en cada apertura.
+    val showFolderPrompt = setupDone && store.mountFolder.isBlank() &&
+        !store.folderPromptDismissed && !envBuild.running && envBuild.error.isEmpty()
 
-    // Aviso de espacio (Modo Montaje, Fase 1): al terminar bien, el original ya no hace falta.
-    LaunchedEffect(port.phase, port.dataPath) {
-        val source = pendingSource
-        if (source != null && port.phase == PortPhase.DONE && port.dataPath.isNotBlank()) {
-            pendingSource = null
-            val mounted = withContext(Dispatchers.IO) {
-                PreparedNotice.mountedFiles(File(port.dataPath))
-            }
-            val askedMount = pendingMount
-            pendingMount = false
-            if (mounted.isNotEmpty()) {
-                // Montado desde NSP: los originales SON el juego; nunca decir que se borren.
-                actions.onToast(PreparedNotice.mountedMessage(mounted))
-            } else {
-                val packBytes = withContext(Dispatchers.IO) { PreparedNotice.packBytes(File(port.dataPath)) }
-                // Fase 7: se pidió montar y el porter no pudo: el fallback
-                // clásico se dice en pantalla, no solo en el registro.
-                actions.onToast(
-                    if (askedMount) PreparedNotice.fallbackMessage(source.length(), packBytes)
-                    else PreparedNotice.message(source.length(), packBytes)
-                )
-            }
-        } else if (source != null && port.phase in setOf(
-                PortPhase.FAILED, PortPhase.CANCELLED, PortPhase.INTERRUPTED
-            )
-        ) {
-            pendingSource = null
-            pendingMount = false
-        }
+    // ---- Cola de preparación: fondo secuencial, tocado al frente ----
+    // Decisión de frente de cola: si hay un juego de fondo en curso y Edward
+    // toca otro, el de fondo TERMINA y el tocado va primero en la cola. No
+    // se cancela el trabajo en curso: matar el porter a mitad de camino
+    // desperdicia lo hecho, puede dejar el paquete a medias y el tocado
+    // igual esperaría el cierre del proceso. Si el tocado es el que ya se
+    // está preparando de fondo, se promueve: auto-lanza al terminar y su
+    // fallo se dice en diálogo, como si lo hubiera tocado desde el inicio.
+
+    /** Por qué no se puede preparar ahora ("storage"/"env"/"keys"), o null si se puede. */
+    fun prepareBlockedReason(): String? = when {
+        !actions.storageOk() -> "storage"
+        !environmentSetup.ready -> "env"
+        prefs.keys.isBlank() -> "keys"
+        else -> null
     }
 
-    // Preparar y jugar: cuando la preparación termina bien, el juego entra solo.
-    LaunchedEffect(port.phase, port.dataPath) {
-        val name = autoLaunchName
-        if (name != null && port.phase == PortPhase.DONE && port.dataPath.isNotBlank()) {
-            autoLaunchName = null
-            library.rescan()
-            actions.onRun(File(port.dataPath), name)
-        } else if (name != null && port.phase in setOf(
-                PortPhase.FAILED, PortPhase.CANCELLED, PortPhase.INTERRUPTED
-            )
-        ) {
-            autoLaunchName = null
-        }
-    }
-
-    fun prepare(file: File, thenPlay: Boolean, mountPath: String? = null) {
-        when {
-            !actions.storageOk() -> {
+    fun toastPrepareBlocked(reason: String) {
+        when (reason) {
+            "storage" -> {
                 actions.onToast("KYVREN necesita acceso a tus archivos para leer el juego")
                 actions.onAskStorage()
             }
-            !environmentSetup.ready -> actions.onToast("Primero hay que preparar el entorno en Configuración")
-            prefs.keys.isBlank() -> actions.onToast("Primero elegí tu prod.keys en Configuración")
-            port.running -> actions.onToast("Ya se está preparando un juego")
-            else -> {
-                // En KYVREN todo va por la capa universal: sin perfil, sin porteo.
-                val cfg = library.configOf(file).copy(
-                    universal = true, touch = true, mountRomfs = mountPath ?: "",
-                )
-                library.setConfig(file, cfg)
-                if (thenPlay) autoLaunchName = file.nameWithoutExtension
-                pendingSource = file
-                pendingMount = mountPath != null
-                actions.onStartPort(file, cfg)
+            "env" -> actions.onToast("Primero hay que preparar el entorno en Configuración")
+            else -> actions.onToast("Primero elegí tu prod.keys en Configuración")
+        }
+    }
+
+    /**
+     * Respeto térmico/batería entre juegos de fondo: batería baja sin cargar
+     * o térmico severo pausan la cola (nunca interrumpen el trabajo en
+     * curso; un juego que Edward tocó no se pausa). Solo API estándar y con
+     * runCatching: en EMUI el estado térmico puede venir siempre en NONE o
+     * no actualizarse, y en ese caso este chequeo simplemente no pausa.
+     */
+    fun queuePauseCheck(): String? = runCatching {
+        val battery = context.registerReceiver(
+            null, IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+        )
+        val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val plugged = battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = plugged != 0 ||
+            status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        val percent = if (level >= 0 && scale > 0) level * 100 / scale else -1
+        if (percent in 0..15 && !charging) {
+            return@runCatching "Batería baja ($percent%) sin cargar: cola en pausa."
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val thermal = power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
+            if (thermal >= PowerManager.THERMAL_STATUS_SEVERE) {
+                return@runCatching "Teléfono muy caliente: cola en pausa hasta que enfríe."
             }
         }
+        null
+    }.getOrNull()
+
+    /** El motivo real disponible de un fallo: etapa y últimas líneas del registro. */
+    fun prepareFailureReason(): String {
+        val tail = port.log.map { it.trim() }.filter { it.isNotBlank() }.takeLast(4)
+        return buildString {
+            if (port.stageName.isNotBlank()) append("Se detuvo en: ${port.stageName}.\n")
+            if (tail.isNotEmpty()) append(tail.joinToString("\n"))
+            else append("El motor no dejó un motivo en el registro.")
+        }
+    }
+
+    fun startPrepareJob(job: KyvPrepareJob) {
+        currentPrepare = job
+        currentPrepareSeenRunning = false
+        failedPrepares = failedPrepares - job.key
+        queuePausedReason = null
+        queuePauseCanOverride = false
+        // En KYVREN todo va por la capa universal: sin perfil, sin porteo.
+        val file = File(job.basePath)
+        val cfg = library.configOf(file).copy(
+            universal = true, touch = true, mountRomfs = job.mountPath ?: "",
+        )
+        library.setConfig(file, cfg)
+        // Arrancar el servicio con la app en segundo plano puede ser
+        // rechazado por Android/EMUI: la cola pausa y el trabajo vuelve al
+        // frente, en vez de crashear o quedar colgado en «Preparando…».
+        runCatching { actions.onStartPort(file, cfg) }.onFailure {
+            currentPrepare = null
+            currentPrepareSeenRunning = false
+            prepareQueue = listOf(job) + prepareQueue
+            queuePausedReason =
+                "No pude arrancar la preparación en segundo plano: abrí KYVREN y sigue."
+            queuePauseCanOverride = false
+        }
+    }
+
+    /** Arranca el siguiente de la cola si no hay nada en curso y no toca pausar. */
+    fun startNextPrepare() {
+        if (currentPrepare != null || port.running) return
+        val next = prepareQueue.firstOrNull() ?: run {
+            queuePausedReason = null
+            queuePauseOverride = false
+            queuePauseCanOverride = false
+            return
+        }
+        prepareBlockedReason()?.let { blocked ->
+            // Sin entorno/claves/archivos la cola espera en silencio: el
+            // aviso discreto dice qué falta, sin toasts en bucle.
+            queuePausedReason = when (blocked) {
+                "storage" -> "Sin acceso a tus archivos la cola espera: dalo en Configuración."
+                "env" -> "Falta preparar el entorno: la cola espera en Configuración."
+                else -> "Falta tu prod.keys: la cola espera en Configuración."
+            }
+            queuePauseCanOverride = false
+            return
+        }
+        if (!next.tapped && !queuePauseOverride) {
+            queuePauseCheck()?.let { pause ->
+                queuePausedReason = pause
+                queuePauseCanOverride = true
+                return
+            }
+        }
+        prepareQueue = prepareQueue.drop(1)
+        startPrepareJob(next)
+    }
+
+    /** Edward tocó un juego (o preparar): al frente de la cola, o directo si está libre. */
+    fun requestPrepare(job: KyvPrepareJob) {
+        prepareBlockedReason()?.let { blocked ->
+            toastPrepareBlocked(blocked)
+            return
+        }
+        val current = currentPrepare
+        if (current != null && current.key == job.key) {
+            if (job.tapped && !current.tapped) {
+                currentPrepare = current.copy(tapped = true, autoLaunch = true)
+                actions.onToast("Ya se está preparando ${job.name}: entra solo al terminar")
+            }
+            return
+        }
+        failedPrepares = failedPrepares - job.key
+        val queued = prepareQueue.firstOrNull { it.key == job.key }
+        when {
+            queued != null -> {
+                val merged = queued.copy(
+                    name = job.name,
+                    titleId = job.titleId,
+                    basePath = job.basePath,
+                    mountPath = job.mountPath,
+                    tapped = queued.tapped || job.tapped,
+                    autoLaunch = queued.autoLaunch || job.autoLaunch,
+                )
+                prepareQueue = if (merged.tapped) {
+                    listOf(merged) + prepareQueue.filterNot { it.key == job.key }
+                } else {
+                    prepareQueue.map { if (it.key == job.key) merged else it }
+                }
+                if (job.tapped) {
+                    actions.onToast("${job.name} va primero en la cola de preparación")
+                }
+            }
+            currentPrepare == null && !port.running && prepareQueue.isEmpty() -> {
+                startPrepareJob(job)
+                return
+            }
+            else -> prepareQueue = if (job.tapped) listOf(job) + prepareQueue
+            else prepareQueue + job
+        }
+        startNextPrepare()
+    }
+
+    /**
+     * Encola de fondo las entradas de carpeta visibles con base presente y
+     * sin paquete listo. Sin entorno, claves o acceso no encola ni avisa:
+     * cuando eso se resuelva, el próximo escaneo o apertura encola. Un
+     * fallo de fondo no se reintenta solo en la misma sesión (su tarjeta
+     * dice «No se pudo preparar · tocar para ver»); un reescaneo manual
+     * sí reintenta, porque es Edward pidiéndolo.
+     */
+    fun enqueueAutoPrepares(retryFailed: Boolean = false) {
+        if (prepareBlockedReason() != null) return
+        val prepared = library.games
+            .filter { library.statusOf(it) == GameStatus.DONE }
+            .map { it.titleId.uppercase() }.toSet()
+        val known = buildSet {
+            currentPrepare?.let { add(it.key) }
+            prepareQueue.forEach { add(it.key) }
+            if (!retryFailed) addAll(failedPrepares.keys)
+        }
+        val fresh = MountLibrary.visible(store.mountEntries, prepared)
+            .mapNotNull { entry ->
+                val base = entry.baseFile ?: return@mapNotNull null
+                val key = (entry.appTitleId ?: entry.key).uppercase()
+                when {
+                    key in known || key in prepared -> null
+                    MountLibrary.mountBlockReason(entry) != null -> null
+                    // Algún archivo movido: la tarjeta lo dice y ofrece
+                    // reubicar; preparar de fondo sin esa capa no.
+                    entry.files.any { !File(it.path).isFile } -> null
+                    else -> KyvPrepareJob(
+                        key = key,
+                        name = entry.name,
+                        titleId = entry.appTitleId ?: entry.key,
+                        basePath = base.path,
+                        mountPath = base.path,
+                        tapped = false,
+                        autoLaunch = false,
+                    )
+                }
+            }
+        if (fresh.isNotEmpty()) {
+            if (retryFailed) {
+                failedPrepares = failedPrepares - fresh.map { it.key }.toSet()
+            }
+            prepareQueue = prepareQueue + fresh
+        }
+        startNextPrepare()
+    }
+
+    /** Cancelar la cola: fuera los pendientes y, si el actual es de fondo, también él. */
+    fun cancelPrepareQueue() {
+        val current = currentPrepare
+        prepareQueue = emptyList()
+        queuePausedReason = null
+        queuePauseOverride = false
+        queuePauseCanOverride = false
+        // El juego que Edward tocó y está en curso no se cancela desde acá:
+        // tiene su propio Cancelar en la pantalla de preparación.
+        if (current != null && !current.tapped) actions.onCancelPort()
+        actions.onToast("Cola de preparación cancelada")
+    }
+
+    /**
+     * Preparar un archivo tocado por Edward (clásico o montado): entra por
+     * la misma cola, al frente si hay fondo en curso.
+     */
+    fun prepare(
+        file: File,
+        thenPlay: Boolean,
+        mountPath: String? = null,
+        keyOverride: String? = null,
+        nameOverride: String? = null,
+    ) {
+        val tag = GameIdentity.titleIdIn(file.name)
+        requestPrepare(
+            KyvPrepareJob(
+                key = keyOverride?.uppercase() ?: tag
+                    ?: "FILE:${file.absolutePath.uppercase()}",
+                name = nameOverride ?: file.nameWithoutExtension,
+                titleId = keyOverride ?: tag ?: file.nameWithoutExtension,
+                basePath = file.absolutePath,
+                mountPath = mountPath,
+                tapped = true,
+                autoLaunch = thenPlay,
+            )
+        )
+    }
+
+    // Lanzar un paquete ya preparado: capturas de shaders pendientes se
+    // traducen una vez con la preparación ligera (Fase 5) y después entra
+    // solo; sin capturas, el arranque es directo.
+    fun launchPrepared(entry: GameEntry) {
+        val pack = entry.pack ?: return
+        // Fase 6: romfsMount es la lista base:actualización:DLC; la
+        // preparación ligera se relanza desde el dump base.
+        val mountSource = pack.romfsMount.takeIf { it.isNotBlank() }
+            ?.substringBefore(':')?.let { File(it) }
+        if (mountSource != null && mountSource.isFile && !port.running &&
+            MountCache.pendingCaptures(pack.pack)
+        ) {
+            actions.onToast(
+                "Shaders nuevos capturados jugando: los traduzco una vez y quedan en caché"
+            )
+            prepare(mountSource, thenPlay = true, mountPath = mountSource.absolutePath)
+            return
+        }
+        store.notePlayed(entry.titleId, entry.label)
+        actions.onRun(pack.pack, entry.label)
+    }
+
+    /**
+     * El paquete clásico preparado de este mismo juego, si existe: otro
+     * paquete del mismo title ID en cualquier volumen (la biblioteca
+     * muestra uno solo, el preferido, y el montado nuevo le gana al
+     * clásico viejo) o una copia importada. Válido = clásico, con su RomFS
+     * presente; el runtime, si falta, lo reconstruye la página del juego
+     * al lanzar, como con cualquier paquete preparado.
+     */
+    fun classicBackup(entry: GameEntry, current: Ported): Ported? {
+        val fromVolumes = library.packsOf(entry).mapNotNull { library.portFromPack(it) }
+        val imported = games
+            .filter { it.titleId.equals(entry.titleId, ignoreCase = true) }
+            .filter { !it.isImported || it.romfsInside }
+            .mapNotNull { it.pack }
+        return (fromVolumes + imported)
+            .filter {
+                it.romfsMount.isBlank() &&
+                    it.pack.absolutePath != current.pack.absolutePath &&
+                    !it.romfsMissing
+            }
+            .maxByOrNull { it.pack.lastModified() }
     }
 
     fun play(entry: GameEntry) {
@@ -308,25 +607,67 @@ fun KyvrenRoot(
                 preparedMountNotice = entry
                 return
             }
-            // Modo Montaje (Fase 5): capturas de shaders sin traducir se
-            // traducen una vez con la preparación ligera (módulos en caché,
-            // sin re-extraer) y quedan en la caché compartida; después entra
-            // solo. Sin capturas pendientes, el arranque es directo.
-            // Fase 6: romfsMount es la lista base:actualización:DLC; la
-            // preparación ligera se relanza desde el dump base.
-            val mountSource = pack.romfsMount.takeIf { it.isNotBlank() }
-                ?.substringBefore(':')?.let { File(it) }
-            if (mountSource != null && mountSource.isFile && !port.running &&
-                MountCache.pendingCaptures(pack.pack)
-            ) {
-                actions.onToast(
-                    "Shaders nuevos capturados jugando: los traduzco una vez y quedan en caché"
-                )
-                prepare(mountSource, thenPlay = true, mountPath = mountSource.absolutePath)
+            if (pack.romfsMount.isBlank()) {
+                launchPrepared(entry)
                 return
             }
-            store.notePlayed(entry.titleId, entry.label)
-            actions.onRun(pack.pack, entry.label)
+            // Blindaje de lanzamiento: si este montaje ya se sabe que falla
+            // en el host (la comprobación previa de :play lo registró, o el
+            // registro de la última corrida lo dice), no se lanza a
+            // pantalla negra. Con paquete clásico preparado se cae a él
+            // con un aviso de una línea; con la carpeta extraída presente,
+            // el host cae a ella y también se avisa; sin respaldo, mensaje
+            // claro con el motivo y oferta de preparar el clásico. La
+            // elección explícita de probar el montado de nuevo vive en ese
+            // aviso y en re-preparar montado: esto solo manda en el Jugar
+            // por defecto.
+            scope.launch {
+                val failure = withContext(Dispatchers.IO) {
+                    MountLaunchGuard.knownFailure(
+                        pack.pack, pack.romfsMount,
+                        MountLaunchGuard.envValue(pack.pack, "DM_MOUNT_KEYS"),
+                    )
+                }
+                if (failure == null) {
+                    launchPrepared(entry)
+                    return@launch
+                }
+                val backup = withContext(Dispatchers.IO) { classicBackup(entry, pack) }
+                val folder = withContext(Dispatchers.IO) {
+                    MountLaunchGuard.fallbackFolder(pack.pack)
+                }
+                when {
+                    backup != null -> {
+                        actions.onToast(MountLaunchGuard.classicFallbackText())
+                        store.notePlayed(entry.titleId, entry.label)
+                        actions.onRun(backup.pack, entry.label)
+                    }
+                    folder != null -> {
+                        actions.onToast(MountLaunchGuard.folderFallbackText())
+                        store.notePlayed(entry.titleId, entry.label)
+                        actions.onRun(pack.pack, entry.label)
+                    }
+                    else -> mountFailureNotice = entry to failure
+                }
+            }
+        } else if (failedPrepares.containsKey(kyvPrepareKey(entry)) &&
+            (entry.mount == null || entry.mount.key !in mountMissing) &&
+            (entry.mount?.baseFile != null || entry.source != null)
+        ) {
+            // «No se pudo preparar · tocar para ver»: el diálogo dice el
+            // motivo y ofrece reintentar, paquete clásico o el registro.
+            val key = kyvPrepareKey(entry)
+            val basePath = entry.mount?.baseFile?.path ?: entry.source!!.absolutePath
+            prepareError = KyvPrepareError(
+                key = key,
+                name = entry.label,
+                titleId = entry.titleId,
+                basePath = basePath,
+                mountPath = if (entry.mount != null) basePath else null,
+                autoLaunch = true,
+                reason = failedPrepares.getValue(key),
+                entry = entry,
+            )
         } else if (entry.mount != null) {
             // Modo Montaje (Fases 4-6): Jugar enciende el montaje. La
             // primera vez hay preparación ligera (cfg + shaders, sin copia
@@ -342,7 +683,19 @@ fun KyvrenRoot(
                 else -> {
                     MountLibrary.mountBlockText(MountLibrary.mountBlockReason(mount))
                         ?.let { actions.onToast(it) }
-                    prepare(base, thenPlay = true, mountPath = base.absolutePath)
+                    // Tocado: al frente de la cola (el de fondo en curso
+                    // termina primero) y auto-lanza al terminar.
+                    requestPrepare(
+                        KyvPrepareJob(
+                            key = kyvPrepareKey(entry),
+                            name = entry.label,
+                            titleId = entry.titleId,
+                            basePath = base.absolutePath,
+                            mountPath = base.absolutePath,
+                            tapped = true,
+                            autoLaunch = true,
+                        )
+                    )
                 }
             }
         } else {
@@ -354,20 +707,34 @@ fun KyvrenRoot(
 
     // Escaneo de la carpeta de juegos: nombres con GameFolderScanner e
     // identidad real con el porter (NCA de control, sin extraer nada). El
-    // resultado queda guardado en el store: al abrir no se re-escanea todo.
-    fun scanMountFolder(folder: File) {
+    // resultado queda guardado en el store y, al abrir, se re-escanea solo
+    // en silencio (automatic): sin toasts de éxito y sin vaciar jamás la
+    // biblioteca guardada si la carpeta está inaccesible, vacía por
+    // revocación o sin identificar; en ese caso se conserva lo anterior y
+    // se avisa discreto solo si hay algo que decir. Al terminar, lo que
+    // falte preparar se encola en segundo plano.
+    fun scanMountFolder(folder: File, automatic: Boolean = false) {
         if (!folder.isDirectory) {
             // Fase 7: la carpeta elegida ya no está (movida o borrada):
             // la biblioteca guardada queda como estaba, no se vacía.
-            actions.onToast(
-                "Esa carpeta ya no está donde estaba: elegí otra en Configuración. " +
-                    "Tu biblioteca guardada queda como estaba."
-            )
+            if (!automatic || store.mountFiles.isNotEmpty()) {
+                actions.onToast(
+                    "Esa carpeta ya no está donde estaba: elegí otra en Configuración. " +
+                        "Tu biblioteca guardada queda como estaba."
+                )
+            }
             return
         }
         if (!actions.storageOk()) {
-            actions.onToast("KYVREN necesita acceso a tus archivos para leer tu carpeta de juegos")
-            actions.onAskStorage()
+            if (!automatic) {
+                actions.onToast("KYVREN necesita acceso a tus archivos para leer tu carpeta de juegos")
+                actions.onAskStorage()
+            } else if (store.mountFiles.isNotEmpty()) {
+                actions.onToast(
+                    "Sin acceso a tus archivos no puedo revisar tu carpeta: " +
+                        "tu biblioteca guardada queda como estaba."
+                )
+            }
             return
         }
         if (mountScanning) return
@@ -385,35 +752,91 @@ fun KyvrenRoot(
                 when {
                     files.isEmpty() -> {
                         mountScanning = false
-                        store.updateMountFiles(emptyList())
-                        actions.onToast("No encontré juegos (NSP/XCI/NSZ/XCZ) en esa carpeta")
+                        if (automatic) {
+                            // Carpeta vacía o revocada al abrir: la
+                            // biblioteca guardada NO se vacía.
+                            if (store.mountFiles.isNotEmpty()) {
+                                actions.onToast(
+                                    "No encontré juegos en tu carpeta ahora: " +
+                                        "tu biblioteca guardada queda como estaba."
+                                )
+                            }
+                            enqueueAutoPrepares()
+                        } else {
+                            store.updateMountFiles(emptyList())
+                            actions.onToast("No encontré juegos (NSP/XCI/NSZ/XCZ) en esa carpeta")
+                        }
                     }
-                    !environmentSetup.ready -> {
+                    !environmentSetup.ready || prefs.keys.isBlank() -> {
                         mountScanning = false
-                        store.updateMountFiles(fallbackMountFiles(files, "env_not_ready"))
-                        actions.onToast("Carpeta guardada. Prepará el entorno para ver nombres e iconos reales")
+                        if (automatic && store.mountFiles.isNotEmpty()) {
+                            // Sin entorno o sin claves no se pisa la
+                            // biblioteca ya identificada con nombres de archivo.
+                        } else {
+                            store.updateMountFiles(
+                                fallbackMountFiles(
+                                    files,
+                                    if (environmentSetup.ready) "no_keys" else "env_not_ready",
+                                )
+                            )
+                            if (!automatic) {
+                                actions.onToast(
+                                    if (environmentSetup.ready) {
+                                        "Carpeta guardada. Elegí tu prod.keys para ver nombres e iconos reales"
+                                    } else {
+                                        "Carpeta guardada. Prepará el entorno para ver nombres e iconos reales"
+                                    }
+                                )
+                            }
+                        }
+                        // Sin entorno no se encola nada (enqueueAutoPrepares
+                        // lo chequea sin avisar).
+                        enqueueAutoPrepares()
                     }
                     else -> actions.onMountScan(files, prefs.keys, mountIconDir) { json ->
                         mountScanning = false
                         try {
                             val parsed = json?.let { MountLibrary.parsePorterJson(it) }
-                            if (parsed != null) {
+                            if (parsed != null && (parsed.isNotEmpty() || !automatic)) {
                                 store.updateMountFiles(parsed)
-                                val count = MountLibrary.group(parsed).size
+                                if (!automatic) {
+                                    val count = MountLibrary.group(parsed).size
+                                    actions.onToast(
+                                        if (count == 1) {
+                                            "1 juego en tu carpeta: se prepara en segundo " +
+                                                "plano y después entra directo"
+                                        } else {
+                                            "$count juegos en tu carpeta: se preparan en " +
+                                                "segundo plano y después entran directo"
+                                        }
+                                    )
+                                }
+                            } else if (automatic && store.mountFiles.isNotEmpty()) {
                                 actions.onToast(
-                                    if (count == 1) "1 juego listo para montar, sin preparar nada"
-                                    else "$count juegos listos para montar, sin preparar nada"
+                                    "No pude leer la identidad de tu carpeta ahora: " +
+                                        "tu biblioteca guardada queda como estaba."
                                 )
                             } else {
                                 store.updateMountFiles(fallbackMountFiles(files, "scan_failed"))
-                                actions.onToast("No pude leer la identidad de la carpeta: muestro los nombres de archivo")
+                                if (!automatic) {
+                                    actions.onToast(
+                                        "No pude leer la identidad de la carpeta: muestro los nombres de archivo"
+                                    )
+                                }
                             }
                         } catch (e: Exception) {
-                            runCatching {
-                                store.updateMountFiles(fallbackMountFiles(files, "scan_failed"))
+                            if (!automatic || store.mountFiles.isEmpty()) {
+                                runCatching {
+                                    store.updateMountFiles(fallbackMountFiles(files, "scan_failed"))
+                                }
                             }
-                            actions.onToast("No pude leer la identidad de la carpeta: muestro los nombres de archivo")
+                            if (!automatic) {
+                                actions.onToast(
+                                    "No pude leer la identidad de la carpeta: muestro los nombres de archivo"
+                                )
+                            }
                         }
+                        enqueueAutoPrepares(retryFailed = !automatic)
                     }
                 }
             } catch (e: CancellationException) {
@@ -421,7 +844,9 @@ fun KyvrenRoot(
                 throw e
             } catch (e: Exception) {
                 mountScanning = false
-                actions.onToast("No pude leer esa carpeta: tu biblioteca queda como estaba")
+                if (!automatic || store.mountFiles.isNotEmpty()) {
+                    actions.onToast("No pude leer esa carpeta: tu biblioteca queda como estaba")
+                }
             }
         }
     }
@@ -643,12 +1068,164 @@ fun KyvrenRoot(
         }
     }
 
+    // Fin de cada preparación: el tocado auto-lanza y su fallo se dice en
+    // diálogo; el de fondo, si falla, marca su tarjeta y la cola sigue.
+    // Aviso de espacio (Modo Montaje, Fase 1) solo para el tocado: de fondo
+    // sería un toast por juego.
+    LaunchedEffect(port.phase, port.dataPath) {
+        when (port.phase) {
+            PortPhase.RUNNING -> {
+                if (currentPrepare != null) currentPrepareSeenRunning = true
+            }
+            PortPhase.DONE, PortPhase.FAILED, PortPhase.CANCELLED, PortPhase.INTERRUPTED -> {
+                val job = currentPrepare
+                if (job == null) {
+                    // Terminó algo que no encoló KYVREN: la cola puede seguir.
+                    if (prepareQueue.isNotEmpty()) startNextPrepare()
+                } else if (currentPrepareSeenRunning) {
+                    currentPrepare = null
+                    currentPrepareSeenRunning = false
+                    when {
+                        port.phase == PortPhase.DONE && port.dataPath.isNotBlank() -> {
+                            failedPrepares = failedPrepares - job.key
+                            library.rescan()
+                            if (job.tapped) {
+                                val source = File(job.basePath)
+                                val mounted = withContext(Dispatchers.IO) {
+                                    PreparedNotice.mountedFiles(File(port.dataPath))
+                                }
+                                if (mounted.isNotEmpty()) {
+                                    // Montado desde NSP: los originales SON
+                                    // el juego; nunca decir que se borren.
+                                    actions.onToast(PreparedNotice.mountedMessage(mounted))
+                                } else {
+                                    val packBytes = withContext(Dispatchers.IO) {
+                                        PreparedNotice.packBytes(File(port.dataPath))
+                                    }
+                                    // Fase 7: se pidió montar y el porter no
+                                    // pudo: el fallback clásico se dice.
+                                    actions.onToast(
+                                        if (job.mount) {
+                                            PreparedNotice.fallbackMessage(
+                                                source.length(), packBytes,
+                                            )
+                                        } else {
+                                            PreparedNotice.message(source.length(), packBytes)
+                                        }
+                                    )
+                                }
+                            }
+                            if (job.autoLaunch) actions.onRun(File(port.dataPath), job.name)
+                        }
+                        port.phase == PortPhase.CANCELLED -> {
+                            // Edward lo canceló: ni diálogo ni marca de error.
+                            library.rescan()
+                        }
+                        else -> {
+                            // FAILED, INTERRUPTED, o DONE sin paquete.
+                            val reason = if (port.phase == PortPhase.DONE) {
+                                "La preparación terminó sin dejar un paquete jugable."
+                            } else {
+                                prepareFailureReason()
+                            }
+                            library.rescan()
+                            if (job.tapped) {
+                                prepareError = KyvPrepareError(
+                                    key = job.key,
+                                    name = job.name,
+                                    titleId = job.titleId,
+                                    basePath = job.basePath,
+                                    mountPath = job.mountPath,
+                                    autoLaunch = job.autoLaunch,
+                                    reason = reason,
+                                    entry = games.firstOrNull {
+                                        kyvPrepareKey(it) == job.key
+                                    },
+                                )
+                            } else {
+                                failedPrepares = failedPrepares + (job.key to reason)
+                            }
+                        }
+                    }
+                    startNextPrepare()
+                }
+                // Sin haber visto RUNNING, este terminal es del trabajo
+                // anterior y el nuevo todavía está arrancando en el
+                // servicio: el guardián de abajo cubre que nunca arranque.
+            }
+            else -> Unit
+        }
+    }
+
+    // Guardián de arranque: si el servicio nunca empieza (archivo ilegible,
+    // servicio muerto), la cola no queda colgada en «Preparando…» para
+    // siempre; ese trabajo falla con motivo y sigue el siguiente.
+    LaunchedEffect(currentPrepare?.key, currentPrepare?.basePath) {
+        val startedKey = currentPrepare?.key ?: return@LaunchedEffect
+        delay(20_000)
+        val job = currentPrepare
+        if (job != null && job.key == startedKey &&
+            !currentPrepareSeenRunning && !port.running
+        ) {
+            currentPrepare = null
+            val reason = "La preparación no arrancó: el servicio no respondió. " +
+                "Revisá el acceso a tus archivos y reintentá."
+            if (job.tapped) {
+                prepareError = KyvPrepareError(
+                    key = job.key,
+                    name = job.name,
+                    titleId = job.titleId,
+                    basePath = job.basePath,
+                    mountPath = job.mountPath,
+                    autoLaunch = job.autoLaunch,
+                    reason = reason,
+                    entry = games.firstOrNull { kyvPrepareKey(it) == job.key },
+                )
+            } else {
+                failedPrepares = failedPrepares + (job.key to reason)
+            }
+            startNextPrepare()
+        }
+    }
+
+    // Al abrir (y tras completar el primer uso): reescaneo automático
+    // silencioso si ya hay carpeta, que al terminar encola lo que falte.
+    LaunchedEffect(setupDone) {
+        if (setupDone && !autoScanStarted) {
+            autoScanStarted = true
+            val folder = store.mountFolder
+            if (folder.isNotBlank()) scanMountFolder(File(folder), automatic = true)
+        }
+    }
+
+    // Con entorno y claves listos, lo guardado se encola aunque el
+    // reescaneo todavía esté leyendo la carpeta (encolar es idempotente).
+    LaunchedEffect(setupDone, environmentSetup.ready, prefs.keys) {
+        if (setupDone && environmentSetup.ready && prefs.keys.isNotBlank()) {
+            enqueueAutoPrepares()
+        }
+    }
+
+    // Cola pausada por batería/térmico/falta de entorno o claves: se
+    // reintenta sola cada minuto, sin toasts.
+    LaunchedEffect(queuePausedReason, prepareQueue.size, currentPrepare?.key) {
+        while (queuePausedReason != null && prepareQueue.isNotEmpty() &&
+            currentPrepare == null && !queuePauseOverride
+        ) {
+            delay(60_000)
+            startNextPrepare()
+        }
+    }
+
     BackHandler(enabled = pickerReq == null) {
         when {
+            prepareError != null -> prepareError = null
             preparedMountNotice != null -> preparedMountNotice = null
+            mountFailureNotice != null -> mountFailureNotice = null
             mountNotice != null -> mountNotice = null
             detail != null -> detail = null
             confirmAdd != null -> confirmAdd = null
+            showFolderPrompt -> store.updateFolderPromptDismissed(true)
             section != KyvSection.INICIO -> section = KyvSection.INICIO
         }
     }
@@ -666,6 +1243,7 @@ fun KyvrenRoot(
                             library = library,
                             store = store,
                             selected = selected,
+                            prepareStates = prepareStates,
                             onSelect = { selectedKey = it.key },
                             onPlay = { play(it) },
                             onDetail = { detail = it },
@@ -679,7 +1257,8 @@ fun KyvrenRoot(
                             library = library,
                             store = store,
                             emptyText = "Todavía no hay juegos. Agregá el primero o elegí tu carpeta de juegos: " +
-                                "KYVREN los conoce sin preparar nada.",
+                                "aparecen solos, la primera vez se preparan en segundo plano " +
+                                "y después entrás directo.",
                             onSelect = { selectedKey = it.key; section = KyvSection.INICIO },
                             onPlay = { play(it) },
                             onDetail = { detail = it },
@@ -687,6 +1266,7 @@ fun KyvrenRoot(
                             onPickFolder = { pickMountFolder() },
                             mountScanning = mountScanning,
                             mountMissing = mountMissing,
+                            prepareStates = prepareStates,
                         )
                         KyvSection.FAVORITOS -> KyvrenGames(
                             title = "Favoritos",
@@ -701,6 +1281,7 @@ fun KyvrenRoot(
                             onPickFolder = null,
                             mountScanning = false,
                             mountMissing = mountMissing,
+                            prepareStates = prepareStates,
                         )
                         KyvSection.HISTORIAL -> KyvrenHistory(store, games) { entry ->
                             selectedKey = entry.key
@@ -753,8 +1334,27 @@ fun KyvrenRoot(
             KyvrenBottomBar()
         }
 
-        // Preparación en curso: el progreso real del motor, con cancelar.
-        if (port.running) {
+        // Cola de fondo: indicador discreto con cancelar, sin bloquear la
+        // interfaz. La pantalla modal de preparación es solo para el juego
+        // que Edward tocó (o uno que no encoló KYVREN).
+        if (currentPrepare?.tapped == false || prepareQueue.isNotEmpty()) {
+            KyvrenPrepareBanner(
+                current = currentPrepare,
+                queue = prepareQueue,
+                pausedReason = queuePausedReason,
+                canResume = queuePauseCanOverride,
+                progress = port.progress,
+                onResume = {
+                    queuePauseOverride = true
+                    queuePausedReason = null
+                    startNextPrepare()
+                },
+                onCancelQueue = { cancelPrepareQueue() },
+                modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = 64.dp),
+            )
+        }
+        if (port.running && currentPrepare?.tapped != false) {
             KyvrenPreparing(port) { actions.onCancelPort() }
         }
 
@@ -775,10 +1375,26 @@ fun KyvrenRoot(
                         onPicked = { actions.onSetKeys(it.absolutePath) },
                     )
                 },
+                firmwareImported = actions.firmware(),
+                onPickFirmware = { pickFirmware() },
+                mountFolder = store.mountFolder,
+                onPickFolder = { pickMountFolder() },
                 onDone = {
                     onboarding.openLibrary()
                     setupDone = true
                 },
+            )
+        }
+
+        // Carpeta una sola vez: aviso tras entrar si nunca la eligió y no
+        // lo cerró antes. Descartable para siempre con «Ahora no».
+        if (showFolderPrompt && pickerReq == null) {
+            KyvrenFolderPrompt(
+                onPickFolder = {
+                    store.updateFolderPromptDismissed(true)
+                    pickMountFolder()
+                },
+                onDismiss = { store.updateFolderPromptDismissed(true) },
             )
         }
 
@@ -796,6 +1412,7 @@ fun KyvrenRoot(
                 entry = entry,
                 library = library,
                 store = store,
+                prepareState = prepareStates[kyvPrepareKey(entry)],
                 mountMissing = entry.mount?.key?.let { it in mountMissing } == true,
                 onClose = { detail = null },
                 onPlay = { detail = null; play(entry) },
@@ -829,13 +1446,54 @@ fun KyvrenRoot(
                 onRelocate = { preparedMountNotice = null; pickRelocatePrepared(entry) },
                 onReprepareMounted = {
                     preparedMountNotice = null
-                    if (base != null) prepare(base, thenPlay = true, mountPath = base.absolutePath)
-                    else actions.onToast("No encuentro el archivo base del juego")
+                    if (base != null) {
+                        prepare(
+                            base, thenPlay = true, mountPath = base.absolutePath,
+                            keyOverride = entry.titleId, nameOverride = entry.label,
+                        )
+                    } else actions.onToast("No encuentro el archivo base del juego")
                 },
                 onPrepareClassic = {
                     preparedMountNotice = null
+                    if (base != null) {
+                        prepare(
+                            base, thenPlay = true,
+                            keyOverride = entry.titleId, nameOverride = entry.label,
+                        )
+                    } else actions.onToast("No encuentro el archivo base del juego")
+                },
+            )
+        }
+
+        // Blindaje de lanzamiento: montaje que falla sin respaldo clásico.
+        mountFailureNotice?.let { (entry, failure) ->
+            val base = MountLibrary.mountOrigins(entry.pack?.romfsMount ?: "")
+                .firstOrNull()?.let { File(it) }?.takeIf { it.isFile }
+            KyvrenMountFailureNotice(
+                entry = entry,
+                failure = failure,
+                baseThere = base != null,
+                onClose = { mountFailureNotice = null },
+                onPrepareClassic = {
+                    mountFailureNotice = null
                     if (base != null) prepare(base, thenPlay = true)
                     else actions.onToast("No encuentro el archivo base del juego")
+                },
+                onRetryMounted = {
+                    // Elección explícita: probar el montado de nuevo aunque
+                    // la evidencia diga que falla (p. ej. tras actualizar el
+                    // lector). La comprobación previa de :play vuelve a
+                    // decidir antes de arrancar; no se lanza a ciegas.
+                    mountFailureNotice = null
+                    val pack = entry.pack
+                    scope.launch {
+                        if (pack != null) {
+                            withContext(Dispatchers.IO) {
+                                MountLaunchGuard.clearFailure(pack.pack)
+                            }
+                        }
+                        launchPrepared(entry)
+                    }
                 },
             )
         }
@@ -849,10 +1507,65 @@ fun KyvrenRoot(
                     mountNotice = null
                     val source = entry.mount?.mainFile?.path?.let { File(it) }
                         ?.takeIf { it.isFile }
-                    if (source != null) prepare(source, thenPlay = thenPlay)
-                    else actions.onToast("No encuentro el archivo del juego")
+                    if (source != null) {
+                        prepare(
+                            source, thenPlay = thenPlay,
+                            keyOverride = kyvPrepareKey(entry),
+                            nameOverride = entry.label,
+                        )
+                    } else actions.onToast("No encuentro el archivo del juego")
                 },
                 onRelocate = { mountNotice = null; pickRelocate(entry) },
+            )
+        }
+
+        // Fallo de una preparación tocada (o tocada para ver): motivo real
+        // y salidas, nunca silencio.
+        prepareError?.let { error ->
+            KyvrenPrepareErrorDialog(
+                error = error,
+                onClose = { prepareError = null },
+                onRetry = {
+                    prepareError = null
+                    requestPrepare(
+                        KyvPrepareJob(
+                            key = error.key,
+                            name = error.name,
+                            titleId = error.titleId,
+                            basePath = error.basePath,
+                            mountPath = error.mountPath,
+                            tapped = true,
+                            autoLaunch = error.autoLaunch,
+                        )
+                    )
+                },
+                onPrepareClassic = {
+                    prepareError = null
+                    requestPrepare(
+                        KyvPrepareJob(
+                            key = error.key,
+                            name = error.name,
+                            titleId = error.titleId,
+                            basePath = error.basePath,
+                            mountPath = null,
+                            tapped = true,
+                            autoLaunch = error.autoLaunch,
+                        )
+                    )
+                },
+                onShareLog = {
+                    val entry = error.entry
+                    if (entry?.pack != null) {
+                        shareLog(entry)
+                    } else {
+                        shareText(
+                            "Registro de ${error.name}",
+                            "Juego: ${error.name}\nID: ${error.titleId}\n" +
+                                "Archivo: ${error.basePath}\n" +
+                                "No se pudo preparar. Motivo:\n${error.reason}\n",
+                        )
+                    }
+                },
             )
         }
 
@@ -1107,6 +1820,7 @@ private fun KyvrenHome(
     library: LibraryState,
     store: KyvrenStore,
     selected: GameEntry?,
+    prepareStates: Map<String, KyvPrepareState>,
     onSelect: (GameEntry) -> Unit,
     onPlay: (GameEntry) -> Unit,
     onDetail: (GameEntry) -> Unit,
@@ -1124,8 +1838,9 @@ private fun KyvrenHome(
                 Text("Tu consola, sin ports ni perfiles", color = KyvWhite, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "Elegí tu carpeta de juegos y KYVREN los conoce sin preparar nada, " +
-                        "o agregá uno y lo prepara con la capa universal.",
+                    "Elegí tu carpeta de juegos y aparecen solos: la primera vez se " +
+                        "preparan en segundo plano y después entrás directo. O agregá " +
+                        "uno y lo prepara con la capa universal.",
                     color = KyvMuted, fontSize = 16.sp,
                 )
                 Spacer(Modifier.height(22.dp))
@@ -1173,7 +1888,12 @@ private fun KyvrenHome(
                             Text(
                                 when {
                                     library.statusOf(selected) == GameStatus.DONE -> "Jugar"
-                                    selected.mount != null -> "Jugar"
+                                    prepareStates[kyvPrepareKey(selected)] ==
+                                        KyvPrepareState.PREPARING -> "Preparando…"
+                                    prepareStates[kyvPrepareKey(selected)] ==
+                                        KyvPrepareState.QUEUED -> "En cola"
+                                    prepareStates[kyvPrepareKey(selected)] ==
+                                        KyvPrepareState.FAILED -> "Ver el error"
                                     else -> "Preparar y jugar"
                                 },
                                 color = KyvWhite, fontSize = 17.sp, fontWeight = FontWeight.Bold,
@@ -1182,7 +1902,12 @@ private fun KyvrenHome(
                     }
                     if (selected.mount != null) {
                         Text(
-                            "LISTO PARA MONTAR",
+                            when (prepareStates[kyvPrepareKey(selected)]) {
+                                KyvPrepareState.PREPARING -> "PREPARANDO…"
+                                KyvPrepareState.QUEUED -> "EN COLA"
+                                KyvPrepareState.FAILED -> "NO SE PUDO PREPARAR"
+                                null -> "TOCAR PARA PREPARAR"
+                            },
                             color = KyvWhite,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Black,
@@ -1275,7 +2000,7 @@ private fun KyvrenHome(
                                 }
                             }
                             Spacer(Modifier.height(7.dp))
-                            Text("Sin preparar nada", color = KyvMuted, fontSize = 13.sp, maxLines = 1)
+                            Text("Se preparan solos", color = KyvMuted, fontSize = 13.sp, maxLines = 1)
                         }
                     }
                 }
@@ -1348,6 +2073,7 @@ private fun KyvrenGames(
     onPickFolder: (() -> Unit)?,
     mountScanning: Boolean,
     mountMissing: Set<String>,
+    prepareStates: Map<String, KyvPrepareState>,
 ) {
     Column(Modifier.fillMaxSize().padding(end = 18.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1424,14 +2150,22 @@ private fun KyvrenGames(
                                         library.statusOf(entry) == GameStatus.DONE && entry.pack?.universal == true ->
                                             "Listo · sin perfil"
                                         library.statusOf(entry) == GameStatus.DONE -> "Listo"
-                                        library.statusOf(entry) == GameStatus.PORTING -> "Preparando…"
                                         entry.mount != null && entry.mount.key in mountMissing ->
                                             "Archivo no encontrado"
+                                        prepareStates[kyvPrepareKey(entry)] ==
+                                            KyvPrepareState.PREPARING -> "Preparando…"
+                                        prepareStates[kyvPrepareKey(entry)] ==
+                                            KyvPrepareState.QUEUED -> "En cola"
+                                        prepareStates[kyvPrepareKey(entry)] ==
+                                            KyvPrepareState.FAILED ->
+                                            "No se pudo preparar · tocar para ver"
+                                        library.statusOf(entry) == GameStatus.PORTING -> "Preparando…"
                                         entry.mount != null -> buildString {
-                                            append("Listo para montar")
+                                            append("Tocar para preparar")
                                             entry.mount.version?.let { append(" · versión $it") }
                                         }
-                                        else -> "Sin preparar"
+                                        entry.source != null -> "Tocar para preparar"
+                                        else -> "Archivo no encontrado"
                                     },
                                     color = KyvMuted, fontSize = 12.5.sp,
                                 )
@@ -1622,15 +2356,16 @@ private fun KyvrenSettings(
             icon = Icons.Filled.Folder,
             title = "Carpeta de juegos",
             desc = when {
-                mountScanning -> "Leyendo tu carpeta: nombre, versión e icono de cada juego, sin preparar nada."
+                mountScanning -> "Leyendo tu carpeta: nombre, versión e icono de cada juego."
                 store.mountFolder.isBlank() ->
-                    "Elegí la carpeta donde guardás tus juegos y KYVREN los conoce sin preparar nada: " +
-                        "solo quedan las miniaturas en KYVREN."
+                    "Elegí la carpeta donde guardás tus juegos y aparecen solos: la primera " +
+                        "vez cada juego se prepara en segundo plano y después entra directo."
                 !File(store.mountFolder).isDirectory ->
                     "${store.mountFolder} ya no está donde estaba. Tu biblioteca guardada queda " +
                         "como estaba: elegí la carpeta de nuevo para re-escanearla."
-                else -> "${store.mountFolder} · ${store.mountEntries.size} juegos listos para montar. " +
-                    "El escaneo queda guardado; re-escaneá cuando agregues juegos."
+                else -> "${store.mountFolder} · ${store.mountEntries.size} juegos en tu carpeta. " +
+                    "KYVREN la revisa solo al abrir y prepara en segundo plano los que " +
+                    "falten; re-escaneá si querés forzarlo."
             },
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1859,6 +2594,10 @@ private fun KyvrenSetup(
     envBuild: EnvBuildState,
     actions: AppActions,
     onPickKeys: () -> Unit,
+    firmwareImported: String,
+    onPickFirmware: () -> Unit,
+    mountFolder: String,
+    onPickFolder: () -> Unit,
     onDone: () -> Unit,
 ) {
     val storageOk = actions.storageOk()
@@ -1873,6 +2612,7 @@ private fun KyvrenSetup(
                 .clip(RoundedCornerShape(22.dp))
                 .background(KyvPanel)
                 .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(28.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1920,6 +2660,38 @@ private fun KyvrenSetup(
                 desc = if (keysOk) prefs.keys else "El archivo de claves de tu consola. KYVREN no trae ninguno.",
                 actionLabel = "Elegir",
                 onAction = onPickKeys,
+            )
+            Spacer(Modifier.height(14.dp))
+            // Firmware opcional y saltable: nunca bloquea Entrar. Solo el
+            // volcado de la consola de Edward, con su texto legal.
+            KyvrenSetupRow(
+                done = firmwareImported.isNotBlank(),
+                title = "${FirmwareAssistant.TITLE} (opcional)",
+                desc = if (firmwareImported.isNotBlank()) {
+                    "Importado: $firmwareImported. Solo lo piden algunos juegos, " +
+                        "para sus fuentes del sistema."
+                } else {
+                    "Podés saltarlo y hacerlo después en Configuración. " +
+                        FirmwareAssistant.LEGAL
+                },
+                actionLabel = "Importar",
+                onAction = onPickFirmware,
+            )
+            Spacer(Modifier.height(14.dp))
+            // Carpeta opcional en el primer uso: elegida una vez, los juegos
+            // aparecen solos y se preparan en segundo plano.
+            KyvrenSetupRow(
+                done = mountFolder.isNotBlank(),
+                title = "Tu carpeta de juegos (opcional)",
+                desc = if (mountFolder.isNotBlank()) {
+                    mountFolder
+                } else {
+                    "Elegila una vez y los juegos aparecen solos: la primera vez " +
+                        "se preparan en segundo plano y después entrás directo. " +
+                        "Podés saltarlo y elegirla después."
+                },
+                actionLabel = "Elegir",
+                onAction = onPickFolder,
             )
             Spacer(Modifier.height(24.dp))
             Row(
@@ -1971,7 +2743,7 @@ private fun KyvrenSetupRow(
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text(desc, color = KyvMuted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(desc, color = KyvMuted, fontSize = 13.sp, maxLines = 10, overflow = TextOverflow.Ellipsis)
             if (busy) {
                 Spacer(Modifier.height(7.dp))
                 LinearProgressIndicator(
@@ -1993,6 +2765,177 @@ private fun KyvrenSetupRow(
                     .clickable { onAction() }
                     .padding(horizontal = 16.dp, vertical = 9.dp),
             )
+        }
+    }
+}
+
+/**
+ * Indicador discreto de la cola de fondo: qué se está preparando, cuántos
+ * esperan, si está pausada y por qué, con cancelar. Nunca bloquea la
+ * interfaz como la pantalla modal del juego tocado.
+ */
+@Composable
+private fun KyvrenPrepareBanner(
+    current: KyvPrepareJob?,
+    queue: List<KyvPrepareJob>,
+    pausedReason: String?,
+    canResume: Boolean,
+    progress: Float,
+    onResume: () -> Unit,
+    onCancelQueue: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val text = when {
+        pausedReason != null && current == null -> pausedReason
+        current != null && !current.tapped -> buildString {
+            append("Preparando en segundo plano: ${current.name}")
+            append(" · ${(progress.coerceIn(0f, 1f) * 100).toInt()}%")
+            if (queue.isNotEmpty()) append(" · ${queue.size} en cola")
+        }
+        queue.firstOrNull()?.tapped == true ->
+            "Tu juego va primero en la cola: ${queue.first().name}" +
+                if (queue.size > 1) " · ${queue.size - 1} más en cola" else ""
+        queue.isNotEmpty() -> "En cola para preparar: ${queue.size} " +
+            if (queue.size == 1) "juego" else "juegos"
+        else -> return
+    }
+    Row(
+        modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(KyvPanel.copy(alpha = 0.96f))
+            .border(1.dp, KyvRed.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text,
+            color = KyvWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 440.dp),
+        )
+        if (canResume && pausedReason != null && current == null) {
+            Spacer(Modifier.width(14.dp))
+            Text(
+                "Seguir igual",
+                color = KyvWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(KyvRed)
+                    .clickable { onResume() }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Text(
+            "Cancelar cola",
+            color = KyvMuted, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                .background(Color(0xFF23232B))
+                .clickable { onCancelQueue() }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        )
+    }
+}
+
+/** Aviso de carpeta una sola vez tras entrar: elegirla o cerrarlo para siempre. */
+@Composable
+private fun KyvrenFolderPrompt(onPickFolder: () -> Unit, onDismiss: () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.width(520.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(28.dp),
+        ) {
+            Text(
+                "Tu carpeta de juegos",
+                color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Elegila una vez y tus juegos aparecen solos, con nombre y portada: " +
+                    "la primera vez cada uno se prepara en segundo plano y después " +
+                    "entrás directo, tocando Jugar. KYVREN la revisa solo al abrir.",
+                color = KyvMuted, fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(24.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                KyvrenRedButton("Elegir carpeta de juegos", Icons.Filled.Folder) {
+                    onPickFolder()
+                }
+                Text(
+                    "Ahora no",
+                    color = KyvMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .clickable { onDismiss() }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Una preparación que Edward tocó falló: se dice el motivo real disponible
+ * y las salidas (reintentar, paquete clásico si era montaje, compartir el
+ * registro). Los fallos de fondo no abren esto: marcan su tarjeta.
+ */
+@Composable
+private fun KyvrenPrepareErrorDialog(
+    error: KyvPrepareError,
+    onClose: () -> Unit,
+    onRetry: () -> Unit,
+    onPrepareClassic: () -> Unit,
+    onShareLog: () -> Unit,
+) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.width(560.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(28.dp),
+        ) {
+            Text(
+                "No se pudo preparar ${error.name}",
+                color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                error.reason,
+                color = KyvMuted, fontSize = 13.5.sp,
+                maxLines = 8, overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(24.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                KyvrenRedButton("Reintentar", Icons.Filled.Refresh) { onRetry() }
+                if (error.mountPath != null) {
+                    Text(
+                        "Preparar paquete clásico",
+                        color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xFF23232B))
+                            .clickable { onPrepareClassic() }
+                            .padding(horizontal = 20.dp, vertical = 13.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                KyvrenChip("Compartir registro", false) { onShareLog() }
+                Text(
+                    "Cerrar",
+                    color = KyvMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .clickable { onClose() }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                )
+            }
         }
     }
 }
@@ -2107,6 +3050,7 @@ private fun KyvrenDetail(
     entry: GameEntry,
     library: LibraryState,
     store: KyvrenStore,
+    prepareState: KyvPrepareState?,
     mountMissing: Boolean,
     onClose: () -> Unit,
     onPlay: () -> Unit,
@@ -2162,10 +3106,18 @@ private fun KyvrenDetail(
                                 append("Montado desde NSP · archivo no encontrado")
                             done && entry.pack?.romfsMount?.isNotBlank() == true ->
                                 append("Montado desde NSP")
-                            done -> append("Listo para jugar")
+                            done -> append("Listo")
                             mount != null && mountMissing -> append("Archivo no encontrado")
-                            mount != null -> append("Listo para montar · se lee desde el archivo original")
-                            else -> append("Sin preparar")
+                            prepareState == KyvPrepareState.PREPARING -> append("Preparando…")
+                            prepareState == KyvPrepareState.QUEUED -> append("En cola")
+                            prepareState == KyvPrepareState.FAILED ->
+                                append("No se pudo preparar · tocar para ver")
+                            mount != null -> append(
+                                "Tocar para preparar · la primera vez se prepara en " +
+                                    "segundo plano y después entra directo"
+                            )
+                            entry.source != null -> append("Tocar para preparar")
+                            else -> append("Archivo no encontrado")
                         }
                         if (entry.pack?.universal == true) append(" · sin perfil (capa universal)")
                         if (entry.pack?.display?.isNotBlank() == true) append(" · versión ${entry.pack.display}")
@@ -2233,7 +3185,9 @@ private fun KyvrenDetail(
                 KyvrenRedButton(
                     when {
                         done -> "Jugar"
-                        mount != null -> "Jugar"
+                        prepareState == KyvPrepareState.PREPARING -> "Preparando…"
+                        prepareState == KyvPrepareState.QUEUED -> "En cola"
+                        prepareState == KyvPrepareState.FAILED -> "Ver el error"
                         else -> "Preparar y jugar"
                     },
                     Icons.Filled.PlayArrow,
@@ -2259,9 +3213,9 @@ private fun KyvrenDetail(
                 Spacer(Modifier.height(14.dp))
                 Text(
                     if (mount != null) {
-                        "Está en tu carpeta, sin paquete en disco. Al jugar, la primera vez se " +
-                            "prepara lo ligero (configuración y shaders) y el juego se lee del " +
-                            "archivo original; no lo borres ni lo muevas."
+                        "Está en tu carpeta. La primera vez se prepara en segundo plano " +
+                            "(o al tocar Preparar y jugar) y después entra directo; el " +
+                            "juego se lee del archivo original, no lo borres ni lo muevas."
                     } else {
                         "Si algo falla al jugar, compartí el registro: dice qué pidió el juego y qué faltó."
                     },
@@ -2280,6 +3234,66 @@ private fun KyvrenDetail(
                     onShareRecipe = onShareRecipe,
                     onDelete = onDelete,
                     onToast = onToast,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Blindaje de lanzamiento: el montaje de este juego ya se sabe que falla
+ * en el host y no hay paquete clásico de respaldo. No se lanzó a pantalla
+ * negra: se dice el motivo y se ofrece preparar el paquete clásico antes
+ * de jugar, o probar el montado de nuevo como elección explícita. Los
+ * guardados, por title ID, no se tocan en ningún camino.
+ */
+@Composable
+private fun KyvrenMountFailureNotice(
+    entry: GameEntry,
+    failure: MountLaunchGuard.Failure,
+    baseThere: Boolean,
+    onClose: () -> Unit,
+    onPrepareClassic: () -> Unit,
+    onRetryMounted: () -> Unit,
+) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.width(560.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(28.dp),
+        ) {
+            Text(entry.label, color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                MountLaunchGuard.failureText(failure.reason),
+                color = KyvMuted, fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(24.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (baseThere) {
+                    KyvrenRedButton("Preparar paquete clásico y jugar", Icons.Filled.PlayArrow) {
+                        onPrepareClassic()
+                    }
+                }
+                Text(
+                    "Probar montado de nuevo",
+                    color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xFF23232B))
+                        .clickable { onRetryMounted() }
+                        .padding(horizontal = 20.dp, vertical = 13.dp),
+                )
+                Text(
+                    "Cerrar",
+                    color = KyvMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .clickable { onClose() }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
                 )
             }
         }
@@ -2334,8 +3348,8 @@ private fun KyvrenMountNotice(
                     mount != null && !mount.hasBase ->
                         "Esto no es el juego base: falta el juego base en la carpeta para poder jugarlo."
                     else ->
-                        "Está listo para montar: al jugar, la primera vez se prepara lo ligero " +
-                            "(configuración y shaders) y el juego se lee directo del archivo " +
+                        "Al jugar, la primera vez se prepara lo ligero (configuración y " +
+                            "shaders) y después entra directo; el juego se lee del archivo " +
                             "original, sin copiar su RomFS. No borres ni muevas ese archivo."
                 },
                 color = KyvMuted, fontSize = 14.sp,
@@ -2455,28 +3469,17 @@ private fun KyvrenPreparedMountNotice(
 }
 
 /**
- * Sin entorno o sin respuesta del porter, la carpeta se lista por nombre de
- * archivo (la etiqueta [title ID] y [vN] agrupan base/update) con el motivo
- * a la vista. Nunca se inventa un nombre ni un icono.
+ * Sin entorno, sin claves o sin respuesta del porter, la carpeta se lista
+ * por nombre de archivo: la etiqueta [title ID] deriva la aplicación y el
+ * tipo por sufijo (ver [MountLibrary.fallbackFile]), así base, update y DLC
+ * agrupan igual que en el escaneo real, con el motivo a la vista. Nunca se
+ * inventa un nombre ni un icono.
  */
 private fun fallbackMountFiles(files: List<File>, reason: String): List<MountFile> =
     files.map { file ->
-        val tag = GameIdentity.titleIdIn(file.name)
-        val version = GameFolderScanner.versionOf(file.name)
-        val kind = when {
-            tag == null -> "unknown"
-            version == null || version.all { it == 0 } -> "base"
-            else -> "update"
-        }
-        MountFile(
+        MountLibrary.fallbackFile(
             path = file.absolutePath,
-            titleId = tag,
-            appTitleId = tag,
-            kind = kind,
-            name = null,
-            version = null,
-            icon = null,
+            tag = GameIdentity.titleIdIn(file.name),
             reason = reason,
-            titles = listOfNotNull(tag),
         )
     }

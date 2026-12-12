@@ -52,6 +52,16 @@ class KyvrenStore(context: Context) {
     var mountFiles by mutableStateOf(MountLibrary.decodeFiles(prefs.getString(KEY_MOUNT_FILES, null)))
         private set
 
+    /**
+     * El aviso de elegir carpeta al entrar se muestra una sola vez: si
+     * Edward lo cierra (o entra a elegir y cancela), no se insiste en cada
+     * apertura. Elegir carpeta sigue en Inicio y en Configuración.
+     */
+    var folderPromptDismissed by mutableStateOf(
+        prefs.getBoolean(KEY_FOLDER_PROMPT_DISMISSED, false)
+    )
+        private set
+
     /** Los juegos de la carpeta, agrupados base primero con update/DLC adjuntos. */
     val mountEntries: List<MountEntry> get() = MountLibrary.group(mountFiles)
 
@@ -60,6 +70,11 @@ class KyvrenStore(context: Context) {
     fun updateMountFolder(path: String) {
         mountFolder = path
         prefs.edit().putString(KEY_MOUNT_FOLDER, path).apply()
+    }
+
+    fun updateFolderPromptDismissed(dismissed: Boolean) {
+        folderPromptDismissed = dismissed
+        prefs.edit().putBoolean(KEY_FOLDER_PROMPT_DISMISSED, dismissed).apply()
     }
 
     fun updateMountFiles(files: List<MountFile>) {
@@ -174,5 +189,6 @@ class KyvrenStore(context: Context) {
         private const val KEY_LAUNCHES = "lanzamientos"
         private const val KEY_MOUNT_FOLDER = "carpeta_juegos"
         private const val KEY_MOUNT_FILES = "biblioteca_montaje"
+        private const val KEY_FOLDER_PROMPT_DISMISSED = "aviso_carpeta_cerrado"
     }
 }

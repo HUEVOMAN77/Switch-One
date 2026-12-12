@@ -190,22 +190,24 @@ def build_pfs0(entries):
     return header + bytes(table) + strs + b''.join(d for _, d in entries)
 
 
-def wrap_sha256(pfs0):
-    """ExeFS PFS0 -> section plaintext + FsHeader hash_data (hierarchical SHA-256)."""
-    block = 0x200
-    layer1 = b''.join(hashlib.sha256(pfs0[i:i + block].ljust(block, b'\0')).digest()
-                      for i in range(0, len(pfs0), block))
-    layer0 = hashlib.sha256(layer1).digest()
-    off0, off1 = 0, align(len(layer0), 0x200)
-    data_off = off1 + len(layer1)
-    section = bytearray(data_off)
-    section[off0:off0 + len(layer0)] = layer0
-    section[off1:off1 + len(layer1)] = layer1
+def wrap_sha256(pfs0, block=0x4000):
+    """ExeFS PFS0 -> section plaintext + FsHeader hash_data (hierarchical SHA-256).
+
+    Real layout (Switchbrew HierarchicalSha256Data): layer_count 2,
+    region 0 is the hash table (one SHA-256 per block of the PFS0),
+    region 1 is the PFS0 itself, master hash = SHA-256 of the hash table.
+    The old builder invented hash-of-hashes + hashes + data-after-both,
+    the reader matched the invention, and every real ExeFS failed."""
+    table = b''.join(hashlib.sha256(pfs0[i:i + block].ljust(block, b'\0')).digest()
+                     for i in range(0, len(pfs0), block))
+    pfs0_off = align(len(table), 0x200)
+    section = bytearray(pfs0_off)
+    section[0:len(table)] = table
     hash_data = bytearray(0xF8)
-    hash_data[0:0x20] = hashlib.sha256(layer0).digest()
+    hash_data[0:0x20] = hashlib.sha256(table).digest()
     struct.pack_into('<II', hash_data, 0x20, block, 2)
-    struct.pack_into('<QQ', hash_data, 0x28, off0, len(layer0))
-    struct.pack_into('<QQ', hash_data, 0x38, off1, len(layer1))
+    struct.pack_into('<QQ', hash_data, 0x28, 0, len(table))
+    struct.pack_into('<QQ', hash_data, 0x38, pfs0_off, len(pfs0))
     return bytes(section) + pfs0, bytes(hash_data)
 
 
@@ -553,6 +555,26 @@ class MountReader(unittest.TestCase):
         bad, _, _ = build_nca(TITLE_ID, 0, sections, corrupt='fs_header')
         cls.bad_fsheader = d / 'bad-fsheader.nsp'
         cls.bad_fsheader.write_bytes(build_pfs0([nca_entry(bad)]))
+        # Real-layout ExeFS at real scale: multi-MB modules, hash table
+        # spanning many read chunks. This is the Wonder/Silksong shape the
+        # invented synthetic layout never exercised.
+        cls.big_modules = {'main': b'M' * (6 << 20), 'sdk': b'S' * (3 << 20),
+                           'rtld': b'R' * 1000}
+        big_sections = program_sections(ROMFS_FILES, cls.big_modules)
+        big_nca, _, _ = build_nca(TITLE_ID, 0, big_sections)
+        cls.big_exefs_nsp = d / 'big-exefs.nsp'
+        cls.big_exefs_nsp.write_bytes(build_pfs0([nca_entry(big_nca)]))
+        # Same, with one byte of the ExeFS hash table flipped in the
+        # ciphertext (section 0 starts at 0xC00, hash table at its start):
+        # a truly damaged dump must still be refused by name.
+        damaged = bytearray(big_nca)
+        damaged[0xC00 + 0x10] ^= 0xFF
+        cls.bad_exefs_hash = d / 'bad-exefs-hash.nsp'
+        cls.bad_exefs_hash.write_bytes(build_pfs0([nca_entry(bytes(damaged))]))
+        # Merged XCI: base + BKTR update in one secure partition.
+        cls.merged_xci = d / 'merged.xci'
+        cls.merged_xci.write_bytes(build_xci(
+            [nca_entry(cls.program_nca), nca_entry(upd_nca)]))
         # Key area encrypted with the generation-suffix KEK (0a), and a keys
         # file whose 09 entry is wrong but 0a is right: candidate fallback.
         alt_nca, _, _ = build_nca(TITLE_ID, 0, sections, key_area_kek=KEY_AREA_KEK_ALT)
@@ -683,6 +705,36 @@ class MountReader(unittest.TestCase):
             r = self.run_harness('info', str(self.keys), str(dump))
             self.assertNotEqual(r.returncode, 0, dump)
             self.assertIn(needle, r.stderr.decode(), dump)
+
+    def test_real_layout_large_exefs(self):
+        # Regression (Wonder/Silksong on the Nova 10): a real ExeFS
+        # section -- hash table region, then the PFS0 region -- must open
+        # and serve its modules, at multi-MB scale.
+        r = self.run_harness('exefs-list', str(self.keys), str(self.big_exefs_nsp))
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        self.assertEqual({l.rsplit(' ', 1)[0]: int(l.rsplit(' ', 1)[1])
+                          for l in r.stdout.decode().splitlines()},
+                         {n: len(b) for n, b in self.big_modules.items()})
+        for name, want in self.big_modules.items():
+            r = self.run_harness('exefs-cat', str(self.keys), str(self.big_exefs_nsp), name)
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
+            self.assertEqual(hashlib.sha256(r.stdout).hexdigest(),
+                             hashlib.sha256(want).hexdigest(), name)
+        r = self.run_harness('cat', str(self.keys), str(self.big_exefs_nsp),
+                             '/data/small.txt')
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        self.assertEqual(r.stdout, ROMFS_FILES['data/small.txt'])
+
+    def test_damaged_exefs_hash_table_is_refused(self):
+        r = self.run_harness('info', str(self.keys), str(self.bad_exefs_hash))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('ExeFS', r.stderr.decode())
+        self.assertIn('master hash', r.stderr.decode())
+
+    def test_merged_xci_base_plus_update(self):
+        # One merged card image carrying base + BKTR update: the merged
+        # RomFS serves, ExeFS is the update's.
+        self.assert_merged(str(self.merged_xci))
 
 
     # ---- Fase 6: update/DLC overlay -------------------------------------

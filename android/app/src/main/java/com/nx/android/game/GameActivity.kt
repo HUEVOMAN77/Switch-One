@@ -85,6 +85,7 @@ import com.nx.android.data.MotionSettings
 import com.nx.android.data.PrefsStore
 import com.nx.android.data.FpsCounterSettings
 import com.nx.android.data.TurboSettings
+import com.nx.android.domain.MountLaunchGuard
 import com.nx.android.domain.TurboMode
 import com.nx.android.data.FpsPinSettings
 import com.nx.android.data.PacingChoiceStore
@@ -467,7 +468,23 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         prepareStep = ""
         prepareReason = ""
         prepareJob = prepareScope.launch {
-            val outcome = prepareRuntime(File(pack))
+            var outcome = prepareRuntime(File(pack))
+            // Blindaje del Modo Montaje (KYVREN): con el runtime ya en su
+            // sitio y todavía en la pantalla de carga, la comprobación
+            // previa con el lector del host decide si este montaje puede
+            // arrancar. Si no monta y no hay carpeta extraída, no se entra
+            // a pantalla negra: la carga queda fallida con el motivo en
+            // español y la biblioteca cae al paquete clásico o lo ofrece.
+            if (outcome.ok) {
+                val verdict = mountGuardVerdict(File(pack), outcome.hostPath)
+                if (verdict.blockedReason != null) {
+                    outcome = PrepareOutcome(reason = verdict.blockedReason)
+                } else if (verdict.folderFallback) {
+                    withContext(Dispatchers.Main) {
+                        toast(MountLaunchGuard.folderFallbackText())
+                    }
+                }
+            }
             withContext(Dispatchers.Main) {
                 if (outcome.ok) {
                     // 成功：Loading 收起。由「当下活着的那份实例」开跑（重建期间的新实例接手）
@@ -581,6 +598,56 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     // ---- 开跑：加载宿主 → 游戏进视图树 → Native.start（全部在主线程上，SurfaceView 最后进）----
+
+    /** El veredicto de la comprobación previa: bloqueado con motivo, o arranca (quizá desde la carpeta). */
+    private data class MountVerdict(val blockedReason: String? = null, val folderFallback: Boolean = false)
+
+    /**
+     * La comprobación previa del montaje, en la corrutina de preparación y
+     * antes de [Native.start]: carga el host (cargarlo de nuevo al arrancar
+     * no hace nada) y le pregunta a su propio lector si la lista de dumps
+     * del paquete monta. Clásico, montado o caído a la carpeta extraída
+     * arrancan; fallido sin respaldo bloquea con el motivo en español y
+     * queda registrado en el paquete para que la biblioteca no relance a
+     * ciegas. Un runtime viejo sin el gancho no bloquea: sigue como antes
+     * y protege la evidencia del registro en la biblioteca. Las cadenas
+     * van en español en el código, como el resto de KYVREN; strings.xml
+     * compartido no se mueve.
+     */
+    private fun mountGuardVerdict(pack: File, host: String): MountVerdict {
+        val dumpList = MountLaunchGuard.envValue(pack, "DM_ROMFS_MOUNT")
+            ?: return MountVerdict()
+        val keysPath = MountLaunchGuard.envValue(pack, "DM_MOUNT_KEYS")
+        if (MountLaunchGuard.okMatches(pack, dumpList, keysPath, host)) return MountVerdict()
+        val verdict = runCatching {
+            System.load(host)
+            val fallbackDir = MountLaunchGuard.envValue(pack, "DM_ROMFS")
+                ?: File(pack, "romfs").absolutePath
+            Native.mountCheck(dumpList, keysPath.orEmpty(), fallbackDir)
+        }.getOrElse {
+            AppLog.line("[RED] mount pre-check unavailable in this runtime: ${it.message}")
+            return MountVerdict()
+        }
+        val reason = verdict.substringAfter('\n', "").trim()
+        return when {
+            verdict.startsWith("failed") -> {
+                MountLaunchGuard.recordFailure(pack, dumpList, keysPath, reason)
+                AppLog.line("[RED] mount pre-check failed for ${packTitleId.orEmpty()}: $reason")
+                MountVerdict(blockedReason = MountLaunchGuard.failureText(reason))
+            }
+            verdict.startsWith("fallback") -> {
+                // No montó, pero la carpeta extraída sirve rom: el juego
+                // corre y se avisa en una línea. El fallo queda registrado
+                // por si esa carpeta desaparece después.
+                MountLaunchGuard.recordFailure(pack, dumpList, keysPath, reason)
+                MountVerdict(folderFallback = true)
+            }
+            else -> {
+                MountLaunchGuard.recordOk(pack, dumpList, keysPath, host)
+                MountVerdict()
+            }
+        }
+    }
 
     private fun startGame(host: String) {
         preparePhase = PreparePhase.IDLE

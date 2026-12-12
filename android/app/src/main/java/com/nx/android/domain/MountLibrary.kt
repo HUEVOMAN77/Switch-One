@@ -5,12 +5,13 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Modo Montaje, Fase 2: la biblioteca desde una carpeta, sin preparar nada.
+ * Modo Montaje, Fase 2: la biblioteca desde una carpeta.
  *
  * El porter (`porter/mount_meta.py`) lee la identidad de cada dump desde su
  * NCA de control (nombre, versión, icono) sin extraer el RomFS del juego;
  * acá esa lista de archivos se agrupa por juego: base primero, update y DLC
- * adjuntos. Estas entradas se muestran como «Listo para montar» y, desde la
+ * adjuntos. Estas entradas se muestran como «Tocar para preparar»: la
+ * primera vez se preparan en segundo plano y después entran directo. Desde la
  * Fase 4, tocar Jugar enciende el montaje: preparación ligera (cfg +
  * shaders) con `--mount-romfs`, y el host lee rom del dump original.
  * Desde la Fase 6 la actualización y los DLC adjuntos montan con la base
@@ -72,10 +73,11 @@ data class MountEntry(
         get() = files.count { it.kind == "update" } +
             files.count { f -> f.kind == "base" && f.titles.any { kindOfTitle(it) == "update" } }
 
-    /** DLC adjuntos, contando los de un archivo fusionado. */
+    /** DLC adjuntos, contando los de un archivo fusionado (base con DLC adentro). */
     val dlcCount: Int
         get() = files.count { it.kind == "dlc" } +
-            files.sumOf { f -> f.titles.count { kindOfTitle(it) == "dlc" } }
+            files.filter { it.kind == "base" }
+                .sumOf { f -> f.titles.count { kindOfTitle(it) == "dlc" } }
 
     companion object {
         fun kindOfTitle(titleId: String): String {
@@ -138,9 +140,50 @@ object MountLibrary {
     }
 
     /**
+     * El title ID de la aplicación desde el title ID propio de un dump, la
+     * misma cuenta que `porter/mount_meta.py` (`app_title_id`): base …000,
+     * update …800, DLC = base + 0x1000 + índice. Null si la etiqueta no es
+     * un title ID de 16 dígitos hexadecimales.
+     */
+    fun appTitleIdOf(titleId: String): String? {
+        if (titleId.length != 16) return null
+        val tid = titleId.toLongOrNull(16) ?: return null
+        val low = tid and 0xFFF
+        val app = when (low) {
+            0L -> tid
+            0x800L -> tid and 0xFFF.inv()
+            else -> (tid and 0xFFF.inv()) - 0x1000
+        }
+        if (app < 0) return null
+        return app.toString(16).uppercase().padStart(16, '0')
+    }
+
+    /**
+     * Un archivo identificado solo por la etiqueta [title ID] de su nombre
+     * (sin entorno o sin respuesta del porter): el tipo sale del sufijo del
+     * title ID (…000 base, …800 update, otro DLC) y la aplicación se deriva
+     * con [appTitleIdOf], así update y DLC agrupan con su base igual que en
+     * el escaneo real. La etiqueta [vN] no manda: un fusionado base+update
+     * lleva la versión del update en el nombre y sigue siendo la base; si
+     * solo está el update con etiqueta de base, el porter lo dice al
+     * preparar. Sin etiqueta, archivo suelto sin identificar, como siempre.
+     */
+    fun fallbackFile(path: String, tag: String?, reason: String): MountFile = MountFile(
+        path = path,
+        titleId = tag,
+        appTitleId = tag?.let { appTitleIdOf(it) },
+        kind = if (tag == null) "unknown" else MountEntry.kindOfTitle(tag),
+        name = null,
+        version = null,
+        icon = null,
+        reason = reason,
+        titles = listOfNotNull(tag),
+    )
+
+    /**
      * Las entradas de montaje que se muestran junto a la biblioteca
-     * preparada: un juego ya preparado no se duplica como «Listo para
-     * montar», porque su tarjeta preparada ya es la que juega.
+     * preparada: un juego ya preparado no se duplica como «Tocar para
+     * preparar», porque su tarjeta preparada ya es la que juega.
      */
     fun visible(entries: List<MountEntry>, preparedTitleIds: Set<String>): List<MountEntry> {
         val prepared = preparedTitleIds.map { it.uppercase() }.toSet()
