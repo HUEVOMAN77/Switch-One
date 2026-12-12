@@ -1,0 +1,302 @@
+# KYVREN 1.1 «Sistema Dual»: qué hay de verdad y qué se construye
+
+Misión: que KYVREN corra mejor los juegos sin perfil y montados, aprendiendo
+de cada corrida real en el teléfono de Edward (Huawei Nova 10, Snapdragon
+778G, Adreno 642L, Vulkan 1.1, driver del sistema), sin inventar
+compatibilidad: ningún fps, ninguna fila de compatibilidad y ningún «probado
+en teléfono» sin una corrida real que lo respalde.
+
+Este documento es el Paso 0: qué existe de verdad en la rama `kyvren`
+(verificado contra el head vivo `e60729b3` el 2026-12-12, archivo por
+archivo por raw), qué se reutiliza, qué es nuevo y qué suponía mal el prompt
+de la misión. Se actualiza al cerrar cada fase; la estructura de las fases
+1-6 ya está lista abajo.
+
+Reglas que no cambian en ninguna fase:
+
+- Solo rama `kyvren`. `arm` no se toca.
+- Todo `DM_*` nuevo entra en `nxnative/dm/settings.tsv` (lo exige
+  `tests/test_settings.py`: cada switch que el núcleo lee tiene fila, cada
+  fila se lee en algún fuente, filas ordenadas por nombre).
+- Arquitectura: `domain/` Kotlin puro sin Android/Compose/`data/`/`feature/`
+  (regla de revisión, no del build; lo único que el build impone es que solo
+  `appstate/PlayerState.kt` y `data/Player.kt` preguntan si `:play` vive,
+  `checkArchitectureBoundaries` en `android/kyvren/build.gradle.kts`).
+- Cadenas de KYVREN en español en el código; `strings.xml` compartido intacto.
+- Guardados por title ID intactos; regresión cero en la capa universal.
+- Aquí no se compila APK ni Kotlin (sin JDK): compila Manus, prueba Edward.
+
+## Qué existe de verdad (verificado en kyvren@e60729b3)
+
+### La app y el motor
+
+- KYVREN es el único módulo compilable de la rama (`android/settings.gradle.kts`
+  incluye solo `:kyvren`); el código compartido vive en `android/app/src`
+  (mismo namespace `com.nx.android`, `applicationId com.huevoman77.kyvren`,
+  versionName 1.0-beta). La interfaz es `feature/kyvren/KyvrenRoot.kt`
+  (105 KB, un solo archivo) + `KyvrenStore.kt`.
+- El juego corre en el proceso `:play` (`data/Player.kt` lanza
+  `game/GameActivity.kt`, que carga `libdmhost.so` por ruta absoluta y llama
+  `Native.start`). Un proceso, un juego: salir del menú mata el proceso
+  (`endProcess()` → `Process.killProcess` a los 300 ms), sin darle al host
+  oportunidad de despedirse. Esto manda en el diseño de la Fase 0.
+- El host escribe su stderr entero en `<pack>/log.txt` y rota el anterior a
+  `log.prev.txt` en cada arranque (`dm_front_boot` en
+  `nxnative/dm/android/front_android.c`). La primera línea del log ya nombra
+  versión del host, title ID, fabricante/modelo, SoC, plataforma, Android,
+  kernel y RAM total. El pack es `DM_ROOT`; el title ID viaja en
+  `DM_GAME_ID`; el modo montaje se reconoce por `DM_ROMFS_MOUNT`.
+- Libro de arranques ya existente: `domain/BootLedger.kt` +
+  `domain/BootLogParser.kt` guardan por title ID etapa alcanzada, desenlace,
+  línea fatal saneada y recuperaciones, escritos solo por el proceso
+  principal. La telemetría de la Fase 0 es otra cosa (rendimiento y
+  faltantes de la corrida), no un reemplazo.
+
+### Capa universal, montaje, excepciones, compatibilidad
+
+- Capa universal sin perfil: `porter/universal.py` (survey → `game.cfg`,
+  un único host universal, shaders descubiertos y capturas fusionadas con
+  `merge_captures()`, caché compartida `universal-shader-cache/`),
+  `porter/phone_port.py`, `porter/host.py`, `porter/datapack.py`
+  (`env.txt` validado contra `settings.tsv`).
+- Modo Montaje completo en código (fases 1-7, `docs/MOUNT_MODE.md`):
+  lector de dumps de acceso aleatorio en `nxnative/dm/mount/`
+  (`dm_mount.c`, `dm_rom_provider.c`), overlay BKTR update/DLC en
+  `hle_fs.c`, sello `mount-cache.json` con huella tamaño+mtime
+  (`porter/mount_cache.py`), metadatos sin extraer (`porter/mount_meta.py`),
+  biblioteca montada en `domain/MountLibrary.kt` y caché en
+  `domain/MountCache.kt`. Sin probar un juego montado en teléfono todavía
+  (la prueba de Celeste sigue pendiente).
+- Excepciones de una línea: `porter/universal_exceptions.tsv`, máximo
+  3 por juego (`MAX_EXCEPTION_LINES`), hoy 5 líneas para 5 juegos, cada una
+  con su evidencia escrita. Tipos `env`, `cfg`, `sdk`.
+- Compatibilidad por modo: `porter/universal_compat.tsv` existe con el
+  formato completo (juego, versión, teléfono, driver, modo
+  `package`/`mount`, estado, fps, sonido, película, excepción, fecha) y
+  **cero filas**: ningún juego sin perfil se ha reportado corrido en un
+  teléfono en ninguno de los dos modos. Toda fila futura sale de una
+  corrida real, idealmente del run-summary de la Fase 0.
+
+### FPS, drivers, shaders, mods, stubs
+
+- FPSLocker: `porter/fpslocker.py` convierte configs de
+  FPSLocker-Warehouse por title ID + build ID (primeros 16 hex) a
+  `fpslock.tsv` + parches `MASTER_WRITE` para `patch_nso.py`
+  (`nxnative/dm/tools/patch_nso.py`, no `porter/patch_nso.py`);
+  `nxnative/dm/host/hle_fpslock.c` aplica las filas en cada present
+  (`DM_FPS_LOCKS`, `DM_FPS_TARGET`). **Pero la ruta universal lo rechaza
+  hoy**: `PhonePort.fps_unlock()` en `porter/phone_port.py` devuelve vacío
+  si `universal` y avisa «a universal pack has no profile to take a
+  frame-rate cap from». La Fase 1 no es «activar lo que hay»: es quitar ese
+  rechazo con criterio (build ID real del main, sin perfil) y decidir el
+  objetivo sin conocer el tope del juego.
+- Drivers Turnip: gestión completa en la app (`data/drivers/Drivers.kt`:
+  instalar, listar, quitar, driver incluido en el APK; `domain/drivers/`)
+  y en el porter (`porter/driver.py` reescribe el APK y la fila
+  `DM_VK_DRIVER` de `env.txt`). El host carga el driver por adrenotools
+  (`gfx_vk_core.c`) y ya sabe nombrar lo que cargó: `g_vk_driver`
+  («TURNIP x.y.z», «QCOM …») y `V.props.deviceName` (la GPU real). No
+  existe `porter/driver_rules.tsv` ni selección automática: hoy elige el
+  jugador o el default incluido (`GameActivity.applyDefaultDriver`).
+- Shaders: caché compartida de capturas y bundles, captura en primer uso
+  (`captured_shaders/` en el pack) y fusión en el siguiente paquete.
+  `domain/ShaderCache.kt` + `data/ShaderCacheManager.kt` gestionan la
+  caché en la app.
+- Overlay de mods: `DM_ROMFS_OVERLAY` en `hle_fs.c` gana archivo a archivo
+  sobre el montaje y sobre la carpeta extraída; la app lo arma en
+  `data/Mods.kt` / `data/ModImport.kt` y `GameActivity` lo aplica al
+  lanzar. Ya funciona; la misión no lo toca.
+- Registro de stubs: `nxnative/dm/host/hle.c` cuenta llamadas por stub
+  (`g_stub_calls`), loguea `UNIMPL <nombre>` en la primera llamada, lista
+  todos los imports sin implementación al cargar (`stubs_report`, agrupados
+  por servicio `nn::`) y los efectivamente llamados al salir, al crashear y
+  en la salida elegante (`stubs_called_report`). Es texto en el log; la
+  Fase 0 lo estructura en JSON sin cambiar ese comportamiento.
+
+### Rendimiento y vídeo que ya existen (fases 3 y 4 parten de aquí)
+
+- **VkPipelineCache persistente ya existe**: `gfx_vk_pipeline_cache.inc`
+  guarda la caché del driver en disco con sobre validado (UUIDs de
+  dispositivo/driver, SHA-256, tope 256 MB), guardado por ráfaga de
+  pipelines nuevos y por temporizador cada 1800 presents. La Fase 3 no lo
+  crea: lo que falta es prewarm (crear pipelines antes de que el juego los
+  pida) y medir si en el Nova 10 ayuda o estorba.
+- **ADPF ya existe**: `perf_android.c` usa `APerformanceHint` (Android 13)
+  con la hebra que presenta, y `DM_GPU_TURBO` (1/auto/need) sube el reloj
+  de la GPU Adreno por KGSL. También hay gobernador adaptativo de fps
+  (`DM_ADAPTIVE_FPS`, `DM_FPS_PIN`). Lo que no hay: afinidad de CPU
+  (`sched_setaffinity` no aparece en `perf_android.c`) ni un «Modo Turbo»
+  único en la interfaz de KYVREN que junte todo eso con nombre propio.
+- **Vídeo MediaCodec ya existe**: `nxnative/dm/android/movie_avc.c`
+  decodifica H.264 con `AMediaCodec` para la librería de películas del SDK
+  (contraparte de VideoToolbox en Apple); si no hay decodificador AVC,
+  loguea y entrega cuadros negros. Lo que falta es el fallback CPU
+  explícito y medido, no el camino MediaCodec.
+- Firmware: la app importa firmware propio a `files/firmware/`
+  (`data/firmware/FirmwareRepository.kt`, opcional) y el porter lo usa con
+  `--firmware` / `sysdata`. No existe `extract_sysdata` como asistente: la
+  Fase 4 es guiar la extracción desde el dump propio del jugador, no crear
+  el consumo, que ya está.
+
+### Diagnóstico e IA local (conflicto de la Fase 5)
+
+- Ya hay piezas de diagnóstico deterministas: `domain/DiagnosticReport.kt`,
+  `domain/CompatReport.kt`, `data/BootFailureAnalyzer.kt`,
+  `domain/SafeBootRecovery.kt` y la recuperación automática del libro de
+  arranques. La tarjeta de diagnóstico de la Fase 5 se apoya en eso y en el
+  run-summary, no parte de cero.
+- **Conflicto documentado**: el prompt pide diagnóstico «SIN asistente IA»
+  porque Edward decidió el 2026-12-12 quitar la IA local integrada. En la
+  rama viva la IA local **sigue dentro**: paquete `agent/` completo
+  (conversación, motor, herramientas, UI con cajón en el juego) y
+  `GameActivity` monta su insignia y su cajón sobre el juego. Quitarla es
+  trabajo anotado por Edward («solo anotarlo por ahora, no meterlo
+  todavía en la rama»), no hecho. La Fase 5 no debe apoyarse en `agent/` ni
+  fingir que ya no está: construye la tarjeta con reglas deterministas y
+  deja la retirada de la IA como paso separado que Edward confirme.
+
+### Tests: dónde corren de verdad
+
+- Python: `tests/` con la suite del repo (venv del proyecto,
+  `QT_QPA_PLATFORM=offscreen`). `tests/test_settings.py`,
+  `tests/test_universal.py`, `tests/test_mount.py` cubren registro,
+  universal y montaje.
+- JVM: los tests Kotlin viven en `android/app/src/test/...`, pero el módulo
+  `:kyvren` **no** declara esa carpeta en su `sourceSets` de test (solo
+  configura `main`): tal como está, `:kyvren:testDebugUnitTest` no compila
+  esos tests. Corrección al prompt, que suponía «tests JVM» corriendo: hoy
+  no corren por esa vía. La Fase 0 pone su test en
+  `android/kyvren/src/test/...`, donde la tarea de test del módulo sí lo
+  recoge, y deja anotado el hueco de los demás sin tocarlo (meterlos todos
+  de golpe puede romper la compilación de Manus por causas ajenas).
+- Host C: `nxnative/dm/host/tests/` con su Makefile; el build Android
+  (`nxnative/dm/android/build.py`) compila `host/*.c` por glob, y el
+  Makefile de Mac lista fuentes a mano. Un archivo nuevo en `host/` entra
+  solo en Android/Linux; para Mac hay que añadirlo a su `SRC`, y los
+  llamadores usan referencias débiles para que ningún build que no lo
+  incluya deje de enlazar.
+
+## Correcciones a lo que el prompt suponía
+
+1. «FPS automáticos vía FPSLocker en universal»: hoy universal **rechaza**
+   `--fps60` explícitamente (`phone_port.py`, `fps_unlock`). La Fase 1
+   quita el rechazo con build ID real; no es un interruptor existente.
+2. «VkPipelineCache persistente + PerformanceHintManager» (Fase 3): ambos
+   ya existen y guardan/reportan. Lo nuevo es prewarm, afinidad y el Modo
+   Turbo como producto. Prometer la caché como nueva sería falso.
+3. «Vídeo MediaCodec con fallback CPU» (Fase 4): MediaCodec ya es el
+   camino; sin decodificador hoy hay cuadros negros logueados. Lo nuevo es
+   el fallback.
+4. «Compat por modo» con datos: el archivo existe, las filas no. Cero
+   filas hasta la primera corrida reportada.
+5. «Tests JVM verdes»: los tests de `android/app/src/test` no están
+   conectados al módulo `:kyvren`. Ver arriba.
+6. «El host ya loguea stubs y faltantes: estructurar eso»: cierto para
+   stubs e imports. Shaders faltantes no se loguean como lista: se
+   capturan en `captured_shaders/`; el summary cuenta capturas pendientes,
+   no inventa una lista de shaders que el host no tiene.
+7. «Cada corrida produce summary al salir o crashear»: salir desde el menú
+   mata el proceso sin aviso (`killProcess`). Por eso el summary se
+   escribe al arrancar, se refresca periódicamente mientras se juega y se
+   cierra al salir/crashear/salida elegante: la última copia periódica es
+   la que sobrevive a la muerte súbita, con su desenlace `running`.
+8. La copia local de trabajo (`mision-impecable/fase1/repo`) no es la rama
+   `kyvren`: no tiene módulo KYVREN, ni montaje, ni excepciones. Todo se
+   reconcilió contra `kyvren` viva por raw antes de tocar cada archivo.
+9. `patch_nso.py` vive en `nxnative/dm/tools/`, no en `porter/`.
+10. La IA local sigue en la rama (ver conflicto Fase 5).
+
+## Fase 0 — Telemetría por juego (esta entrega)
+
+Qué se construye:
+
+- `nxnative/dm/host/dm_run_summary.c`: el host escribe
+  `<pack>/run-summary.json` (y rota el anterior a `run-summary.prev.json`,
+  como el log). Contenido: esquema y desenlace
+  (`running`/`exited`/`crashed`/`shutdown`), title ID, modo
+  (`package`/`mount`), build ID del main y versión mostrada, dispositivo
+  (modelo, SoC, plataforma, Android, RAM total), GPU y driver realmente
+  cargados, frames presentados, fps medio, fps mínimo (del peor intervalo
+  sin contar pausas > 2 s), frametime p95 (histograma de 1 ms), pausas,
+  pico de RAM del proceso, pico térmico SoC/batería cuando el teléfono lo
+  deja leer, stubs llamados con conteo, imports sin implementación, y
+  capturas de shaders pendientes. Sin rutas, sin nombres de archivo del
+  jugador, sin claves, sin datos personales: el driver va por nombre corto
+  («system» o el nombre de la librería), nunca por ruta.
+- Escritura atómica (temporal + rename) al arrancar, cada 600 frames
+  presentados y al cerrar; interruptor `DM_RUN_SUMMARY` (default 1,
+  registrado en `settings.tsv`) por si hay que apagarla.
+- `domain/RunSummary.kt`: modelo puro + parseo tolerante (un JSON roto o
+  de otro esquema devuelve null, nunca tumba la app), listo para que las
+  fases 1, 3 y 5 lean de ahí.
+- El paquete de registro que se comparte (`data/GameLog.kt`) incluye
+  `run-summary.json` junto a los logs.
+- Tests: Python compila el escritor C con un arnés y parsea el JSON que
+  produce (esquema, estadísticas, topes, escape); JVM parsea el mismo
+  esquema en `domain`.
+
+Límites honestos de la Fase 0:
+
+- Nada de esto ha corrido en el Nova 10 todavía: fps, térmicas y RAM del
+  summary son definiciones medidas en el host, sin validar en teléfono
+  hasta que Manus compile y Edward juegue.
+- La GPU/driver solo se nombran si el backend Vulkan arrancó; un juego GL
+  o un fallo antes de Vulkan deja esos campos vacíos, no inventados.
+- La temperatura depende de que el teléfono deje leer las zonas térmicas
+  (en algunos, SELinux las cierra): sin lectura, el campo va nulo.
+- Matar la app desde fuera (ajustes de Android, falta de RAM) deja el
+  último summary periódico con desenlace `running`: es la verdad de lo que
+  se sabe, no un «salió bien».
+
+## Fases siguientes (estructura; no implementadas aún)
+
+### Fase 1 — FPS automáticos y auto-driver
+
+- Quitar el rechazo universal de `--fps60`: buscar la config de
+  FPSLocker-Warehouse por title ID + build ID real del main (el summary de
+  la Fase 0 ya trae ese build ID de la corrida anterior; la preparación lo
+  lee del módulo). Sin config o config no convertible: se juega a la
+  velocidad propia y se dice. Objetivo 30/60 según lo que la corrida
+  anterior midió, nunca por encima de lo que el teléfono sostuvo.
+- `porter/driver_rules.tsv` nuevo: reglas deterministas
+  (GPU/familia → driver recomendado) con su evidencia; la app sugiere, el
+  jugador manda. Sin regla que aplique: driver del sistema, como hoy en el
+  Nova 10.
+
+### Fase 2 — Universal aprende de perfiles
+
+- `DM_UNIVERSAL_LEARN` (registrado en `settings.tsv`): lo que un perfil
+  medido sabe de un juego se destila a ajustes universales con precedencia
+  usuario > excepción > perfil > default, parches por
+  `nxnative/dm/tools/patch_nso.py` y huella en `mount-cache.json` para que
+  un aprendizaje viejo no sobreviva a un dump nuevo. Tope de excepciones
+  intacto: aprender no es inflar la lista.
+
+### Fase 3 — Prewarm, Modo Turbo, caché de montaje adaptativa
+
+- Prewarm de pipelines sobre la caché persistente que ya existe; Modo
+  Turbo en KYVREN juntando ADPF + `DM_GPU_TURBO` + afinidad de CPU nueva,
+  con el coste térmico dicho antes de activarlo; caché de bloques de
+  montaje adaptativa (`DM_MOUNT_BLOCK_CACHE_MB` hoy fijo en 32) y prefetch
+  medido con el summary, no a ojo.
+
+### Fase 4 — Firmware propio y vídeo con fallback
+
+- Asistente `extract_sysdata`: guiar la extracción del firmware desde el
+  dump propio del jugador hacia `files/firmware/` (el consumo ya existe).
+  Vídeo: fallback CPU cuando MediaCodec no tiene decodificador o falla,
+  en vez de cuadros negros.
+
+### Fase 5 — Tarjeta de diagnóstico sin IA
+
+- Tarjeta por juego con datos reales del run-summary y arreglo por reglas
+  deterministas (driver, fps, excepción conocida, caché), apoyada en
+  `DiagnosticReport`/`BootFailureAnalyzer`. Sin `agent/`: ver el conflicto
+  documentado arriba; retirar la IA local es paso separado de Edward.
+
+### Fase 6 — Cierre honesto y guion de teléfono
+
+- Filas de `universal_compat.tsv` solo desde corridas reales con su
+  summary; guion de prueba en el Nova 10 juego a juego (Celeste montado
+  primero, como ya manda `docs/MOUNT_MODE.md`); límites escritos donde el
+  jugador los ve.
