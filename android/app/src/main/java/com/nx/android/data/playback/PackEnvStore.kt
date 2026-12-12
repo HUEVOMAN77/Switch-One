@@ -86,6 +86,21 @@ internal object PackEnvStore {
      * (dm_settings.c) wants a settings.tsv row for every DM_ name and warns [RED] otherwise, and nothing
      * in the core reads this app-owned row; NX2A_ is the app's own namespace.
      */
+    /**
+     * The auto-driver request (Sistema Dual Fase 1): NX2A_DRIVER_AUTO in env.txt,
+     * written by the porter when porter/driver_rules.tsv has a rule for this game
+     * ("turnip" today). The app's own namespace, like NX2A_EXTERNAL_DISPLAY: the
+     * core reads nothing of it, GameActivity acts on it at launch, and a manual
+     * DM_VK_DRIVER row always wins over it. Absent = no rule.
+     */
+    fun driverAuto(pack: File): String? {
+        for (l in lines(pack)) {
+            val (k, v) = splitRow(l)
+            if (k == "NX2A_DRIVER_AUTO") return v.trim()
+        }
+        return null
+    }
+
     fun externalDisplay(pack: File): Boolean {
         for (l in lines(pack)) {
             val (k, v) = splitRow(l)

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from porter import pipeline
-from porter import auto_profile, config, datapack, dumps, fpslocker, install, memory, mount_cache, paths, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal
+from porter import auto_profile, config, datapack, driver_rules, dumps, fps_auto, fpslocker, install, memory, mount_cache, paths, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal
 from porter.pipeline import *   # deliberate: pipeline.py stays identical to upstream, so the fork imports it wholesale; the app mode's own constants shadow theirs below
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
@@ -252,6 +252,7 @@ class Options(pipeline.Options):
     vulkan_driver_dir: Path = None     # a folder of arm64 Vulkan drivers: the pack carries them all and the game's configuration panel lets the player pick one
     romfs_zstd: bool = None            # pack the RomFS with zstd (porter/romfs_pack.py): None = the route's default (on for the universal route, the profile's android.tsv romfs row otherwise); True/False is the player's explicit choice and always wins
     mount_romfs: str = ''              # Modo Montaje Fases 4-6: the original base dump the host mounts rom from (DM_ROMFS_MOUNT + DM_MOUNT_KEYS in the pack's env.txt; Fase 6 adds the newest update and the DLC dumps of the same family to that list, the update's BKTR overlay over the base and DLC by aoc index); '' = the classic extracted folder. The first preparation still extracts once (modules, shaders, game.cfg come from it), then the extracted RomFS (and the extracted DLC, when mounted) is pruned and only the modules stay in cache (porter/mount_cache.py): no zstd RomFS copy, no RomFS in the pack, no extracted fallback folder
+    fps_auto: bool = None              # Sistema Dual Fase 1: the automatic FPSLocker lift on the universal route (porter/fps_auto.py): None = automatic there, True = the player asked, False = the player said no and it always wins; the pack's own fps_target=0/30 also wins over the automatic choice
     universal: bool = False            # the universal layer: no profile, no porting stage -- the survey's deductions go into the pack's game.cfg, the host is the one universal libdmhost.so (build.py --universal), and the shaders are discovered in the game's own files and translated into the pack's bundle with no profile table (Fase 3; shaders() below). A profile in the repository is ignored on purpose: this path proves the game loads without it
 
 
@@ -649,7 +650,7 @@ class PhonePort(pipeline.Port):
             try:
                 self.inputs()
                 self.check_env_early()   # the profile's env rows and the port's own option rows, before the slow steps
-                PROG.plan(1 + len(self.versions) + bool(self.fam['dlc']) + bool(o.firmware and self.ap.sysdata) + bool(o.fps60) + (5 if o.app else 6) + bool(o.install))   # nx_extract, the versions, the DLC, the system data, 60 fps, rewrite / split / Vulkan shaders / host / data (the app's mode makes no APK), install (unpack adds its own)
+                PROG.plan(1 + len(self.versions) + bool(self.fam['dlc']) + bool(o.firmware and self.ap.sysdata) + bool(o.fps60 or o.universal) + (5 if o.app else 6) + bool(o.install))   # nx_extract, the versions, the DLC, the system data, 60 fps, rewrite / split / Vulkan shaders / host / data (the app's mode makes no APK), install (unpack adds its own)
                 self.extract()
             finally: self.drop_unpacked()   # a failed run leaves no decompressed dumps behind either
             self.check_graphics()
@@ -921,6 +922,13 @@ class PhonePort(pipeline.Port):
         mount_dumps, _ = mount_request(getattr(o, 'mount_romfs', ''), self.fam)
         if mount_dumps and o.app and o.universal and not o.alias_headroom:
             self.mount_light = mount_light_stamp(self.work, mount_dumps, g.id, self.pkg_ver)
+            if self.mount_light and 'fps_build' not in self.mount_light and self.fps_wanted():
+                # Sistema Dual Fase 1: the cached modules predate the automatic FPSLocker lift, so
+                # nobody recorded whether they carry its MASTER_WRITE cuts. Reusing them could apply
+                # half a config (the memory writes without the code cuts); one full preparation
+                # applies it whole and stamps what it did, and light preparations resume after it.
+                say('Modo Montaje: the modules in cache predate the automatic 60 fps lift; this preparation is a full one, so its code cuts are applied whole (later mounted preparations reuse the cache again)')
+                self.mount_light = None
         if self.mount_light:
             stamp = self.mount_light
             game = self.work / 'extract' / self.pkg_ver
@@ -1020,12 +1028,67 @@ class PhonePort(pipeline.Port):
         self.g = game.load(self.g.id); self.ap = android_profile.AndroidProfile(self.g)
         say(f'alias region: mem_alias {grown[0]:#x} → {grown[1]:#x} (+{self.o.alias_headroom} GB, --alias-headroom): {self.g.dir}')
 
+    def fps_wanted(self):
+        """Whether this preparation lifts the frame limit (porter/fps_auto.py decide):
+        the player's explicit off -- --no-fps-auto, or fps_target=0/30 in the
+        previous pack's settings.txt -- always wins over the automatic choice."""
+        pack_target = fps_auto.pack_fps_target(self.data_dir()) if getattr(self, 'app_name', None) else None
+        apply, _why = fps_auto.decide(bool(getattr(self.o, 'universal', False)), bool(self.o.fps60),
+                                      getattr(self.o, 'fps_auto', None), pack_target)
+        return apply
+
+    def driver_auto_row(self):
+        """Sistema Dual Fase 1: the pack's auto-driver request (porter/driver_rules.tsv),
+        or None. Universal packs only -- a classic pack's profile already states its
+        driver, and a driver the player named (--vulkan-driver, system included) is
+        theirs. The app acts on the row at launch and a manual DM_VK_DRIVER row in
+        the pack always wins over it (domain/drivers/AutoDriver.kt)."""
+        if not getattr(self.o, 'universal', False) or self.o.vulkan_driver or getattr(self, 'driver_system', False):
+            return None
+        try:
+            rule = driver_rules.rule_for(self.g.id, fps_auto.main_build_id(self.game / 'ExeFS/main'))
+        except (OSError, ValueError) as e:
+            raise BuildError(f'the driver rules table is broken: {e}') from e
+        if rule is None:
+            return None
+        say(f'auto-driver: {rule.driver} for this game ({rule.reason}); the app selects it on Adreno at launch, and a driver picked by hand always wins')
+        return driver_rules.env_row(rule)
+
     def fps_unlock(self):
-        if self.o.universal:   # no profile, no frame-rate knowledge: the game runs at its own rate
+        # Sistema Dual Fase 1: a universal pack lifts the game's own frame limit
+        # automatically, from the FPSLocker-Warehouse config of the exact main
+        # build (the pipeline's fps_unlock: fetch, cache by build in
+        # <build folder>/android/fpslock/, convert whole or refuse whole). The
+        # scratch profile states no fps_ceiling/fps_target, so the pipeline goes
+        # straight to the warehouse; the player's explicit off wins (fps_wanted).
+        self.driver_auto = self.driver_auto_row()
+        pack_target = fps_auto.pack_fps_target(self.data_dir()) if getattr(self, 'app_name', None) else None
+        self.pack_fps_target = pack_target   # data() writes it back: the pack is rebuilt whole, the player's choice is not
+        apply, why = fps_auto.decide(bool(getattr(self.o, 'universal', False)), bool(self.o.fps60),
+                                     getattr(self.o, 'fps_auto', None), pack_target)
+        if not apply:
             self.fps_env, self.fps_files = [], {}
-            if self.o.fps60: say('[RED] 60 fps: a universal pack has no profile to take a frame-rate cap from; the game runs at its own rate')
+            self.env.pop('DM_PATCHES_EXTRA', None)
+            if self.o.universal or self.o.fps60:
+                say(f'60 fps: not applied ({why}); the game runs at its own rate')
             return
-        super().fps_unlock()
+        if self.o.universal:
+            say(f'60 fps: {why}')
+        was_fps60 = self.o.fps60
+        self.o.fps60 = True   # the pipeline's stage, reused whole; the choice was made above
+        try:
+            super().fps_unlock()
+        finally:
+            self.o.fps60 = was_fps60
+        if self.o.app and self.fps_env:
+            # The pipeline names the classic install's folder; the app's pack lives
+            # in its own ports folder and the host fopen()s the row as written.
+            self.fps_env = fps_auto.env_rows_for_pack(self.fps_env, self.data_dir())
+        # What the mount stamp records (data()): the build whose config was applied
+        # and whether it carried code cuts, so a later light preparation knows the
+        # cached rewritten modules already hold them.
+        self.fps_build = fps_auto.main_build_id(self.game / 'ExeFS/main') if self.fps_env else ''
+        self.fps_cuts = bool(self.env.get('DM_PATCHES_EXTRA'))
 
     def check_graphics(self):
         """Check graphics support and device requirements for shader preparation before rewriting or compiling."""
@@ -1672,7 +1735,10 @@ class PhonePort(pipeline.Port):
                              aoc_mounted=aoc_mounted,
                              game_cfg=game_cfg,
                              aoc=None if aoc_mounted else self.aoc, sysdata=self.sysdata, language=self.lang, languages=getattr(self, 'languages', ()), package=self.package, env=(self.universal_env() if self.o.universal else []) + self.fps_env + font_env + zenv + self.texture_env() + (['DM_VK_MT_REPLAY=1'] if self.o.mt_replay else [])                             + (['DM_MENU_BUTTON=0'] if self.o.no_menu_button else [])
-                             + ([f'DM_VK_DRIVER={driver_lib_name(self.o.vulkan_driver)}'] if self.o.vulkan_driver else []), settings=TOUCH_SETTINGS if self.o.touch else None,
+                             + ([f'DM_VK_DRIVER={driver_lib_name(self.o.vulkan_driver)}'] if self.o.vulkan_driver else [])
+                             + ([self.driver_auto] if getattr(self, 'driver_auto', None) else []),   # Sistema Dual Fase 1: the auto-driver request; the app acts on it, a manual driver row wins
+                             settings={**(TOUCH_SETTINGS if self.o.touch else {}),
+                                       **({'fps_target': str(self.pack_fps_target)} if getattr(self, 'pack_fps_target', None) is not None else {})} or None,
                              files=files, text=self.lists(), icon=icon, drivers=drivers, profile_h=getattr(self, 'profile_h', None),
                              exe=host if on_linux() else None,   # the launcher's line: the manifest names the ELF the launcher runs
                              pack_base=str(dst) if self.o.app else None,   # the app's mode: the pack lives in the app's own folder, not in the app's files folder
@@ -1699,6 +1765,9 @@ class PhonePort(pipeline.Port):
                          if line and not line.startswith('#') and not line.startswith('refused\t')] if nro_tsv.is_file() else [],
                 'aoc': bool(self.aoc) or bool(aoc_mounted), 'aoc_mounted': aoc_mounted,
                 'sysdata': bool(self.sysdata),
+                # Sistema Dual Fase 1: whether the cached rewritten modules carry the
+                # FPSLocker config's code cuts, and for which build ('' = none applied)
+                'fps_build': getattr(self, 'fps_build', ''), 'fps_cuts': bool(getattr(self, 'fps_cuts', False)),
             })
             say(f'Modo Montaje: extracted RomFS{" and DLC" if aoc_mounted else ""} pruned, {freed / 2**30:.2f} GB freed; only the modules, '
                 f'game.cfg, the shader bundle and the caches stay on disk (mount-cache.json in {self.work})')

@@ -52,6 +52,11 @@ def _parser():
     po.add_argument('--native-keyboard', action='store_true', help='use the Android Unicode keyboard (requires JDK and Android SDK platform/build-tools)')
     po.add_argument('--external-display', action='store_true', help='build the external-screen gamepad activity (requires Android SDK platform and build-tools)')
     po.add_argument('--fps60', action='store_true', help='60 fps: the profile\'s own frame-rate cap, else the community\'s FPSLocker-Warehouse config of the game\'s build, fetched from GitHub')
+    fps_auto = po.add_mutually_exclusive_group()
+    fps_auto.add_argument('--fps-auto', action='store_true', default=None, dest='fps_auto',
+                          help='60 fps automatically (Sistema Dual Fase 1): on the universal route this is already the default -- the FPSLocker-Warehouse config of the exact main build is fetched and applied whole, or refused whole when the host cannot apply it; this flag asks for it by name')
+    fps_auto.add_argument('--no-fps-auto', action='store_false', dest='fps_auto',
+                          help="never lift the frame limit automatically: the game runs at its own rate (the player's explicit off, it always wins; fps_target=0 in the pack's settings.txt says the same per game)")
     po.add_argument('--touch', action='store_true',
                     help='a game played by touch: the on-screen gamepad starts hidden, so every touch but the menu button\'s goes to the game (the pause menu shows it again; '
                          'the first launch\'s default: the app keeps the player\'s own settings)')

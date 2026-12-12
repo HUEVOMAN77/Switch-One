@@ -90,11 +90,15 @@ import com.nx.android.data.PacingScaleSettings
 import com.nx.android.data.RuntimeCompiler
 import com.nx.android.data.RuntimeStorage
 import com.nx.android.data.RuntimeLibraries
+import com.nx.android.data.GlRendererProbe
+import com.nx.android.data.drivers.DriverCatalog
 import com.nx.android.data.drivers.Drivers
 import com.nx.android.data.hasGyroscope
 import com.nx.android.data.library.LibraryFileScanner
 import com.nx.android.data.playback.PackEnvStore
+import com.nx.android.domain.GpuFamily
 import com.nx.android.domain.RuntimeBuildMarker
+import com.nx.android.domain.drivers.AutoDriver
 import com.nx.android.domain.AudioSessionEventKind
 import com.nx.android.game.GameActivity.Companion.prepareScope
 import com.nx.android.game.overlay.audioOutputDevices
@@ -156,6 +160,8 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         internal var preparePhase by mutableStateOf(PreparePhase.IDLE); private set
         internal var prepareStep by mutableStateOf("")       // what the prepare is doing right now (the porter's line)
         internal var prepareReason by mutableStateOf("")     // the failure's own reason (why the rebuild stopped)
+        /** La generación Adreno leída por el auto-driver (0 = no se leyó); de proceso, como la preparación. */
+        @Volatile internal var autoDriverGeneration: Int = 0
         @Volatile private var preparedHostPath = ""          // where the prepared host landed (READY)
         @Volatile private var startClaimed = false           // exactly one instance turns a READY prepare into a game
         private var currentInstance = WeakReference<GameActivity?>(null)
@@ -489,6 +495,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private data class PrepareOutcome(val ok: Boolean = false, val hostPath: String = "", val reason: String = "")
 
     private suspend fun prepareRuntime(pack: File): PrepareOutcome {
+        applyAutoDriver(pack)
         val ported = LibraryFileScanner.portFromPack(pack)
             ?: return PrepareOutcome(reason = locale.str(R.string.main_cannot_run_not_a_pack, pack.name))
         val dir = runtimeStorage.dir(ported.titleId)
@@ -779,10 +786,71 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         runOnUiThread { audioMenuOpen = true }
     }
 
+    /**
+     * Auto-driver (Sistema Dual Fase 1): si el pack trae el pedido de la regla
+     * (NX2A_DRIVER_AUTO=turnip, porter/driver_rules.tsv) y el teléfono es
+     * Adreno, KYVREN selecciona solo el Turnip de su generación,
+     * descargándolo con el flujo del catálogo si falta, con un aviso de una
+     * línea en la página de carga. La elección manual del jugador gana
+     * siempre (domain/drivers/AutoDriver.kt decide; aquí solo se aplica).
+     * Un fallo de descarga no bloquea el arranque: se dice y el juego entra
+     * con el driver que ya tenía.
+     */
+    private suspend fun applyAutoDriver(pack: File) {
+        runCatching {
+            val marker = PackEnvStore.driverAuto(pack) ?: return
+            val generation = GpuFamily.adrenoGeneration(
+                runCatching { GlRendererProbe.probe()?.renderer }.getOrNull(),
+            )
+            autoDriverGeneration = generation
+            val installed = runCatching { Drivers.list(this) }.getOrDefault(emptyList())
+            val shipped = installed.firstOrNull { it.shipped }
+            val decision = AutoDriver.decide(
+                marker = marker,
+                manualRow = PackEnvStore.current(pack).second,
+                shippedPath = shipped?.library?.absolutePath,
+                installed = installed.map {
+                    AutoDriver.Installed(it.name, it.label, it.library.absolutePath, it.shipped)
+                },
+                adrenoGeneration = generation,
+                catalog = DriverCatalog.RELEASES,
+            )
+            when (decision) {
+                is AutoDriver.Decision.UseInstalled -> {
+                    PackEnvStore.set(pack, PackEnvStore.current(pack).first, decision.driver.libraryPath)
+                    withContext(Dispatchers.Main) { prepareStep = decision.notice }
+                    AppLog.line("[auto-driver] ${decision.notice}")
+                }
+                is AutoDriver.Decision.Download -> {
+                    withContext(Dispatchers.Main) { prepareStep = decision.notice }
+                    AppLog.line("[auto-driver] ${decision.notice}")
+                    val downloaded = DriverCatalog.download(this, decision.release) { }
+                    downloaded.onSuccess { driver ->
+                        PackEnvStore.set(pack, PackEnvStore.current(pack).first, driver.library.absolutePath)
+                        AppLog.line("[auto-driver] ${driver.label} instalado y seleccionado")
+                    }
+                    downloaded.exceptionOrNull()?.let {
+                        AppLog.line("[RED] [auto-driver] no se pudo descargar ${decision.release.title}: ${it.message}; el juego entra con el driver que ya tenía")
+                        withContext(Dispatchers.Main) {
+                            prepareStep = "No se pudo descargar el driver automático; entro con el driver actual."
+                        }
+                    }
+                }
+                else -> AppLog.line("[auto-driver] regla Turnip sin selección automática: $decision")
+            }
+        }.onFailure { AppLog.line("[RED] [auto-driver] ${it.message}") }
+    }
+
     /** The default driver: the app's built-in one (the driver it ships), written into the pack when the player
      * never picked a driver for this game. The row is written once — a driver the player picked (the device's own
-     * one included) stays what it is. */
+     * one included) stays what it is. With an auto-driver rule on a non-Gen8 Adreno the shipped Gen8
+     * Turnip is not written (AutoDriver.shippedDefaultAllowed): the rule already selected the
+     * generation's own Turnip, and a wrong-generation driver is worse than the system one. */
     private fun applyDefaultDriver(pack: File) {
+        if (!AutoDriver.shippedDefaultAllowed(
+                runCatching { PackEnvStore.driverAuto(pack) }.getOrNull(), autoDriverGeneration,
+            )
+        ) return
         // L2/A6: listar los controladores y escribir env.txt pueden fallar (E/S, tarjeta
         // fuera): un controlador por defecto que no se puede escribir no es motivo para
         // matar el arranque; el host arranca con lo que el paquete ya trae.

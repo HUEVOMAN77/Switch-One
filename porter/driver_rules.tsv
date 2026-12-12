@@ -1,0 +1,46 @@
+# Auto-driver rules (KYVREN Sistema Dual, Fase 1): which Vulkan driver a universal
+# pack asks the app to select on its own, per game, with the evidence in the reason.
+# Format (tab-separated): title ID, build, driver, gpu, reason.
+#   build:  * (every build of the title) or a main build ID prefix (hex, at
+#           least 8 digits; the warehouse names builds by their first 16).
+#   driver: turnip (the only value today: Mesa's Turnip, loaded by adrenotools).
+#   gpu:    adreno (the only value today: Turnip runs on Adreno only).
+#   reason: the evidence, required. A row is added only from a measured run or a
+#           profile row that was tested, and says which. No row, no auto-driver:
+#           the pack keeps whatever driver choice it already had.
+# The player's manual choice always wins: a DM_VK_DRIVER row in the pack's
+# env.txt (an empty row is the device's own driver, picked on purpose) is never
+# replaced by a rule (android GameActivity, domain/drivers/AutoDriver.kt).
+# Seeded 2026-12-12 from the profiles on this branch whose android.tsv carries
+# vulkan_driver turnip (the driver the profile was tested with), verified row by
+# row against the branch that day; the universal route ignores the profile, so
+# without this table that knowledge never reached a universal pack.
+010015100B514000	*	turnip	adreno	Super Mario Bros. Wonder profile row: vulkan_driver turnip (the driver the profile was tested with)
+01001F5010DFA000	*	turnip	adreno	Pokémon Legends: Arceus profile row: vulkan_driver turnip (the driver the profile was tested with)
+010022400BE5A000	*	turnip	adreno	Yu-Gi-Oh! Legacy of the Duelist profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100276009872000	*	turnip	adreno	ŌKAMI HD profile row: vulkan_driver turnip (the driver the profile was tested with)
+010038E016264000	*	turnip	adreno	MEGAMAN BATTLE NETWORK LEGACY COLLECTION Vol.1 profile row: vulkan_driver turnip (the driver the profile was tested with)
+01003AE01AA76000	*	turnip	adreno	Fate/Samurai Remnant profile row: vulkan_driver turnip (the driver the profile was tested with)
+01003AF0200B0000	*	turnip	adreno	Rune Factory: Guardians of Azuma profile row: vulkan_driver turnip (the driver the profile was tested with)
+010043600B6A6000	*	turnip	adreno	South Park: The Stick Of Truth profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100453019AA8000	*	turnip	adreno	Xenoblade Chronicles X: Definitive Edition profile row: vulkan_driver turnip (the driver the profile was tested with)
+010045301B86C000	*	turnip	adreno	Romancing SaGa 2: Revenge of the Seven profile row: vulkan_driver turnip (the driver the profile was tested with)
+01004D300C5AE000	*	turnip	adreno	Kirby and the Forgotten Land profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100505021440000	*	turnip	adreno	DRAGON QUEST VII Reimagined profile row: vulkan_driver turnip (the driver the profile was tested with)
+010056B015FE8000	*	turnip	adreno	NieR:Automata The End of YoRHa Edition profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100606026F12000	*	turnip	adreno	FINAL FANTASY RESONANCE profile row: vulkan_driver turnip (the driver the profile was tested with)
+010062E01FE0C000	*	turnip	adreno	Digimon Story Time Stranger profile row: vulkan_driver turnip (the driver the profile was tested with)
+01006C300E9F0000	*	turnip	adreno	DRAGON QUEST XI S profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100734016266000	*	turnip	adreno	MEGAMAN BATTLE NETWORK LEGACY COLLECTION Vol.2 profile row: vulkan_driver turnip (the driver the profile was tested with)
+01007AB012872000	*	turnip	adreno	Nobunaga's Ambition: Shinsei profile row: vulkan_driver turnip (the driver the profile was tested with)
+01007EF00011E000	*	turnip	adreno	The Legend of Zelda: Breath of the Wild profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100A3501946E000	*	turnip	adreno	OCTOPATH TRAVELER II profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100A3D008C5C000	*	turnip	adreno	Pokémon Scarlet profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100A6301214E000	*	turnip	adreno	Fire Emblem Engage profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100B8E016F76000	*	turnip	adreno	NieR:Automata The End of YoRHa Edition profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100D4A023450000	*	turnip	adreno	Football Manager 26 Touch profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100D7F00FAAA000	*	turnip	adreno	The Great Ace Attorney Chronicles profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100EBF00E702000	*	turnip	adreno	STAR OCEAN First Departure R profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100ECB0129BE000	*	turnip	adreno	Super Robot Wars 30 profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100F2C0115B6000	*	turnip	adreno	The Legend of Zelda: Tears of the Kingdom profile row: vulkan_driver turnip (the driver the profile was tested with)
+0100FF500E34A000	*	turnip	adreno	Xenoblade Chronicles: Definitive Edition profile row: vulkan_driver turnip (the driver the profile was tested with)
