@@ -48,8 +48,9 @@ beside the build folders (<work root>/universal-shader-cache/captured/<title ID>
 capture can only ever be the shader its name hashes to) and a translated bundle is published under its input key
 (the same content fingerprint the per-folder cache uses) for the next universal pack of the same game, from any
 folder, to reuse after the bundle check. Compatibility is annotable in porter/universal_compat.tsv: one row a
-tested game (device, driver, status, fps, sound, movie, exception used), validated here; no row is written for a
-game nobody ran without a profile, so the list starts empty and grows only with evidence.
+tested game (device, driver, mode -- classic package or Modo Montaje --, status, fps, sound, movie, exception
+used), validated here; no row is written for a game nobody ran without a profile, so the list starts empty and
+grows only with evidence.
 
 Fase 2 (base services): the one partition the survey cannot finish on the phone is a game with virtual address memory
 (sys_resource) that also sets a heap. profile_guess leaves it a 128 MB heap region and the Mac heap check grows it once it
@@ -428,12 +429,15 @@ def fetch_bundle(cache_dir, key, dmsv, report):
 
 
 # The compatibility list (porter/universal_compat.tsv): one row a game actually run without a profile, on a real
-# phone. status is what the run showed; sound and movie say whether that route was heard/seen, not whether the
-# game has them ('none': the game has no movie to play); exception is the one-line exception the run needed, or
-# '-'. A row is evidence, so every field is checked and a duplicate (game, version, device) is refused: update the
-# row instead of stacking claims.
-COMPAT_COLUMNS = ('title_id', 'name', 'version', 'device', 'driver', 'status', 'fps', 'sound', 'movie',
+# phone. mode is how rom was served (Modo Montaje Fase 7): 'package' (the classic extracted pack) or 'mount'
+# (read from the original dump, docs/MOUNT_MODE.md) -- the same game on the same phone may carry one row of
+# each, because a mount run proves the dump reader as well as the engine. status is what the run showed; sound
+# and movie say whether that route was heard/seen, not whether the game has them ('none': the game has no movie
+# to play); exception is the one-line exception the run needed, or '-'. A row is evidence, so every field is
+# checked and a duplicate (game, version, device, mode) is refused: update the row instead of stacking claims.
+COMPAT_COLUMNS = ('title_id', 'name', 'version', 'device', 'driver', 'mode', 'status', 'fps', 'sound', 'movie',
                   'exception', 'date', 'notes')
+COMPAT_MODE = ('package', 'mount')
 COMPAT_STATUS = ('playable', 'boots', 'black', 'closed')
 COMPAT_ROUTE = ('yes', 'no', 'untested', 'none')
 
@@ -458,6 +462,9 @@ def parse_compat(text):
                 raise ValueError(f'compat line {n}: no {field}: a row without it is not evidence')
         if row['driver'] not in ('system', 'turnip'):
             raise ValueError(f'compat line {n}: driver {row["driver"]!r} is not system or turnip')
+        if row['mode'] not in COMPAT_MODE:
+            raise ValueError(f'compat line {n}: mode {row["mode"]!r} is not package (classic pack) '
+                             f'or mount (Modo Montaje, read from the original dump)')
         if row['status'] not in COMPAT_STATUS:
             raise ValueError(f'compat line {n}: status {row["status"]!r} is not one of {", ".join(COMPAT_STATUS)}')
         if row['fps'] != '-' and not (row['fps'].isdigit() and 1 <= int(row['fps']) <= 240):
@@ -469,9 +476,10 @@ def parse_compat(text):
             datetime.date.fromisoformat(row['date'])
         except ValueError:
             raise ValueError(f'compat line {n}: date {row["date"]!r} is not YYYY-MM-DD') from None
-        ident = (row['title_id'], row['version'], row['device'])
+        ident = (row['title_id'], row['version'], row['device'], row['mode'])
         if ident in seen:
-            raise ValueError(f'compat line {n}: {row["title_id"]} {row["version"]} on {row["device"]} already has a row: update it')
+            raise ValueError(f'compat line {n}: {row["title_id"]} {row["version"]} on {row["device"]} '
+                             f'({row["mode"]}) already has a row: update it')
         seen.add(ident)
         out.append(row)
     return out

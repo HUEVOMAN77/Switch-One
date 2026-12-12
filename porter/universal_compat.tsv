@@ -1,11 +1,14 @@
-# Universal layer compatibility (Fase 5): games actually run without a profile ("Jugar sin portear"), one row
-# per game, version and phone. Format (tab-separated): title ID, name, version, device, driver, status, fps,
-# sound, movie, exception, date, notes.
-# driver: system or turnip. status: playable (plays), boots (reaches its menu/title), black (runs, black
+# Universal layer compatibility: games actually run without a profile ("Jugar sin portear"), one row
+# per game, version, phone and mode. Format (tab-separated): title ID, name, version, device, driver,
+# mode, status, fps, sound, movie, exception, date, notes.
+# driver: system or turnip. mode (Modo Montaje Fase 7): package (the classic extracted pack) or mount
+# (rom read from the original NSP/XCI/NSZ/XCZ dump, docs/MOUNT_MODE.md); the same game on the same phone
+# may carry one row of each. status: playable (plays), boots (reaches its menu/title), black (runs, black
 # screen), closed (closes before playing). fps: the measured frame rate in play, or - when not measured.
 # sound/movie: yes (heard/seen working), no (broken), untested (not checked), none (the game has none to check).
 # exception: the universal_exceptions.tsv line the run needed, or - for none. date: YYYY-MM-DD of the run.
 # A row is evidence: write it only from a real run on a real phone, name the phone and the driver, and update
-# the row when a later run changes the result instead of adding a second claim for the same game and phone.
-# No rows yet: no game has been run without a profile on a phone and reported here. The first rows come from
-# the phone test of the Fase 5 build (Celeste first: title, prologue, save, sound, system driver).
+# the row when a later run changes the result instead of adding a second claim for the same game, phone and mode.
+# No rows yet: no game has been run without a profile on a phone and reported here, in either mode. The first
+# rows come from the phone test (Celeste first: title, prologue, save, sound, system driver; mount mode once a
+# real game runs mounted, per the Fase 7 phone script in docs/MOUNT_MODE.md).
