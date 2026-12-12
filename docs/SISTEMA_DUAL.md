@@ -145,15 +145,17 @@ Reglas que no cambian en ninguna fase:
   `domain/SafeBootRecovery.kt` y la recuperación automática del libro de
   arranques. La tarjeta de diagnóstico de la Fase 5 se apoya en eso y en el
   run-summary, no parte de cero.
-- **Conflicto documentado**: el prompt pide diagnóstico «SIN asistente IA»
-  porque Edward decidió el 2026-12-12 quitar la IA local integrada. En la
-  rama viva la IA local **sigue dentro**: paquete `agent/` completo
-  (conversación, motor, herramientas, UI con cajón en el juego) y
-  `GameActivity` monta su insignia y su cajón sobre el juego. Quitarla es
-  trabajo anotado por Edward («solo anotarlo por ahora, no meterlo
-  todavía en la rama»), no hecho. La Fase 5 no debe apoyarse en `agent/` ni
-  fingir que ya no está: construye la tarjeta con reglas deterministas y
-  deja la retirada de la IA como paso separado que Edward confirme.
+- **Conflicto documentado y revertido**: el prompt pedía diagnóstico «SIN
+  asistente IA» porque Edward decidió el 2026-12-12 quitar la IA local
+  integrada, pero ese mismo día a las 13:48 CST **revirtió su decisión**
+  («Con IA: conectá el asistente») y la Fase 5 se hizo con asistente, como
+  la misión original. En la rama viva la IA **sigue dentro**: paquete
+  `agent/` completo (conversación, motor, herramientas, UI con cajón en el
+  juego) y `GameActivity` monta su insignia y su cajón sobre el juego
+  también en KYVREN; lo que KYVREN no hacía era refrescar el estado del
+  asistente ni montar su configuración, así que la clave no se podía
+  escribir desde KYVREN. La Fase 5 conecta eso (ver abajo) sin retirar
+  nada: la retirada de la IA queda sin efecto por la reversión.
 
 ### Tests: dónde corren de verdad
 
@@ -580,12 +582,108 @@ Límites honestos y guion de teléfono (Edward, Nova 10):
   Recién con esas corridas se escribe cualquier fila de
   `universal_compat.tsv`.
 
-### Fase 5 — Tarjeta de diagnóstico sin IA
+### Fase 5 — Bucle stub→arreglo con el asistente + diagnóstico visible (esta entrega)
 
-- Tarjeta por juego con datos reales del run-summary y arreglo por reglas
-  deterministas (driver, fps, excepción conocida, caché), apoyada en
-  `DiagnosticReport`/`BootFailureAnalyzer`. Sin `agent/`: ver el conflicto
-  documentado arriba; retirar la IA local es paso separado de Edward.
+Correcciones a lo que el prompt suponía, verificadas contra el código vivo
+(head `552d569e`):
+
+- El asistente no es un cliente OpenAI suelto: es el paquete `agent/`
+  entero, con el motor Pi en el entorno, perfiles de modelo con la clave
+  cifrada en el teléfono (`AgentModelStore`) y cajón montado en
+  `GameActivity` también en KYVREN. Lo que KYVREN no hacía: refrescar su
+  estado (`MainActivity` lo saltaba para KYVREN) ni montar su
+  configuración, así que desde KYVREN no se podía escribir la clave. La
+  propuesta de esta fase no pasa por el motor del cajón: es una pregunta
+  directa OpenAI-compatible (`POST /chat/completions`, la misma forma que
+  el probador de endpoints `AgentModelProbe` ya usa) con el perfil que
+  Edward configura; los proveedores que solo el motor conoce por dentro
+  (sin endpoint en el código: deepseek, kimi, minimax) no se pueden
+  llamar así y la tarjeta lo dice, pidiendo un endpoint propio en vez de
+  adivinar una dirección.
+- Edward revirtió el 2026-12-12 13:48 CST su orden de la mañana de quitar
+  la IA local («Con IA: conectá el asistente»): por eso esta fase conecta
+  el asistente. La clave la escribe Edward en la app y queda en su
+  teléfono; nunca se pide ni se acepta en chat.
+
+Qué se construyó:
+
+- Tarjeta de diagnóstico por juego en el detalle de KYVREN
+  (`feature/kyvren/KyvrenDiagnosis.kt`, decisión pura en
+  `domain/StubFix.kt`): «qué lo limita» solo con datos reales del
+  run-summary de la Fase 0 (desenlace, fps medidos, driver que cargó,
+  stubs e imports faltantes, shaders pendientes, memoria, calor), el tope
+  de fps conocido, la regla de driver y el firmware faltante de los casos
+  con evidencia. Sin corrida medida se dice eso, no se rellena. Botones
+  que actúan: driver automático (quita la elección manual que bloqueaba
+  la regla y juega; la selección la sigue haciendo el arranque de la
+  Fase 1), traducir shaders y jugar, importar firmware, compartir
+  registro, compartir receta y eliminar el juego.
+- Bucle stub→arreglo: «Pedir propuesta al asistente» manda el summary,
+  los stubs/imports, un recorte del registro saneado (sin rutas ni nada
+  parecido a una clave) y los casos de la base que ya viaja en la app
+  (`case-index.tsv`, filas de este título) al endpoint que Edward
+  configuró en Configuración de KYVREN, y exige una sola respuesta JSON:
+  una línea `env`/`cfg`/`sdk` o «ninguno» con su motivo. La propuesta se
+  muestra con su fuente y motivo en español; nada se aplica sin su toque.
+  «Probar arreglo» guarda la línea en `universal-user.tsv` del paquete,
+  reprepara/remonta y vuelve a lanzar; sin archivo del juego a mano, la
+  línea env/cfg se aplica directo sobre el paquete y se lanza, y la sdk
+  dice plainly que necesita repreparación.
+- Validación determinista antes de aplicar, en el dominio y otra vez en
+  el porter: formato de excepción, interruptores `env` solo de alcance
+  `profile` en settings.tsv con valor de su tipo (rutas, claves y
+  diagnóstico fuera), claves `cfg` solo de comportamiento, motivo
+  presente, sin duplicar y tope de 3 por juego contando la tabla con
+  evidencia. La IA propone, el código dispone: lo que no pasa se rechaza
+  con el motivo, nunca se corrige en silencio. El porter lee las líneas
+  del paquete anterior, las valida (una mala se cae con su motivo sin
+  frenar el paquete), las aplica últimas (usuario > excepción > perfil >
+  default), las escribe de vuelta en el paquete nuevo y el sello de
+  montaje guarda su huella: cambiarlas hace la próxima preparación
+  montada completa una vez.
+- Sin asistente o sin red, la tarjeta sigue útil: reglas deterministas
+  desde firmas conocidas (la del SDK en línea, la misma de la
+  recuperación del porter) y la tabla con evidencia si el paquete viejo
+  no la trae, más la excepción escrita por el jugador, que pasa por la
+  misma validación. Sin firma ni caso conocido no hay propuesta: no se
+  inventan arreglos ni filas de compatibilidad.
+- Receta compartible cuando una línea queda guardada: solo metadatos
+  (juego, ID, build, versión, línea, motivo y la corrida medida si la
+  hay); nunca contenido del juego ni claves.
+- Mejoras anotadas por Edward, hechas porque encajan sin costo:
+  compartir registro siempre visible en el detalle, también en juegos
+  que no funcionan o sin paquete (sin logs se comparten los hechos como
+  texto, nunca un botón muerto), y eliminar por completo un juego de la
+  biblioteca con confirmación de dos toques (paquete, trabajo de
+  preparación, entrada de carpeta, favorito e historial; el archivo del
+  juego y los guardados no se tocan).
+- Tests: `StubFixTest.kt` en `android/kyvren/src/test` (fallo conocido →
+  propuesta aplicable, validación, tarjeta con datos reales, prompt y
+  receta sin rutas ni claves, todo con fixtures sintéticos y sin llamar
+  a ningún proveedor) y `tests/test_user_exceptions.py` (formato, tope
+  compartido, líneas malas que se caen con motivo, precedencia del
+  usuario, lectura del paquete anterior y huella del sello).
+
+Límites honestos y guion de teléfono (Edward, Nova 10):
+
+- Nada de esto ha corrido en el teléfono y aquí no se compila APK ni
+  Kotlin (sin JDK): compila Manus. Eliminar un juego de la carpeta
+  elegida lo saca de la biblioteca, pero re-escanear la carpeta lo vuelve
+  a mostrar porque el archivo sigue ahí: borrar el archivo es del jugador.
+  La llamada real al asistente no se ha
+  probado desde aquí a propósito: se prueba en el teléfono con tu clave.
+- Guion: (1) en Configuración, guardar endpoint, modelo y tu clave del
+  asistente y confirmar «Asistente guardado y activo»; (2) abrir el
+  detalle de un juego ya jugado y confirmar que la tarjeta dice su
+  desenlace, fps y driver reales; (3) tocar «Pedir propuesta al
+  asistente» y confirmar que la línea se muestra con motivo y no se
+  aplica sola; (4) «Probar arreglo» y confirmar en el registro de
+  preparación la línea `user: …` y que el juego vuelve a lanzar; (5) sin
+  red o sin asistente, confirmar que la regla conocida y tu excepción
+  manual siguen ofreciéndose; (6) compartir registro en un juego que no
+  funciona y eliminar uno de prueba confirmando que el archivo y los
+  guardados quedan. Recién con una corrida así se escribe cualquier fila
+  de `universal_compat.tsv`.
 
 ### Fase 6 — Cierre honesto y guion de teléfono
 
