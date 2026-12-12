@@ -10,9 +10,11 @@ import java.io.File
  * El porter (`porter/mount_meta.py`) lee la identidad de cada dump desde su
  * NCA de control (nombre, versión, icono) sin extraer el RomFS del juego;
  * acá esa lista de archivos se agrupa por juego: base primero, update y DLC
- * adjuntos. Todavía no se juega por montaje (eso viene en las fases
- * siguientes): estas entradas se muestran como «Listo para montar» y tocar
- * Jugar ofrece la ruta actual, preparar el paquete universal.
+ * adjuntos. Estas entradas se muestran como «Listo para montar» y, desde la
+ * Fase 4, tocar Jugar enciende el montaje: preparación ligera (cfg +
+ * shaders) con `--mount-romfs`, y el host lee rom del dump original. Si el
+ * montaje no puede (actualización adjunta: el overlay es una fase
+ * posterior), el paquete queda clásico y el motivo queda en el registro.
  *
  * Puro Kotlin, sin Android ni Compose: las pruebas corren en la JVM. Las
  * cadenas van en español en el código, como el resto de KYVREN, para no
@@ -141,6 +143,30 @@ object MountLibrary {
     fun visible(entries: List<MountEntry>, preparedTitleIds: Set<String>): List<MountEntry> {
         val prepared = preparedTitleIds.map { it.uppercase() }.toSet()
         return entries.filter { it.appTitleId == null || it.appTitleId.uppercase() !in prepared }
+    }
+
+    /**
+     * Por qué esta entrada no puede montarse todavía, o null si puede.
+     * Códigos: "sin_base" (falta el juego base) y "con_actualizacion" (el
+     * montaje lee solo la base; el overlay base+actualización es la Fase 6,
+     * así que montar serviría el RomFS base bajo los módulos del update).
+     * Con actualización Jugar no se bloquea: prepara el paquete clásico y
+     * el porter deja el motivo en el registro.
+     */
+    fun mountBlockReason(entry: MountEntry): String? = when {
+        !entry.hasBase -> "sin_base"
+        entry.updateCount > 0 -> "con_actualizacion"
+        else -> null
+    }
+
+    /** El motivo de no montar, en lenguaje de jugador. */
+    fun mountBlockText(code: String?): String? = when (code) {
+        null -> null
+        "sin_base" -> "Falta el juego base en la carpeta para poder jugarlo."
+        "con_actualizacion" ->
+            "Este juego tiene una actualización y el montaje todavía lee solo el juego base: " +
+                "se prepara el paquete clásico, como siempre."
+        else -> "Este juego todavía no se puede montar: se prepara el paquete clásico."
     }
 
     /** Claves de entradas cuyo archivo principal ya no está donde estaba. */

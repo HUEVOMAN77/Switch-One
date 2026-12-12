@@ -144,6 +144,38 @@ class MountLibraryTest {
     }
 
     @Test
+    fun `fase 4 play decision mounts the base and refuses an update honestly`() {
+        val baseOnly = MountLibrary.group(listOf(file("/juegos/base.nsp"))).single()
+        assertNull(MountLibrary.mountBlockReason(baseOnly))
+        assertNull(MountLibrary.mountBlockText(null))
+
+        val withDlc = MountLibrary.group(listOf(
+            file("/juegos/base.nsp"),
+            file("/juegos/dlc.nsp", kind = "dlc", titleId = "0100000000AAB001",
+                name = null, version = null, icon = null),
+        )).single()
+        assertNull(MountLibrary.mountBlockReason(withDlc))   // el DLC va por su carpeta aoc/
+
+        val withUpdate = MountLibrary.group(listOf(
+            file("/juegos/base.nsp"),
+            file("/juegos/update.nsp", kind = "update", titleId = "0100000000AAA800"),
+        )).single()
+        assertEquals("con_actualizacion", MountLibrary.mountBlockReason(withUpdate))
+        assertTrue(MountLibrary.mountBlockText("con_actualizacion")!!.contains("clásico"))
+
+        val merged = MountLibrary.group(listOf(
+            file("/juegos/fusionado.nsp",
+                titles = listOf("0100000000AAA000", "0100000000AAA800")),
+        )).single()
+        assertEquals("con_actualizacion", MountLibrary.mountBlockReason(merged))
+
+        val noBase = MountLibrary.group(listOf(
+            file("/juegos/update.nsp", kind = "update", titleId = "0100000000AAA800"),
+        )).single()
+        assertEquals("sin_base", MountLibrary.mountBlockReason(noBase))
+    }
+
+    @Test
     fun `reasons read in player language`() {
         assertTrue(MountLibrary.reasonText("no_keys")!!.contains("prod.keys"))
         assertTrue(MountLibrary.reasonText("update_sin_base")!!.contains("actualización"))

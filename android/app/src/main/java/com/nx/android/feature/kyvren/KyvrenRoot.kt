@@ -208,8 +208,16 @@ fun KyvrenRoot(
         val source = pendingSource
         if (source != null && port.phase == PortPhase.DONE && port.dataPath.isNotBlank()) {
             pendingSource = null
-            val packBytes = withContext(Dispatchers.IO) { PreparedNotice.packBytes(File(port.dataPath)) }
-            actions.onToast(PreparedNotice.message(source.length(), packBytes))
+            val mounted = withContext(Dispatchers.IO) {
+                PreparedNotice.mountedFrom(File(port.dataPath))
+            }
+            if (mounted != null) {
+                // Montado desde NSP: el original ES el juego; nunca decir que se borre.
+                actions.onToast(PreparedNotice.mountedMessage(mounted))
+            } else {
+                val packBytes = withContext(Dispatchers.IO) { PreparedNotice.packBytes(File(port.dataPath)) }
+                actions.onToast(PreparedNotice.message(source.length(), packBytes))
+            }
         } else if (source != null && port.phase in setOf(
                 PortPhase.FAILED, PortPhase.CANCELLED, PortPhase.INTERRUPTED
             )
@@ -233,7 +241,7 @@ fun KyvrenRoot(
         }
     }
 
-    fun prepare(file: File, thenPlay: Boolean) {
+    fun prepare(file: File, thenPlay: Boolean, mountPath: String? = null) {
         when {
             !actions.storageOk() -> {
                 actions.onToast("KYVREN necesita acceso a tus archivos para leer el juego")
@@ -244,7 +252,9 @@ fun KyvrenRoot(
             port.running -> actions.onToast("Ya se está preparando un juego")
             else -> {
                 // En KYVREN todo va por la capa universal: sin perfil, sin porteo.
-                val cfg = library.configOf(file).copy(universal = true, touch = true)
+                val cfg = library.configOf(file).copy(
+                    universal = true, touch = true, mountRomfs = mountPath ?: "",
+                )
                 library.setConfig(file, cfg)
                 if (thenPlay) autoLaunchName = file.nameWithoutExtension
                 pendingSource = file
@@ -259,8 +269,22 @@ fun KyvrenRoot(
             store.notePlayed(entry.titleId, entry.label)
             actions.onRun(pack.pack, entry.label)
         } else if (entry.mount != null) {
-            // Todavía no juega por montaje: el aviso lo dice y ofrece preparar.
-            mountNotice = entry
+            // Modo Montaje (Fase 4): Jugar enciende el montaje. La primera
+            // vez hay preparación ligera (cfg + shaders, sin copia zstd del
+            // RomFS) y rom se lee del dump original; después, el paquete
+            // montado entra directo por la rama de arriba. Guardados por
+            // title ID, igual que siempre.
+            val mount = entry.mount ?: return
+            val base = mount.baseFile?.path?.let { File(it) }
+            when {
+                entry.mount.key in mountMissing || base == null || !base.isFile ->
+                    mountNotice = entry
+                else -> {
+                    MountLibrary.mountBlockText(MountLibrary.mountBlockReason(mount))
+                        ?.let { actions.onToast(it) }
+                    prepare(base, thenPlay = true, mountPath = base.absolutePath)
+                }
+            }
         } else {
             val source = entry.source
             if (source != null) prepare(source, thenPlay = true)
@@ -876,7 +900,7 @@ private fun KyvrenHome(
                             Text(
                                 when {
                                     library.statusOf(selected) == GameStatus.DONE -> "Jugar"
-                                    selected.mount != null -> "Listo para montar"
+                                    selected.mount != null -> "Jugar"
                                     else -> "Preparar y jugar"
                                 },
                                 color = KyvWhite, fontSize = 17.sp, fontWeight = FontWeight.Bold,
@@ -895,7 +919,18 @@ private fun KyvrenHome(
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
-                    if (selected.pack?.universal == true) {
+                    if (selected.pack?.romfsMount?.isNotBlank() == true) {
+                        Text(
+                            "MONTADO DESDE NSP",
+                            color = KyvWhite,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                                .background(KyvRed, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    } else if (selected.pack?.universal == true) {
                         Text(
                             "SIN PERFIL",
                             color = KyvWhite,
@@ -1104,6 +1139,9 @@ private fun KyvrenGames(
                                 )
                                 Text(
                                     when {
+                                        library.statusOf(entry) == GameStatus.DONE &&
+                                            entry.pack?.romfsMount?.isNotBlank() == true ->
+                                            "Montado desde NSP"
                                         library.statusOf(entry) == GameStatus.DONE && entry.pack?.universal == true ->
                                             "Listo · sin perfil"
                                         library.statusOf(entry) == GameStatus.DONE -> "Listo"
@@ -1705,9 +1743,11 @@ private fun KyvrenDetail(
                 Text(
                     buildString {
                         when {
+                            done && entry.pack?.romfsMount?.isNotBlank() == true ->
+                                append("Montado desde NSP")
                             done -> append("Listo para jugar")
                             mount != null && mountMissing -> append("Archivo no encontrado")
-                            mount != null -> append("Listo para montar · sin paquete en disco")
+                            mount != null -> append("Listo para montar · se lee desde el archivo original")
                             else -> append("Sin preparar")
                         }
                         if (entry.pack?.universal == true) append(" · sin perfil (capa universal)")
@@ -1726,6 +1766,18 @@ private fun KyvrenDetail(
                     else "ID ${entry.titleId}",
                     color = KyvMuted, fontSize = 12.5.sp,
                 )
+                entry.pack?.romfsMount?.takeIf { it.isNotBlank() }?.let { origin ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Origen: $origin",
+                        color = KyvMuted, fontSize = 12.5.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "No borres ni muevas ese archivo: el juego se lee de ahí.",
+                        color = KyvMuted, fontSize = 12.5.sp,
+                    )
+                }
                 if (mount != null) {
                     Spacer(Modifier.height(8.dp))
                     mount.files.forEach { f ->
@@ -1773,7 +1825,9 @@ private fun KyvrenDetail(
                 Spacer(Modifier.height(14.dp))
                 Text(
                     if (mount != null) {
-                        "Está en tu carpeta, sin paquete en disco: en KYVREN solo queda su miniatura."
+                        "Está en tu carpeta, sin paquete en disco. Al jugar, la primera vez se " +
+                            "prepara lo ligero (configuración y shaders) y el juego se lee del " +
+                            "archivo original; no lo borres ni lo muevas."
                     } else {
                         "Si algo falla al jugar, compartí el registro: dice qué pidió el juego y qué faltó."
                     },
@@ -1785,9 +1839,9 @@ private fun KyvrenDetail(
 }
 
 /**
- * Jugar en una entrada de carpeta, todavía sin montaje: se dice plainly y se
- * ofrece la ruta actual (preparar el paquete universal), sin fingir que ya
- * juega directo desde el archivo original.
+ * Jugar en una entrada de carpeta que no puede montarse todavía (archivo
+ * movido o sin juego base): se dice plainly y se ofrece reubicar o preparar
+ * el paquete clásico, sin fingir que juega desde el original.
  */
 @Composable
 private fun KyvrenMountNotice(
@@ -1819,11 +1873,9 @@ private fun KyvrenMountNotice(
                     mount != null && !mount.hasBase ->
                         "Esto no es el juego base: falta el juego base en la carpeta para poder jugarlo."
                     else ->
-                        "Está listo para montar: KYVREN ya lo conoce sin preparar nada y sin " +
-                            "ocupar disco. Jugar directo desde el archivo original viene en camino " +
-                            "(Modo Montaje); todavía no está listo en esta versión. Por ahora podés " +
-                            "preparar el paquete universal como siempre: la primera vez tarda unos " +
-                            "minutos y después entra directo."
+                        "Está listo para montar: al jugar, la primera vez se prepara lo ligero " +
+                            "(configuración y shaders) y el juego se lee directo del archivo " +
+                            "original, sin copiar su RomFS. No borres ni muevas ese archivo."
                 },
                 color = KyvMuted, fontSize = 14.sp,
             )

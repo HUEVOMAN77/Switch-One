@@ -27,9 +27,10 @@ data class GameEntry(
     val work: File?,            // 构建工作区
     val sourcePath: String?,    // 上次构建用的源文件路径（文件可能已经不在了）
     val imported: PortablePack.Imported? = null,   // 导入的包：路径就是它的身份
-    // Modo Montaje (KYVREN, Fase 2): un juego de la carpeta elegida, identificado
-    // desde su NCA de control y SIN paquete en disco («Listo para montar»).
-    // Todavía no juega por montaje: Jugar ofrece preparar el paquete universal.
+    // Modo Montaje (KYVREN, Fases 2 y 4): un juego de la carpeta elegida,
+    // identificado desde su NCA de control y SIN paquete en disco («Listo
+    // para montar»). Jugar enciende el montaje: preparación ligera (cfg +
+    // shaders) con --mount-romfs y rom se lee del dump original.
     val mount: MountEntry? = null,
 ) {
     /** 上次构建用的那个源文件：还在吗 */
@@ -105,6 +106,8 @@ data class GameConfig(
     val vulkanDriver: String = "",
     /** La capa universal: sin perfil y sin etapa de porteo; las constantes deducidas de los archivos del juego viajan en el game.cfg del paquete y el único host universal lo carga (`--universal`), con los shaders traducidos en el teléfono y la recuperación automática al rehacer el paquete si una corrida falla. */
     val universal: Boolean = false,
+    /** Modo Montaje (Fase 4): ruta del dump base original del que el host monta rom (`--mount-romfs`, DM_ROMFS_MOUNT en env.txt); vacío = paquete clásico. Solo lo pone KYVREN al jugar desde «Listo para montar»; el porter lo rechaza con motivo en el registro si el juego trae actualización (el overlay es una fase posterior) y el paquete queda clásico. */
+    val mountRomfs: String = "",
 )
 
 /**
@@ -123,11 +126,13 @@ object GameConfigJson {
         .put("tex", c.textureTranscode)
         .put("vkd", c.vulkanDriver)
         .put("uni", c.universal)
+        .put("mount", c.mountRomfs)
 
     fun decode(o: JSONObject): GameConfig = GameConfig(
         o.optBoolean("touch"), o.optBoolean("fps60"), o.optBoolean("exp"), o.optInt("alias", ALIAS_AUTO),
         o.optString("font", ""), o.optBoolean("mt", false), o.optBoolean("lowmem", false), o.optBoolean("damaged", false),
-        o.optBoolean("tex", false), o.optString("vkd", ""), o.optBoolean("uni", false))
+        o.optBoolean("tex", false), o.optString("vkd", ""), o.optBoolean("uni", false),
+        o.optString("mount", ""))
 }
 
 /** Moves filename-keyed legacy options to title IDs once the library can identify their games. */
@@ -170,6 +175,10 @@ data class Ported(
     // KYVREN / capa universal: el manifiesto dice "universal": true — el paquete no lleva perfil,
     // las constantes deducidas viajan en game.cfg y lo carga el único host universal.
     val universal: Boolean = false,
+    // Modo Montaje (Fase 4): el manifiesto dice "romfs_mount": el dump
+    // original del que el host lee rom (DM_ROMFS_MOUNT). Vacío = clásico.
+    // La UI lo muestra como «Montado desde NSP» con esta ruta de origen.
+    val romfsMount: String = "",
 ) {
     /** The pack has its runtime (a legacy pack's host file in place; a new-format one its folder marker): it is a port, not a leftover manifest. */
     val hasHost: Boolean get() = if (hostDeclared) host.isFile else marker != null

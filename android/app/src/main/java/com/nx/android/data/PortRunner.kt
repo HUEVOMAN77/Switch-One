@@ -38,10 +38,11 @@ class PortRunner(
         textureTranscode: Boolean = false,
         vulkanDriver: String = "",
         universal: Boolean = false,
+        mountRomfs: String = "",
         onEnd: () -> Unit,
     ): Thread {
         val args = portArgs(gameFile, keys, touch, fps60, experimental, aliasHeadroom,
-            sharedFont, firmware, mtReplay, lowMem, allowDamaged, textureTranscode, vulkanDriver, universal)
+            sharedFont, firmware, mtReplay, lowMem, allowDamaged, textureTranscode, vulkanDriver, universal, mountRomfs)
         // A file in a netdisk's folder is not there yet in its middle: the port would read it as a broken dump
         GameSource.cloudFolder(gameFile)?.let { onLine(s(R.string.runner_cloud_folder, it)) }
         return start(args, { onEnd() }, if (packDir.isNullOrBlank()) emptyMap() else mapOf("NX2A_PACK_DIR" to packDir))
@@ -73,13 +74,17 @@ class PortRunner(
                      sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
                      lowMem: Boolean = false, allowDamaged: Boolean = false,
                      textureTranscode: Boolean = false, vulkanDriver: String = "",
-                     universal: Boolean = false): List<String> {
+                     universal: Boolean = false, mountRomfs: String = ""): List<String> {
             val args = mutableListOf("-m", "porter.phone_cli", "port", gameFile, "-k", keys, "--progress", "json", "--app")
             if (touch) args += "--touch"
             if (fps60) args += "--fps60"
             // La capa universal (Fase 1): sin perfil; el experimental no aplica (no hay perfil provisional que adivinar)
             if (universal) args += "--universal"
             else if (experimental) args += "--experimental"
+            // Modo Montaje (Fase 4): rom se lee del dump original al jugar;
+            // el porter decide y, si no puede (actualización), lo dice en el
+            // registro y el paquete queda clásico.
+            if (mountRomfs.isNotBlank()) args += listOf("--mount-romfs", mountRomfs.trim())
             if (aliasHeadroom >= 0) args += listOf("--alias-headroom", aliasHeadroom.toString())
             if (sharedFont.isNotBlank()) args += listOf("--shared-font", sharedFont.trim())
             if (firmware.isNotBlank()) args += listOf("--firmware", firmware.trim())

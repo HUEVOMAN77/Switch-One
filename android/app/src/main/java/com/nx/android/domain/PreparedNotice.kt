@@ -40,6 +40,26 @@ object PreparedNotice {
         "El paquete ya contiene todo el juego; podés borrar o mover el archivo original " +
             "(original: ${formatBytes(sourceBytes)} · paquete: ${formatBytes(packBytes)})"
 
+    /**
+     * El dump original del que el paquete monta rom (`DM_ROMFS_MOUNT=` de
+     * env.txt, Modo Montaje Fase 4), o null si el paquete es clásico. Es la
+     * verdad del paquete ya hecho: si el porter rechazó el montaje (p. ej.
+     * juego con actualización), no hay fila y el aviso es el clásico.
+     */
+    fun mountedFrom(pack: File): String? {
+        val env = File(pack, "env.txt")
+        if (!env.isFile) return null
+        val line = env.useLines { lines ->
+            lines.firstOrNull { it.startsWith("DM_ROMFS_MOUNT=") }
+        } ?: return null
+        return line.removePrefix("DM_ROMFS_MOUNT=").trim().takeIf { it.isNotEmpty() }
+    }
+
+    /** El aviso de un paquete montado: el original es el juego, no se borra. */
+    fun mountedMessage(sourcePath: String): String =
+        "Montado desde NSP: el juego se lee de $sourcePath. " +
+            "No borres ni muevas ese archivo original."
+
     /** La carpeta RomFS que el paquete referencia (`DM_ROMFS=` de env.txt), o null. */
     fun romfsAt(pack: File): File? {
         val env = File(pack, "env.txt")
