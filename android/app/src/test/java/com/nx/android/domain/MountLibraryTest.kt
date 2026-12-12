@@ -177,6 +177,42 @@ class MountLibraryTest {
     }
 
     @Test
+    fun `fase 7 a moved update or dlc marks the entry, not only a moved base`() {
+        val entry = MountLibrary.group(listOf(
+            file("/juegos/base.nsp"),
+            file("/juegos/update.nsp", kind = "update", titleId = "0100000000AAA800",
+                version = "1.2.0"),
+            file("/juegos/dlc.nsp", kind = "dlc", titleId = "0100000000AAB001",
+                name = null, version = null, icon = null),
+        )).single()
+        // La base está; la actualización se movió: la entrada se marca igual
+        // y el archivo a reubicar es la actualización.
+        val exists = { path: String -> path != "/juegos/update.nsp" }
+        assertEquals(setOf("0100000000AAA000"), MountLibrary.missingKeys(listOf(entry), exists))
+        assertEquals(
+            listOf("/juegos/update.nsp"),
+            MountLibrary.missingFiles(entry, exists).map { it.path },
+        )
+        assertTrue(MountLibrary.missingKeys(listOf(entry)) { true }.isEmpty())
+    }
+
+    @Test
+    fun `fase 7 prepared mount origins parse and missing ones are named`() {
+        val mount = "/juegos/base.nsp:/juegos/update.nsp:/juegos/dlc.nsp"
+        assertEquals(
+            listOf("/juegos/base.nsp", "/juegos/update.nsp", "/juegos/dlc.nsp"),
+            MountLibrary.mountOrigins(mount),
+        )
+        assertEquals(
+            listOf("/juegos/dlc.nsp"),
+            MountLibrary.missingOrigins(mount) { it != "/juegos/dlc.nsp" },
+        )
+        // Paquete clásico: sin orígenes, nada que marcar.
+        assertEquals(emptyList<String>(), MountLibrary.mountOrigins(""))
+        assertEquals(emptyList<String>(), MountLibrary.missingOrigins("") { false })
+    }
+
+    @Test
     fun `reasons read in player language`() {
         assertTrue(MountLibrary.reasonText("no_keys")!!.contains("prod.keys"))
         assertTrue(MountLibrary.reasonText("update_sin_base")!!.contains("actualización"))

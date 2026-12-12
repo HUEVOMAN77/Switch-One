@@ -163,10 +163,38 @@ object MountLibrary {
         else -> "Este juego todavía no se puede montar: se prepara el paquete clásico."
     }
 
-    /** Claves de entradas cuyo archivo principal ya no está donde estaba. */
+    /**
+     * Claves de entradas con algún archivo que ya no está donde estaba
+     * (Fase 7: también la actualización o un DLC movido, no solo la base:
+     * montar sin esa capa serviría otra versión o caería a clásico en
+     * silencio, así que la entrada se marca y se ofrece reubicar ese
+     * archivo o preparar el paquete clásico).
+     */
     fun missingKeys(entries: List<MountEntry>, exists: (String) -> Boolean): Set<String> =
-        entries.filter { entry -> entry.mainFile?.let { !exists(it.path) } == true }
+        entries.filter { entry -> entry.files.any { !exists(it.path) } }
             .map { it.key }.toSet()
+
+    /** Los archivos de la entrada que ya no están, en orden base/update/DLC. */
+    fun missingFiles(entry: MountEntry, exists: (String) -> Boolean): List<MountFile> =
+        entry.files.filter { !exists(it.path) }
+
+    /**
+     * Los orígenes de un paquete ya montado (`romfs_mount` del manifiesto,
+     * lista base:actualización:DLC de la Fase 6), o lista vacía si el
+     * paquete es clásico.
+     */
+    fun mountOrigins(romfsMount: String): List<String> =
+        romfsMount.split(':').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /**
+     * Los orígenes montados que ya no están (Fase 7): un paquete montado
+     * cuyo NSP se movió no debe lanzar a un rom no encontrado; la UI lo
+     * dice y ofrece reubicar (re-preparar montado desde la ruta nueva, el
+     * sello de la Fase 5 reusa los módulos) o el paquete clásico si la
+     * base sigue ahí. Los guardados, por title ID, no se tocan.
+     */
+    fun missingOrigins(romfsMount: String, exists: (String) -> Boolean): List<String> =
+        mountOrigins(romfsMount).filter { !exists(it) }
 
     /** Reubicar un archivo movido: la entrada conserva nombre, icono y adjuntos. */
     fun relocate(files: List<MountFile>, oldPath: String, newPath: String): List<MountFile> =

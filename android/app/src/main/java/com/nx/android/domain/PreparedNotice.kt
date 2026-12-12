@@ -75,6 +75,19 @@ object PreparedNotice {
     /** El aviso de un paquete montado de un solo dump. */
     fun mountedMessage(sourcePath: String): String = mountedMessage(listOf(sourcePath))
 
+    /**
+     * Fase 7: se pidió montar y el porter no pudo (una capa ausente, el
+     * dump no era la base, …): el paquete quedó clásico y se dice así, con
+     * el motivo en el registro de la preparación, en vez de avisar solo
+     * que el original se puede borrar como si montar nunca se hubiera
+     * pedido. El juego igual juega, desde la extracción.
+     */
+    fun fallbackMessage(sourceBytes: Long, packBytes: Long): String =
+        "No se pudo montar desde el archivo original: quedó el paquete clásico " +
+            "(el motivo está en el registro de la preparación). El paquete ya contiene " +
+            "todo el juego; podés borrar o mover el archivo original " +
+            "(original: ${formatBytes(sourceBytes)} · paquete: ${formatBytes(packBytes)})"
+
     /** La carpeta RomFS que el paquete referencia (`DM_ROMFS=` de env.txt), o null. */
     fun romfsAt(pack: File): File? {
         val env = File(pack, "env.txt")

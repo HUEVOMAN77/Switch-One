@@ -178,6 +178,10 @@ fun KyvrenRoot(
     var pendingSource by remember { mutableStateOf<File?>(null) }
     var mountScanning by remember { mutableStateOf(false) }
     var mountNotice by remember { mutableStateOf<GameEntry?>(null) }
+    // Fase 7: paquete ya montado cuyo archivo original se movió, y si la
+    // preparación en curso pidió montar (para decir el fallback clásico).
+    var preparedMountNotice by remember { mutableStateOf<GameEntry?>(null) }
+    var pendingMount by remember { mutableStateOf(false) }
     val mountIconDir = remember { store.mountIconDir() }
 
     // Modo Montaje (Fase 2): los juegos de la carpeta elegida, identificados
@@ -213,18 +217,26 @@ fun KyvrenRoot(
             val mounted = withContext(Dispatchers.IO) {
                 PreparedNotice.mountedFiles(File(port.dataPath))
             }
+            val askedMount = pendingMount
+            pendingMount = false
             if (mounted.isNotEmpty()) {
                 // Montado desde NSP: los originales SON el juego; nunca decir que se borren.
                 actions.onToast(PreparedNotice.mountedMessage(mounted))
             } else {
                 val packBytes = withContext(Dispatchers.IO) { PreparedNotice.packBytes(File(port.dataPath)) }
-                actions.onToast(PreparedNotice.message(source.length(), packBytes))
+                // Fase 7: se pidió montar y el porter no pudo: el fallback
+                // clásico se dice en pantalla, no solo en el registro.
+                actions.onToast(
+                    if (askedMount) PreparedNotice.fallbackMessage(source.length(), packBytes)
+                    else PreparedNotice.message(source.length(), packBytes)
+                )
             }
         } else if (source != null && port.phase in setOf(
                 PortPhase.FAILED, PortPhase.CANCELLED, PortPhase.INTERRUPTED
             )
         ) {
             pendingSource = null
+            pendingMount = false
         }
     }
 
@@ -260,6 +272,7 @@ fun KyvrenRoot(
                 library.setConfig(file, cfg)
                 if (thenPlay) autoLaunchName = file.nameWithoutExtension
                 pendingSource = file
+                pendingMount = mountPath != null
                 actions.onStartPort(file, cfg)
             }
         }
@@ -268,6 +281,13 @@ fun KyvrenRoot(
     fun play(entry: GameEntry) {
         val pack = entry.pack
         if (pack != null && library.statusOf(entry) == GameStatus.DONE) {
+            // Fase 7: si un original montado se movió o se borró, no se
+            // lanza a un rom no encontrado: se dice qué falta y se ofrece
+            // reubicar o el paquete clásico. Guardados intactos.
+            if (MountLibrary.missingOrigins(pack.romfsMount) { File(it).isFile }.isNotEmpty()) {
+                preparedMountNotice = entry
+                return
+            }
             // Modo Montaje (Fase 5): capturas de shaders sin traducir se
             // traducen una vez con la preparación ligera (módulos en caché,
             // sin re-extraer) y quedan en la caché compartida; después entra
@@ -316,6 +336,15 @@ fun KyvrenRoot(
     // identidad real con el porter (NCA de control, sin extraer nada). El
     // resultado queda guardado en el store: al abrir no se re-escanea todo.
     fun scanMountFolder(folder: File) {
+        if (!folder.isDirectory) {
+            // Fase 7: la carpeta elegida ya no está (movida o borrada):
+            // la biblioteca guardada queda como estaba, no se vacía.
+            actions.onToast(
+                "Esa carpeta ya no está donde estaba: elegí otra en Configuración. " +
+                    "Tu biblioteca guardada queda como estaba."
+            )
+            return
+        }
         if (!actions.storageOk()) {
             actions.onToast("KYVREN necesita acceso a tus archivos para leer tu carpeta de juegos")
             actions.onAskStorage()
@@ -378,7 +407,12 @@ fun KyvrenRoot(
     // Reubicar un archivo movido o borrado: la entrada lo sigue y se
     // re-identifica ese archivo solo, sin re-escanear la carpeta entera.
     fun pickRelocate(entry: GameEntry) {
-        val oldPath = entry.mount?.mainFile?.path ?: return
+        // Fase 7: se reubica el archivo que falta (puede ser la
+        // actualización o un DLC), no siempre el principal.
+        val oldPath = entry.mount?.let { mount ->
+            MountLibrary.missingFiles(mount) { File(it).isFile }.firstOrNull()?.path
+                ?: mount.mainFile?.path
+        } ?: return
         pickerReq = PickerRequest(
             mode = PickerMode.FILE,
             extensions = GAME_FILE_EXTENSIONS,
@@ -397,6 +431,25 @@ fun KyvrenRoot(
                         }
                     }
                 }
+            },
+        )
+    }
+
+    // Fase 7: reubicar la base de un juego ya montado es re-prepararlo
+    // montado desde la ruta nueva; el sello de módulos en caché (Fase 5)
+    // reusa lo preparado si el archivo es el mismo y los guardados, por
+    // title ID, quedan intactos.
+    fun pickRelocatePrepared(entry: GameEntry) {
+        val origins = MountLibrary.mountOrigins(entry.pack?.romfsMount ?: "")
+        val basePath = origins.firstOrNull() ?: return
+        pickerReq = PickerRequest(
+            mode = PickerMode.FILE,
+            extensions = GAME_FILE_EXTENSIONS,
+            initial = File(basePath).parentFile ?: Environment.getExternalStorageDirectory(),
+            title = "Reubicar archivo",
+            onPicked = { file ->
+                actions.onToast("Archivo reubicado: preparo el montaje desde su nueva ruta")
+                prepare(file, thenPlay = true, mountPath = file.absolutePath)
             },
         )
     }
@@ -430,6 +483,7 @@ fun KyvrenRoot(
 
     BackHandler(enabled = pickerReq == null) {
         when {
+            preparedMountNotice != null -> preparedMountNotice = null
             mountNotice != null -> mountNotice = null
             detail != null -> detail = null
             confirmAdd != null -> confirmAdd = null
@@ -587,6 +641,28 @@ fun KyvrenRoot(
                 },
                 onShareLog = { shareLog(entry) },
                 onRelocate = { detail = null; pickRelocate(entry) },
+                onMountProblem = { detail = null; preparedMountNotice = entry },
+            )
+        }
+
+        // Fase 7: montado ya preparado con un original movido o borrado.
+        preparedMountNotice?.let { entry ->
+            val base = MountLibrary.mountOrigins(entry.pack?.romfsMount ?: "")
+                .firstOrNull()?.let { File(it) }?.takeIf { it.isFile }
+            KyvrenPreparedMountNotice(
+                entry = entry,
+                onClose = { preparedMountNotice = null },
+                onRelocate = { preparedMountNotice = null; pickRelocatePrepared(entry) },
+                onReprepareMounted = {
+                    preparedMountNotice = null
+                    if (base != null) prepare(base, thenPlay = true, mountPath = base.absolutePath)
+                    else actions.onToast("No encuentro el archivo base del juego")
+                },
+                onPrepareClassic = {
+                    preparedMountNotice = null
+                    if (base != null) prepare(base, thenPlay = true)
+                    else actions.onToast("No encuentro el archivo base del juego")
+                },
             )
         }
 
@@ -1163,6 +1239,12 @@ private fun KyvrenGames(
                                 Text(
                                     when {
                                         library.statusOf(entry) == GameStatus.DONE &&
+                                            entry.pack?.romfsMount?.takeIf { it.isNotBlank() }?.let { mount ->
+                                                MountLibrary.missingOrigins(mount) { File(it).isFile }
+                                                    .isNotEmpty()
+                                            } == true ->
+                                            "Archivo no encontrado"
+                                        library.statusOf(entry) == GameStatus.DONE &&
                                             entry.pack?.romfsMount?.isNotBlank() == true ->
                                             "Montado desde NSP"
                                         library.statusOf(entry) == GameStatus.DONE && entry.pack?.universal == true ->
@@ -1367,6 +1449,9 @@ private fun KyvrenSettings(
                 store.mountFolder.isBlank() ->
                     "Elegí la carpeta donde guardás tus juegos y KYVREN los conoce sin preparar nada: " +
                         "solo quedan las miniaturas en KYVREN."
+                !File(store.mountFolder).isDirectory ->
+                    "${store.mountFolder} ya no está donde estaba. Tu biblioteca guardada queda " +
+                        "como estaba: elegí la carpeta de nuevo para re-escanearla."
                 else -> "${store.mountFolder} · ${store.mountEntries.size} juegos listos para montar. " +
                     "El escaneo queda guardado; re-escaneá cuando agregues juegos."
             },
@@ -1791,9 +1876,14 @@ private fun KyvrenDetail(
     onRebuild: () -> Unit,
     onShareLog: () -> Unit,
     onRelocate: () -> Unit,
+    onMountProblem: () -> Unit,
 ) {
     val done = library.statusOf(entry) == GameStatus.DONE
     val mount = entry.mount
+    // Fase 7: orígenes montados que ya no están (original movido/borrado).
+    val missingOrigins = MountLibrary.missingOrigins(entry.pack?.romfsMount ?: "") {
+        File(it).isFile
+    }
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
         contentAlignment = Alignment.Center,
@@ -1822,6 +1912,8 @@ private fun KyvrenDetail(
                 Text(
                     buildString {
                         when {
+                            done && missingOrigins.isNotEmpty() ->
+                                append("Montado desde NSP · archivo no encontrado")
                             done && entry.pack?.romfsMount?.isNotBlank() == true ->
                                 append("Montado desde NSP")
                             done -> append("Listo para jugar")
@@ -1855,7 +1947,10 @@ private fun KyvrenDetail(
                         maxLines = 3, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        if (origins.size <= 1) {
+                        if (missingOrigins.isNotEmpty()) {
+                            "Ya no está: " + missingOrigins.joinToString(", ") { File(it).name } +
+                                ". Reubicalo o prepará el paquete clásico; tus guardados quedan."
+                        } else if (origins.size <= 1) {
                             "No borres ni muevas ese archivo: el juego se lee de ahí."
                         } else {
                             "No borres ni muevas ninguno de esos archivos: el juego se lee de ahí."
@@ -1902,6 +1997,9 @@ private fun KyvrenDetail(
                     }
                     if (mount != null && mountMissing) {
                         KyvrenChip("Reubicar archivo", false) { onRelocate() }
+                    }
+                    if (done && missingOrigins.isNotEmpty()) {
+                        KyvrenChip("Reubicar archivo", false) { onMountProblem() }
                     }
                     if (mount == null && entry.source != null) {
                         KyvrenChip("Rehacer paquete", false) { onRebuild() }
@@ -1950,8 +2048,21 @@ private fun KyvrenMountNotice(
         ) {
             Text(entry.label, color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
+            val missingNames = mount?.let {
+                MountLibrary.missingFiles(it) { path -> File(path).isFile }
+            }.orEmpty().joinToString(", ") { it.fileName }
+            val baseThere = mount?.baseFile?.path?.let { File(it).isFile } == true
             Text(
                 when {
+                    mountMissing && missingNames.isNotEmpty() ->
+                        "Ya no está donde estaba: $missingNames. Reubicalo y la entrada lo sigue " +
+                            "sin perder su nombre ni su icono" +
+                            if (baseThere) {
+                                ", o prepará el paquete clásico desde el juego base y jugá " +
+                                    "desde la extracción."
+                            } else {
+                                "."
+                            }
                     mountMissing ->
                         "Este archivo ya no está donde estaba. Reubicalo y la entrada lo sigue " +
                             "sin perder su nombre ni su icono."
@@ -1972,6 +2083,17 @@ private fun KyvrenMountNotice(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (mountMissing) {
                     KyvrenRedButton("Reubicar archivo", Icons.Filled.Folder) { onRelocate() }
+                    if (baseThere) {
+                        // Fase 7: fallback clásico visible, con el motivo arriba.
+                        Text(
+                            "Paquete clásico",
+                            color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xFF23232B))
+                                .clickable { onPrepare(true) }
+                                .padding(horizontal = 20.dp, vertical = 13.dp),
+                        )
+                    }
                 } else if (mount?.hasBase == true) {
                     KyvrenRedButton("Preparar y jugar", Icons.Filled.PlayArrow) { onPrepare(true) }
                     Text(
@@ -1981,6 +2103,79 @@ private fun KyvrenMountNotice(
                             .clickable { onPrepare(false) }
                             .padding(horizontal = 20.dp, vertical = 13.dp),
                     )
+                }
+                Text(
+                    "Cerrar",
+                    color = KyvMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .clickable { onClose() }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Fase 7: un juego ya montado cuyo archivo original (base, actualización o
+ * DLC) se movió o se borró. No se lanza a un rom no encontrado: se nombra
+ * lo que falta y se ofrece reubicar la base (re-preparar montado desde la
+ * ruta nueva) o, si la base sigue ahí, re-preparar el montaje o el paquete
+ * clásico. Los guardados, por title ID, no se tocan en ningún camino.
+ */
+@Composable
+private fun KyvrenPreparedMountNotice(
+    entry: GameEntry,
+    onClose: () -> Unit,
+    onRelocate: () -> Unit,
+    onReprepareMounted: () -> Unit,
+    onPrepareClassic: () -> Unit,
+) {
+    val origins = MountLibrary.mountOrigins(entry.pack?.romfsMount ?: "")
+    val missing = MountLibrary.missingOrigins(entry.pack?.romfsMount ?: "") { File(it).isFile }
+    val baseThere = origins.firstOrNull()?.let { File(it).isFile } == true
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.width(560.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(28.dp),
+        ) {
+            Text(entry.label, color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Este juego se lee de su archivo original y ya no está donde estaba: " +
+                    missing.joinToString(", ") { File(it).name } + ". " +
+                    if (baseThere) {
+                        "Si volviste a ponerlo en tu carpeta, re-prepará el montaje; " +
+                            "si no, prepará el paquete clásico desde el juego base y jugá " +
+                            "desde la extracción. Tus guardados quedan intactos."
+                    } else {
+                        "Reubicalo y KYVREN prepara el montaje desde su nueva ruta, " +
+                            "reusando los módulos en caché. Tus guardados quedan intactos."
+                    },
+                color = KyvMuted, fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(24.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (baseThere) {
+                    KyvrenRedButton("Re-preparar montado", Icons.Filled.Refresh) {
+                        onReprepareMounted()
+                    }
+                    Text(
+                        "Paquete clásico",
+                        color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xFF23232B))
+                            .clickable { onPrepareClassic() }
+                            .padding(horizontal = 20.dp, vertical = 13.dp),
+                    )
+                } else {
+                    KyvrenRedButton("Reubicar archivo", Icons.Filled.Folder) { onRelocate() }
                 }
                 Text(
                     "Cerrar",
