@@ -324,14 +324,85 @@ Límites honestos y guion de teléfono (Edward, Nova 10):
   bajar solo sería adivinar. Queda para cuando el summary traiga corridas
   reales que lo respalden.
 
-### Fase 2 — Universal aprende de perfiles
+### Fase 2 — Universal aprende de perfiles (esta entrega)
 
-- `DM_UNIVERSAL_LEARN` (registrado en `settings.tsv`): lo que un perfil
-  medido sabe de un juego se destila a ajustes universales con precedencia
-  usuario > excepción > perfil > default, parches por
-  `nxnative/dm/tools/patch_nso.py` y huella en `mount-cache.json` para que
-  un aprendizaje viejo no sobreviva a un dump nuevo. Tope de excepciones
-  intacto: aprender no es inflar la lista.
+Correcciones a lo que el prompt suponía, verificadas contra el código vivo:
+
+- Los parches de código no necesitaban un camino nuevo de inyección:
+  `patch_nso.py` ya carga todos los `dm/games/*/patches.py` y aplica
+  CUTS/STUBS/FRAME_STEP por build ID y MATCH_CUTS/MATCH_STUBS/
+  MATCH_FRAME_STEP del perfil que `DM_GAME` nombra. En un checkout de
+  escritorio la ruta universal ya los recibía solos, sin interruptor ni
+  registro; en el teléfono no, porque la app no lleva perfiles y
+  `sync_profile` (copiar el perfil importado a `dm/games`) solo corría en
+  la ruta clásica. Lo nuevo es decidir, copiar, registrar y poder apagar.
+- Los parches de SDK y de motor (`sdk_patches.py`, `engine_patches.py`) ya
+  eran universales y lo siguen siendo también con el aprendizaje apagado:
+  son arreglos de la capa, no del perfil.
+- `fps_target` del perfil no viajaba: el scratch universal no lo declara y
+  la Fase 1 iba directo al warehouse. Ahora el cap del perfil manda sobre
+  el warehouse como en la ruta clásica, y sin lift viaja en `game.cfg`.
+
+Qué se construyó:
+
+- `porter/universal_learn.py` (puro, testeado): carga el perfil del árbol
+  o de la capa importada solo si un build registrado coincide con un módulo
+  presente o trae reglas MATCH_* (el matcher verifica huellas); cuenta los
+  parches por build presente + reglas MATCH sin ejecutar el `patches.py`;
+  destila filas `env` de `android.tsv`, constantes de comportamiento de
+  `game.tsv` (las mismas claves que una excepción cfg; identidad, módulos
+  y memoria no se aprenden, se deducen) y `online_sdk` como ajustes
+  `source='profile'`.
+- Precedencia usuario > excepción > perfil > default sin código paralelo:
+  lo aprendido entra primero en `universal_adjustments` y la excepción de
+  una línea y la recuperación van después y ganan en `apply_adjustments`;
+  el usuario gana por `fps_target` del pack, el lift de la Fase 1 y
+  `--no-universal-learn` / `universal_learn=0` en `settings.txt` del pack
+  (se escribe de vuelta al repreparar, como `fps_target`). Tests de
+  precedencia en `tests/test_universal_learn.py`.
+- `DM_UNIVERSAL_LEARN` (bool, default 1, scope porter, registrado en
+  `settings.tsv`): viaja en `env.txt` solo cuando hay perfil que enseñar
+  (sin perfil el pack no cambia), la preparación lo pasa al rewriter y el
+  host lo nombra en el registro (`dm_game_cfg.c`). Con `=0`, `patch_nso.py`
+  salta los parches del perfil seleccionado aunque el árbol los tenga, y
+  la clave de reuso del rewrite lo incluye: apagarlo reescribe de verdad.
+  Apagarlo en `env.txt` a mano vale desde la próxima preparación, no
+  desparcha los módulos ya escritos.
+- El registro de preparación dice en español claro: «universal: aprendí
+  del perfil X (título): N parches (A por build, B por función), M
+  ajustes», o por qué no aprendió. Cada ajuste aprendido también queda
+  como nota en `game.cfg`, como las excepciones.
+- Modo Montaje: el sello `mount-cache.json` guarda `learn_fingerprint`
+  (huella de `game.tsv` + `android.tsv` + `patches.py`, convive con
+  `fps_build`/`fps_cuts`); si difiere de la de hoy —perfil cambiado, recién
+  aprendido o apagado— la preparación montada es completa una vez. Un
+  sello anterior sin la clave vale como «sin aprendizaje». Test de
+  invalidación en `tests/test_universal_learn.py`. De paso, la clave de
+  reuso del rewrite ahora incluye `engine_patches.py` y el `patches.py`
+  del perfil seleccionado (antes un cambio solo-MATCH reusaba módulos
+  viejos).
+- Juego sin perfil, ruta clásica y montaje sin perfil: intactos. Tope de
+  excepciones intacto: aprender no es inflar la lista, y las 5 líneas
+  actuales siguen ganando sobre el perfil cuando coinciden.
+
+Límites honestos y guion de teléfono (Edward, Nova 10):
+
+- Nada de esto ha corrido en el teléfono. No hay interruptor en la
+  interfaz de KYVREN todavía: el OFF por juego es `universal_learn=0` en
+  `settings.txt` del pack o `--no-universal-learn` en la preparación.
+- El conteo «N parches» es lo registrado para los builds presentes más las
+  reglas MATCH que el matcher intentará; cuántas calzaron lo dice el
+  registro del rewrite (`<módulo>.match.tsv` / `cuts.tsv`), no este número.
+- Guion: (1) preparar en universal un juego con perfil importado que en
+  universal puro fallaba o iba peor, y confirmar en el registro de
+  preparación la línea «aprendí del perfil …: N parches»; (2) jugar y
+  mirar el `run-summary.json` y el log (`game.cfg: universal learn on`);
+  (3) poner `universal_learn=0`, repreparar y confirmar «no aprendo del
+  perfil …» y que el juego vuelve al comportamiento universal puro;
+  (4) en Modo Montaje, cambiar el perfil importado y confirmar que la
+  siguiente preparación es completa una vez y después vuelve a ligera.
+  Recién con una corrida así (fallaba en universal puro, arranca con learn
+  ON) se escribe cualquier fila de `universal_compat.tsv`.
 
 ### Fase 3 — Prewarm, Modo Turbo, caché de montaje adaptativa
 
