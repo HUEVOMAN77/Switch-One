@@ -53,6 +53,14 @@ aviso de no borrar ni mover ese archivo. Un juego con actualización todavía se
 paquete clásico (el overlay es una fase posterior) y KYVREN lo dice en pantalla. Ver
 `docs/MOUNT_MODE.md` para los límites honestos: nada de esto corrió aún en un teléfono.
 
+Modo Montaje, Fase 5: tras preparar un juego montado, el RomFS extraído se borra y quedan
+solo los módulos en caché, la configuración y las cachés de shaders/texturas. En
+Configuración, «Caché de montaje» muestra cuánto ocupa todo eso y permite limpiarlo (en
+GPU sin BC, como Mali, las texturas transcodificadas viven en disco y la caché puede
+crecer; en Adreno con BC no se transcodifica nada). Si jugando se capturaron shaders
+nuevos, tocar Jugar los traduce una vez con la preparación ligera y después entra; sin
+capturas, el segundo arranque es directo, sin re-preparar.
+
 ## Compilar
 
 ```bash

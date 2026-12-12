@@ -394,3 +394,53 @@ se traducen (con el paquete de shaders cacheado) y alimentan la caché
 compartida por hash que ya existe. En KYVREN, tocar Jugar en un paquete
 montado con capturas pendientes dispara esa preparación ligera una vez y
 después entra; sin capturas, el segundo arranque no prepara nada.
+
+### Lo que quedó hecho
+
+- **Porter** (`porter/mount_cache.py` + `phone_port.py`): tras una
+  preparación montada exitosa en modo app universal, el RomFS extraído se
+  poda (con su copia zstd si una preparación clásica la había dejado) y
+  queda el sello `mount-cache.json` (huella del dump por tamaño+mtime,
+  versión, módulos, NRO, gráficos, nombre/versión/idiomas). El paquete ya
+  no lleva fila `DM_ROMFS` de fallback. Una preparación posterior con el
+  mismo dump reusa módulos, veredicto de gráficos, rewrite y paquete de
+  shaders sin extraer ni caminar el RomFS, y el chequeo de espacio ya no
+  exige el tamaño del juego (1 GB de margen). Si el dump cambió o falta
+  una pieza de la caché, la preparación completa vuelve, extracción
+  incluida: el sello solo ahorra trabajo, nunca decide corrección. El
+  survey se sigue repitiendo (solo módulos + manifiesto, sin archivos del
+  RomFS) para que `game.cfg` salga fresco. DLC sigue en su carpeta `aoc/`
+  y sysdata en la suya hasta el overlay de la Fase 6.
+- **Shaders solo-caché**: el bundle y la caché compartida por hash ya
+  existían; lo nuevo es que las capturas en primer uso alimentan el
+  próximo arranque sin preparación manual — KYVREN detecta capturas más
+  nuevas que el bundle al tocar Jugar, hace la preparación ligera una vez
+  (traduce con el paquete de shaders cacheado y publica en la caché
+  compartida) y entra. Traducir en la misma sesión no es viable: el
+  traductor es un programa .NET del porter y el host no tiene runtime
+  .NET (ya documentado en `porter/universal.py`). Sin capturas, el
+  segundo arranque no prepara ni retraduce nada.
+- **KYVREN** (`domain/MountCache.kt` + Configuración): tarjeta «Caché de
+  montaje» con tamaño total y desglose (módulos, shaders compartidos,
+  capturas, texturas transcodificadas, miniaturas) y botón de limpiar
+  con confirmación de dos toques. La tarjeta dice honestamente que en
+  GPU sin BC (Mali) la caché de texturas transcodificadas vive en disco
+  y puede crecer, y que en Adreno con BC (el Nova 10) no se
+  transcodifica nada. Limpiar solo borra carpetas de caché por nombre
+  conocido de juegos montados: nunca el paquete, los guardados, el dump
+  ni la extracción de un juego clásico.
+- **Límites honestos**: la primera preparación todavía extrae una vez y
+  el split de shaders camina archivos reales (descubrir shaders leyendo
+  del montaje en Python queda para la Fase 6, junto al overlay
+  base+actualización/DLC). Sin carpeta fallback, un dump que no se puede
+  montar deja `rom` en no encontrado con el motivo en el registro; la
+  salida es re-preparar. La huella del dump es tamaño+mtime, no hash del
+  archivo entero. Nada corrió en un teléfono: porter con tests de
+  sello/poda/paquete, Kotlin y el APK sin compilar aquí (sin JDK/NDK),
+  para Manus/CI y la prueba real en el Nova 10 con un juego base sin
+  update. `porter/universal_compat.tsv` sigue sin filas de montaje.
+- **Sigue**: Fase 6 (overlay update/DLC BKTR + índice fusionado, y
+  descubrimiento de shaders leyendo del montaje para que ni la primera
+  preparación extraiga el RomFS) y Fase 7 (producto: compatibilidad
+  honesta por modo en `universal_compat.tsv` y release solo tras un
+  juego real montado en el teléfono).
