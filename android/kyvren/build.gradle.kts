@@ -2,7 +2,8 @@
 // consola moderna negra y roja. Es un módulo hermano de :app (Switch One): comparte su código
 // fuente entero (mismo namespace com.nx.android, para que R, BuildConfig, Hilt y los símbolos JNI
 // del host funcionen sin tocar nada) y se separa en lo que la hace otra app: applicationId
-// propio, firma propia, nombre e icono propios (res/ de este módulo, primero en el sourceSet) y
+// propio, firma propia, nombre e icono propios (res/ de este módulo; AGP 9 rechaza recursos
+// duplicados entre los dos res del sourceSet, así que cada recurso vive en uno solo) y
 // APP_IDENTITY="kyvren", que es lo que MainActivity lee para montar la interfaz KYVREN en vez de
 // la de Switch One. El entorno que descarga es el mismo de los releases del proyecto
 // (environment.json + las tres partes): su filesDir es otro sandbox, así que baja y desempaqueta
@@ -108,8 +109,11 @@ android {
     sourceSets {
         getByName("main") {
             // El código compartido con Switch One (:app): una sola fuente de verdad para el motor,
-            // el porter, el entorno y el lanzamiento. Lo propio de KYVREN (nombre, icono) va en
-            // este módulo y su res va primero: en un conflicto de recursos gana el primero.
+            // el porter, el entorno y el lanzamiento. Lo propio de KYVREN (icono) va en este
+            // módulo; el nombre vive una sola vez en el res compartido. AGP 9 rechaza recursos
+            // duplicados entre los dos res (packageReleaseResources: Duplicate resources), así
+            // que ningún tipo+nombre+calificador puede existir en ambos: el arte de icono de
+            // Switch One se borró del res compartido en esta rama.
             java.srcDirs("src/main/java", "../app/src/main/java")
             res.srcDirs("src/main/res", "../app/src/main/res")
             assets.srcDirs("src/main/assets", "../app/src/main/assets")

@@ -17,7 +17,9 @@ todos los juegos), el entorno descargable y el lanzamiento en el proceso `:play`
 Lo que la hace otra app:
 
 - `applicationId`, firma (variables `KYVREN_KEYSTORE*`, secreto `KYVREN_KEYSTORE_B64` en CI),
-  nombre e icono propios (el `res/` del módulo va primero y gana en los conflictos).
+  nombre e icono propios (cada recurso vive en un solo `res/`: AGP 9 rechaza duplicados
+  entre el `res/` del módulo y el compartido, así que el arte de icono de Switch One no
+  está en esta rama).
 - `BuildConfig.APP_IDENTITY = "kyvren"`: `MainActivity` monta `feature/kyvren/KyvrenRoot`
   (tablero de consola) en vez de la interfaz de Switch One, y no chequea actualizaciones de
   Switch One ni refresca el asistente.
