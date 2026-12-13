@@ -253,7 +253,7 @@ class Options(pipeline.Options):
     romfs_zstd: bool = None            # pack the RomFS with zstd (porter/romfs_pack.py): None = the route's default (on for the universal route, the profile's android.tsv romfs row otherwise); True/False is the player's explicit choice and always wins
     mount_romfs: str = ''              # Modo Montaje Fases 4-6: the original base dump the host mounts rom from (DM_ROMFS_MOUNT + DM_MOUNT_KEYS in the pack's env.txt; Fase 6 adds the newest update and the DLC dumps of the same family to that list, the update's BKTR overlay over the base and DLC by aoc index); '' = the classic extracted folder. The first preparation still extracts once (modules, shaders, game.cfg come from it), then the extracted RomFS (and the extracted DLC, when mounted) is pruned and only the modules stay in cache (porter/mount_cache.py): no zstd RomFS copy, no RomFS in the pack, no extracted fallback folder
     mount_keep_extracted: bool = False # Modo Montaje polish: with mount_romfs, keep the extracted RomFS + zstd copy as the visible classic fallback (DM_ROMFS in env.txt) instead of pruning at pack time; the app offers deleting it only after the mount is verified in play (the host mount check's OK marker) and the player taps delete. Converting a prepared classic pack must not destroy the only working copy before the host reader has proven it mounts. Mounted DLC still prunes (read from its dumps)
-    romfs_container: bool = None       # contenedor NXZR verificado (KYVREN 1.3, porter/stream_pack.py): el RomFS extraído se empaqueta en streaming, archivo por archivo y verificado por hash, a un árbol NXZR + manifiesto reanudable, y el paquete lo lee con DM_ROMFS=<árbol> + DM_ROMFS_ZSTD=1, sin NCA ni BKTR en runtime. None = el default de la ruta (universal: sí; perfil clásico: no, su preparación queda como estaba); True = pedirlo por nombre; False = clásico explícito (--romfs-classic), que siempre gana. Si el packer no está, no hay zstd o empaquetar/verificar falla, la preparación cae al clásico intacto (extraído o romfs_zstd de siempre) y el motivo se dice en español: nunca rompe una preparación que hoy funciona
+    romfs_container: bool = None       # contenedor NXZR verificado (KYVREN 1.3, porter/stream_pack.py): el RomFS extraído se empaqueta en streaming, archivo por archivo y verificado por hash, a un árbol NXZR + manifiesto reanudable, y el paquete lo lee con DM_ROMFS=<árbol> + DM_ROMFS_ZSTD=1, sin NCA ni BKTR en runtime. None = el default de la ruta (universal: sí; perfil clásico: no, su preparación queda como estaba); True = pedirlo por nombre; False = clásico explícito (--romfs-classic), que siempre gana. Sin packer, sin zstd o sin RomFS extraído, la preparación cae al clásico intacto (extraído o romfs_zstd de siempre) y el motivo se dice en español; si empaquetar/verificar falla tras un reintento reanudando desde el journal, la preparación se detiene con el motivo y la próxima reanuda (con delete_raw no se sigue por un clásico al que ya le faltan crudos comprometidos)
     romfs_kvpk: bool = False           # legado oculto, ya no es método ni default (el default es el contenedor NXZR): paquete comprimido propio KVPK (porter/kvpk_pack.py, docs/PAQUETE_COMPRIMIDO.md): tras la preparación clásica, el RomFS extraído se empaqueta en romfs.kvpk dentro de la carpeta del paquete, se verifica byte a byte contra el original y solo con ese OK se poda la extracción (y su copia romfs_zstd); env.txt lleva DM_ROMFS_KVPK=<ruta> y nunca DM_ROMFS_MOUNT (si también se pidió montaje, KVPK gana: el montaje desde el dump falló 5 veces en real y se abandona como ahorro). Sin zstd, sin RomFS o si empaquetar/verificar falla, el paquete clásico queda intacto y el motivo se dice. Guardados, módulos, shaders y DLC no se tocan
     fps_auto: bool = None              # Sistema Dual Fase 1: the automatic FPSLocker lift on the universal route (porter/fps_auto.py): None = automatic there, True = the player asked, False = the player said no and it always wins; the pack's own fps_target=0/30 also wins over the automatic choice
     universal_learn: bool = None       # Sistema Dual Fase 2: learn from a tested profile on the universal route (porter/universal_learn.py): None = on when a profile for this title+build exists, False = the player said no and it always wins (universal_learn=0 in the pack's settings.txt says the same per game)
@@ -394,6 +394,16 @@ class PhonePort(pipeline.Port):
         self.patched = self.dmsv = self.so = self.data_path = None
         self.profile_h, self.synced_profile = None, None
         self.romfs_container_stats = None   # el contenedor NXZR de data(), cuando se hizo
+        # El resto del estado que otros métodos asignan antes de leerlo,
+        # también desde el nacimiento (misma clase de fallo que app_name):
+        # ningún lector temprano llega a un atributo que todavía no existe.
+        self.apk_path, self.driver_system = None, False
+        self.oodle_run, self.oodle_local, self.oodle_where = None, False, ''
+        self.oodle_adb, self.oodle_host_path = None, None
+        self.universal_recovery_file, self.universal_recovery_seen = None, set()
+        self.universal_graphics, self.universal_heap_api, self.universal_user_fp = None, False, ''
+        self.learn_choice, self.learn_stamp_fp = None, ''
+        self.fps_build, self.fps_cuts = '', False
 
     def shown_name(self):
         """El nombre para decir en el registro, en cualquier etapa: el
@@ -416,7 +426,7 @@ class PhonePort(pipeline.Port):
         NCA/BKTR—. El KVPK legado ya no es camino: Edward lo descartó, así
         que un --romfs-kvpk de una app vieja se redirige al contenedor (el
         código KVPK queda en data() por compatibilidad, inalcanzable por
-        opciones; si el contenedor falla, se cae al clásico, no al KVPK)."""
+        opciones; si el contenedor no puede empezar (sin packer, sin zstd o sin RomFS) se cae al clásico, no al KVPK, y si empaquetar falla tras el reintento la preparación se detiene y reanuda la próxima)."""
         o = self.o
         explicit = getattr(o, 'romfs_container', None)
         if explicit is False: return False
@@ -433,8 +443,10 @@ class PhonePort(pipeline.Port):
 
     def pack_container(self, romfs_src):
         """El punto de conexión con el packer streaming (Fase 3): una sola
-        llamada, import perezoso, y cualquier fallo devuelve None para que
-        data() siga por el clásico intacto diciendo el motivo.
+        llamada, import perezoso. Sin packer, sin zstd o sin RomFS extraído
+        devuelve None para que data() siga por el clásico intacto diciendo
+        el motivo; un fallo empaquetando se reintenta una vez reanudando y,
+        si persiste, levanta RuntimeError (ver abajo).
 
         Firma de porter/stream_pack.py (Fases 1-2; si cambia, este es el
         único sitio que hay que tocar):
@@ -751,11 +763,11 @@ class PhonePort(pipeline.Port):
         if self.container_wanted() and getattr(self, 'aw', None) and getattr(self, 'pkg_ver', ''):
             # Contenedor NXZR: las filas que data() va a escribir, chequeadas
             # ya (DM_ROMFS y DM_ROMFS_ZSTD ya están en settings.tsv, alcance
-            # porter: no hace falta ningún DM_* nuevo). Si empaquetar falla y
-            # se cae al clásico, el env.txt final es el clásico; esto solo
-            # valida las filas temprano, como las demás.
+            # porter: no hace falta ningún DM_* nuevo). Si el contenedor no
+            # puede empezar y se cae al clásico, el env.txt final es el
+            # clásico; esto solo valida las filas temprano, como las demás.
             rows += [f'DM_ROMFS={self.container_tree()}', 'DM_ROMFS_ZSTD=1']
-        elif getattr(self.o, 'romfs_kvpk', False):
+        elif getattr(self.o, 'romfs_kvpk', False) and not self.container_wanted():
             rows.append(f'DM_ROMFS_KVPK={self.data_dir() / "romfs.kvpk"}')   # KVPK legado: checked early like every other env row; and no DM_ROMFS_MOUNT beside it
         elif mount_dumps: rows += [f'DM_ROMFS_MOUNT={mount_env_value(mount_dumps)}', f'DM_MOUNT_KEYS={self.o.keys}']   # Modo Montaje: checked early like every other env row
         if getattr(self.o, 'universal', False): rows += self.universal_env()   # Fase 4 movie fast path + Fase 5 exception/recovery rows
@@ -1688,6 +1700,8 @@ class PhonePort(pipeline.Port):
         g = getattr(self, 'g', None)
         if g is None or not hasattr(self, 'universal_adjustments'):
             return
+        if getattr(self, 'universal_recovery_file', None) is None:
+            return   # universal_adjustments_load() todavía no corrió: nada que recuperar
         try:
             raw = (self.data_dir() / 'log.txt').read_bytes()
         except OSError:
@@ -1996,8 +2010,10 @@ class PhonePort(pipeline.Port):
         # streaming (pack_container, la única llamada a
         # porter/stream_pack.py, delete_raw=True) y el paquete lee el
         # árbol con DM_ROMFS + DM_ROMFS_ZSTD=1: cero NCA y cero BKTR en
-        # runtime. Si algo falla, mount_dumps y el clásico de abajo quedan
-        # exactamente como estaban.
+        # runtime. Si el contenedor no puede empezar (pack_container
+        # devuelve None), mount_dumps y el clásico de abajo quedan
+        # exactamente como estaban; si empaquetar falla tras el reintento,
+        # pack_container levanta y la preparación se detiene para reanudar.
         container_stats = None
         if self.container_wanted() and not kvpk_staged:
             container_stats = self.pack_container(romfs)

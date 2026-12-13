@@ -188,11 +188,13 @@ class CliVisible(unittest.TestCase):
 
 class DataIntegracion(unittest.TestCase):
     """data() entero, con el packer falso: el paquete que sale es el del
-    contenedor, y si el packer falla sale el clásico de siempre."""
+    contenedor; sin packer sale el clásico de siempre, y si empaquetar
+    falla tras el reintento la preparación se detiene (con delete_raw no
+    se sigue por un clásico al que ya le faltan crudos comprometidos)."""
     def port_para_data(self, t):
         t = Path(t)
         port = make_port(t, app=True, universal=True, keys=t / 'prod.keys', out=t)
-        port.g = SimpleNamespace(id='0100000000AAA000', get=lambda k, d=None: d)
+        port.g = SimpleNamespace(id='0100000000AAA000', title_id='0100000000AAA000', get=lambda k, d=None: d)
         port.ap = SimpleNamespace(env=[], settings={}, name='Juego', id=port.g.id,
                                   package='org.nx2a.test', requires=[], romfs_zstd=False)
         port.app_name = 'Juego'; port.package = 'org.nx2a.test'; port.pkg_ver = 'v196608'
@@ -241,22 +243,29 @@ class DataIntegracion(unittest.TestCase):
             self.assertTrue((port.game / 'RomFS/a.bin').is_file())   # clásico intacto como respaldo
             self.assertTrue((port.container_tree() / 'a.bin').is_file())
 
-    def test_contenedor_falla_y_sale_el_clasico(self):
+    def test_sin_packer_sale_el_clasico(self):
         with tempfile.TemporaryDirectory() as t:
             port = self.port_para_data(t)
-            def pack(src, dst, *, delete_raw=False, progress=None):
-                raise ValueError('no cierra')
             def pack_tree(src, dst, jobs=8, progress=None):
                 dst.mkdir(parents=True, exist_ok=True); (dst / 'a.bin').write_bytes(b'NXZR....')
                 return 1, 1, 500, 8
             with mock.patch.object(phone_port.romfs_pack, 'pack_tree', side_effect=pack_tree), \
                  mock.patch.object(phone_port.romfs_pack, 'zstd_mod', return_value=object()):
-                dst = self.correr_data(port, types.SimpleNamespace(pack_stream_tree=pack))
+                dst = self.correr_data(port, None)   # sin packer: pack_container devuelve None
             env = (dst / 'env.txt').read_text(encoding='utf-8')
             self.assertIn(f"DM_ROMFS={port.aw / 'romfs_zstd' / 'v196608'}", env)   # el clásico de siempre
             man = json.loads((dst / datapack.MANIFEST).read_text(encoding='utf-8'))
             self.assertNotIn('romfs_container', man)
             self.assertTrue((port.game / 'RomFS/a.bin').is_file())   # extracción intacta
+
+    def test_contenedor_falla_y_la_preparacion_se_detiene(self):
+        with tempfile.TemporaryDirectory() as t:
+            port = self.port_para_data(t)
+            def pack(src, dst, *, delete_raw=False, progress=None):
+                raise ValueError('no cierra')
+            with self.assertRaises(RuntimeError):
+                self.correr_data(port, types.SimpleNamespace(pack_stream_tree=pack))
+            self.assertTrue((port.game / 'RomFS/a.bin').is_file())   # extracción intacta: la próxima reanuda
 
 
 if __name__ == '__main__':
