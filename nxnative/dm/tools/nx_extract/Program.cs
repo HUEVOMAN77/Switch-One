@@ -384,7 +384,7 @@ static class P {
             if (cp != null && File.Exists(cp) && new FileInfo(cp).Length == e.Size && Same(f.Get, cp, e.Size, buf, cb)) {
                 if (File.Exists(op)) File.Delete(op);
                 try { if (clonefile(cp, op, 0) != 0) throw new IOException($"clonefile {cp} → {op} failed: errno {Marshal.GetLastWin32Error()}"); }
-                catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException) { File.Copy(cp, op); }   // clonefile es de macOS (APFS); en Linux/Windows, copia común
+                catch (Exception cloneEx) when (cloneEx is DllNotFoundException || cloneEx is EntryPointNotFoundException) { File.Copy(cp, op); }   // clonefile es de macOS (APFS); en Linux/Windows, copia común
                 cloned++; continue;
             }
             try { Write(f.Get, op, e.Size, buf); }
