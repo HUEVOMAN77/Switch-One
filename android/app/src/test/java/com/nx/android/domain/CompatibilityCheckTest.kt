@@ -1,6 +1,6 @@
 package com.nx.android.domain
 
-import com.nx.android.data.library.GameProfile
+import com.nx.android.domain.GameProfile
 import com.nx.android.domain.CompatibilityCheck.DeviceCaps
 import com.nx.android.domain.CompatibilityCheck.Reason
 import com.nx.android.domain.CompatibilityCheck.Verdict

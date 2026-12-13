@@ -1,6 +1,6 @@
 package com.nx.android.domain
 
-import com.nx.android.data.library.GameProfile
+import com.nx.android.domain.GameProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

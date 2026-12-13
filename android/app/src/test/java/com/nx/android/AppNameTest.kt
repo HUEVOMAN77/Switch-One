@@ -18,8 +18,9 @@ class AppNameTest {
     private fun module(): File {
         var d = File(".").absoluteFile
         while (true) {
-            if (File(d, "src/main/res/values/strings.xml").isFile) return d
             if (File(d, "app/src/main/res/values/strings.xml").isFile) return File(d, "app")
+            if (File(d, "../app/src/main/res/values/strings.xml").isFile) return File(d, "../app")
+            if (File(d, "src/main/res/values/strings.xml").isFile) return d
             d = d.parentFile ?: throw IllegalStateException("the app's resources are not found from ${File(".").absolutePath}")
         }
     }
@@ -36,7 +37,7 @@ class AppNameTest {
 
     @Test
     fun theAppHasOneName() {
-        assertEquals("Switch One", string(res("values/strings.xml"), "app_name"))
+        assertEquals("KYVREN", string(res("values/strings.xml"), "app_name"))
     }
 
     @Test

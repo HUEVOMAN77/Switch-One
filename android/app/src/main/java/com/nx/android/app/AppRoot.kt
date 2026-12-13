@@ -44,7 +44,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -388,6 +387,7 @@ fun AppRoot(
                         error = envBuild.error,
                         onRetry = { envBuild.retry() },
                         phase = envBuild.phase,
+                        onClose = { envBuild.dismissError() },
                     )
                 }
                 // 环境检查清单：顶栏胶囊点开的，盖住整屏

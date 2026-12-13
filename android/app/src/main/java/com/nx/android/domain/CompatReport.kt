@@ -186,7 +186,7 @@ data class CompatReportRecord(
 )
 
 /** El informe de UNA prueba (Fase 5): el mismo formato para los tres preajustes. */
-data class CompatReportTest(
+data class CompatReportTrial(
     val presetLabel: String,
     val outcomeLabel: String,
     val stageLabel: String,
@@ -286,7 +286,7 @@ data class CompatReportInput(
     val profile: CompatReportProfile? = null,
     val boot: CompatReportBoot? = null,
     val record: CompatReportRecord? = null,
-    val tests: List<CompatReportTest> = emptyList(),
+    val tests: List<CompatReportTrial> = emptyList(),
     val cache: CompatReportCache? = null,
     val memory: CompatReportMemory? = null,
     val mods: CompatReportMods? = null,

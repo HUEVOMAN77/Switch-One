@@ -55,9 +55,14 @@ object SaveShare {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
     /** the share of one text file (a game's log): a file as well, so a long log arrives whole */
-    fun textIntent(context: Context, file: File): Intent =
-        Intent(Intent.ACTION_SEND)
-            .setType("text/plain")
-            .putExtra(Intent.EXTRA_STREAM, uri(context, file))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    fun textIntent(context: Context, file: File): Intent {
+        val uri = uri(context, file)
+        // Same ClipData grant as intent(): EMUI's chooser honours the clip.
+        return Intent(Intent.ACTION_SEND).apply {
+            setType("text/plain")
+            putExtra(Intent.EXTRA_STREAM, uri)
+            setClipData(ClipData.newRawUri(file.name, uri))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
 }

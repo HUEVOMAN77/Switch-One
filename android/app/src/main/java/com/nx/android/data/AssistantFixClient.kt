@@ -61,7 +61,8 @@ class AssistantFixClient @Inject constructor(
      */
     fun ask(system: String, user: String): Result<String> {
         missing()?.let { return Result.failure(IllegalStateException(it)) }
-        val profile = models.active()!!
+        val profile = models.active()
+            ?: return Result.failure(IllegalStateException("Falta configurar el asistente en Configuración."))
         val endpoint = endpointOf(profile.providerId, profile.baseUrl)
         if (!endpoint.startsWith("https://") &&
             !endpoint.startsWith("http://127.0.0.1") &&

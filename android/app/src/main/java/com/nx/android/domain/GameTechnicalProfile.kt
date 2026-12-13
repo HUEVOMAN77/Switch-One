@@ -6,7 +6,7 @@ import org.json.JSONObject
  * El perfil técnico de UN juego (Fase 1): sus ajustes de ejecución, guardados por
  * Title ID, no una sola configuración global.
  *
- * No confundir con [com.nx.android.data.library.GameProfile]: ese es el perfil que
+ * No confundir con [GameProfile]: ese es el perfil que
  * la app trae para el juego (su `android.tsv`: estado, gráficos, lo que pide); este
  * es lo que el jugador eligió para ese juego en este teléfono. Por eso el nombre
  * es otro: dos `GameProfile` en paquetes distintos solo traerían confusiones.

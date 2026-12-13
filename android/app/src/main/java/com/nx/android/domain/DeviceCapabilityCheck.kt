@@ -1,7 +1,6 @@
 // Ruta en el repo: android/app/src/main/java/com/nx/android/domain/DeviceCapabilityCheck.kt
 package com.nx.android.domain
 
-import com.nx.android.data.library.GameProfile
 
 /**
  * La comparación de las capacidades del teléfono con lo que un juego pide

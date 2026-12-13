@@ -89,7 +89,7 @@ import com.nx.android.domain.CompatReportMod
 import com.nx.android.domain.CompatReportMods
 import com.nx.android.domain.CompatReportProfile
 import com.nx.android.domain.CompatReportRecord
-import com.nx.android.domain.CompatReportTest
+import com.nx.android.domain.CompatReportTrial
 import com.nx.android.domain.CompatReportAudio
 import com.nx.android.domain.CompatReportAudioError
 import com.nx.android.domain.AudioError
@@ -866,7 +866,7 @@ private fun GameDetailScreen(lib: LibraryState, port: PortState,
                 .mapValues { it.value.first() }
                 .values.sortedByDescending { it.startedAt }
                 .map { report ->
-                    CompatReportTest(
+                    CompatReportTrial(
                         presetLabel = locale.str(selectorPresetString(report.preset)),
                         outcomeLabel = locale.str(comptestOutcomeString(report.outcome)),
                         stageLabel = locale.str(bootStageString(report.stage)),

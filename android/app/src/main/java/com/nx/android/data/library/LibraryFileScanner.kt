@@ -1,5 +1,6 @@
 package com.nx.android.data.library
 
+import com.nx.android.domain.GameProfile
 import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.LibraryLogic
 import com.nx.android.domain.Ported

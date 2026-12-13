@@ -92,10 +92,15 @@ class KyvrenStore(context: Context) {
 
     data class HistoryEntry(val titleId: String, val name: String, val at: Long)
 
-    fun isFavorite(titleId: String): Boolean = favorites.contains(titleId)
+    fun isFavorite(titleId: String): Boolean =
+        favorites.any { it.equals(titleId, ignoreCase = true) }
 
     fun toggleFavorite(titleId: String) {
-        favorites = if (isFavorite(titleId)) favorites - titleId else favorites + titleId
+        favorites = if (isFavorite(titleId)) {
+            favorites.filterNot { it.equals(titleId, ignoreCase = true) }
+        } else {
+            favorites + titleId
+        }
         writeStrings(KEY_FAVORITES, favorites)
     }
 
@@ -126,7 +131,7 @@ class KyvrenStore(context: Context) {
                 file.appTitleId?.equals(titleId, ignoreCase = true) == true
         })
         if (isFavorite(titleId)) {
-            favorites = favorites - titleId
+            favorites = favorites.filterNot { it.equals(titleId, ignoreCase = true) }
             writeStrings(KEY_FAVORITES, favorites)
         }
         history = history.filterNot { it.titleId.equals(titleId, ignoreCase = true) }
@@ -174,6 +179,9 @@ class KyvrenStore(context: Context) {
             val o = arr.optJSONObject(i) ?: JSONObject()
             HistoryEntry(o.optString("t"), o.optString("n"), o.optLong("a"))
         }.filter { it.titleId.isNotBlank() }
+            // Un historial viejo/corrupto con el mismo juego dos veces
+            // crasheaba la fila de recientes (clave lazy duplicada).
+            .distinctBy { it.titleId.uppercase() }
     } catch (e: Exception) {
         emptyList()
     }

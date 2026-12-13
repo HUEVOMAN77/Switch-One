@@ -62,6 +62,7 @@ fun EnvBuildDialog(
     error: String,
     onRetry: () -> Unit,
     phase: EnvPhase = EnvPhase.UNPACK,
+    onClose: (() -> Unit)? = null,
 ) {
     val failed = error.isNotEmpty()
     AlertDialog(
@@ -105,6 +106,14 @@ fun EnvBuildDialog(
                 CapsuleButton(stringResource(R.string.env_build_retry), onRetry)
             }
         },
-        dismissButton = null,
+        // A failure can be put aside and retried later from settings:
+        // retry alone trapped the player in this dialog.
+        dismissButton = if (failed && onClose != null) {
+            {
+                onClose?.let { close -> CapsuleButton(stringResource(R.string.common_close), close) }
+            }
+        } else {
+            null
+        },
     )
 }

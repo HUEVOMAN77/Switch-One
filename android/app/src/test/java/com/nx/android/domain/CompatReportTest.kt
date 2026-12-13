@@ -117,7 +117,7 @@ class CompatReportTest {
                 sourceName = "Last recorded result",
             ),
             tests = listOf(
-                CompatReportTest(
+                CompatReportTrial(
                     presetLabel = "Compatibility",
                     outcomeLabel = "Booted fine",
                     stageLabel = "ready",
@@ -130,7 +130,7 @@ class CompatReportTest {
                     fatalLine = "",
                     endedAt = AT,
                 ),
-                CompatReportTest(
+                CompatReportTrial(
                     presetLabel = "Quality",
                     outcomeLabel = "Did not boot",
                     stageLabel = "shaders",

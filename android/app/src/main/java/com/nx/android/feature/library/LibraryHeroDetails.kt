@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.nx.android.R
 import com.nx.android.core.ui.PreviewSurface
 import com.nx.android.core.ui.theme.NxPalette
-import com.nx.android.data.library.GameProfile
+import com.nx.android.domain.GameProfile
 import com.nx.android.domain.GameEntry
 import com.nx.android.domain.GameStatus
 

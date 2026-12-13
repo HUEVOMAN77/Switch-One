@@ -49,8 +49,6 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
@@ -59,7 +57,6 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VpnKey
@@ -99,6 +96,10 @@ import com.nx.android.data.AssistantFixClient
 import com.nx.android.data.StubFixStore
 import com.nx.android.domain.StubFix
 import com.nx.android.app.AppActions
+import com.nx.android.app.AudioResumeDialog
+import com.nx.android.app.AudioResumeOffer
+import com.nx.android.app.CrashDialog
+import com.nx.android.app.CrashReport
 import com.nx.android.appstate.EnvBuildState
 import com.nx.android.appstate.LibraryState
 import com.nx.android.appstate.OnboardingState
@@ -121,6 +122,7 @@ import com.nx.android.domain.MountLaunchGuard
 import com.nx.android.domain.MountLibrary
 import com.nx.android.domain.Ported
 import com.nx.android.domain.PreparedNotice
+import com.nx.android.domain.AppliedRecovery
 import com.nx.android.domain.FirmwareAssistant
 import com.nx.android.domain.TurboMode
 import com.nx.android.domain.environment.EnvironmentSetup
@@ -217,6 +219,16 @@ fun KyvrenRoot(
     actions: AppActions,
     assistantModels: AgentModelStore,
     assistant: AssistantFixClient,
+    // El fallo del último juego y la oferta de reanudar: MainActivity los
+    // detecta al volver de :play; sin pasarlos aquí, en KYVREN el juego se
+    // cerraba y la biblioteca no decía nada (la recuperación se aplicaba en
+    // silencio y el diálogo solo existía en la cara Switch One).
+    crash: CrashReport? = null,
+    onCrashHandled: () -> Unit = {},
+    bootRecovery: AppliedRecovery? = null,
+    onUndoBootRecovery: () -> Unit = {},
+    audioResumeOffer: AudioResumeOffer? = null,
+    onAudioResumeOfferHandled: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -244,6 +256,9 @@ fun KyvrenRoot(
     var queuePauseOverride by remember { mutableStateOf(false) }
     var queuePauseCanOverride by remember { mutableStateOf(false) }
     var autoScanStarted by remember { mutableStateOf(false) }
+    // Error de entorno ya cerrado por Edward: no reabre la pantalla de
+    // primer uso encima de la biblioteca en cada recomposición.
+    var envErrorDismissed by remember { mutableStateOf<String?>(null) }
     // Blindaje de lanzamiento: montaje que se sabe que falla en el host y
     // sin paquete clásico de respaldo; se avisa en vez de lanzar a negro.
     var mountFailureNotice by remember {
@@ -276,10 +291,14 @@ fun KyvrenRoot(
     // sin preparar (es la que puede jugar); la preparada ya ganó arriba vía
     // visible(). distinctBy es el seguro final ante cualquier otra
     // duplicación (dos entradas de biblioteca con el mismo title ID).
-    val mountKeys = mountGames.map { it.key }.toSet()
+    // Las claves de montaje van en mayúsculas y el titleId de biblioteca
+    // puede venir en minúsculas: comparar sin normalizar dejaba el mismo
+    // juego dos veces (sin preparar + montaje). Los importados se
+    // identifican por ruta y esa sí distingue mayúsculas.
+    val mountKeys = mountGames.map { it.key.uppercase() }.toSet()
     val games = (library.games.filter {
-        library.statusOf(it) == GameStatus.DONE || it.key !in mountKeys
-    } + mountGames).distinctBy { it.key }
+        library.statusOf(it) == GameStatus.DONE || it.key.uppercase() !in mountKeys
+    } + mountGames).distinctBy { if (it.isImported) it.key else it.key.uppercase() }
     val mountMissing = remember(store.mountFiles) {
         MountLibrary.missingKeys(store.mountEntries) { File(it).isFile }
     }
@@ -969,7 +988,10 @@ fun KyvrenRoot(
             putExtra(Intent.EXTRA_SUBJECT, title)
             putExtra(Intent.EXTRA_TEXT, text)
         }
-        context.startActivity(Intent.createChooser(intent, title))
+        val shared = runCatching {
+            context.startActivity(Intent.createChooser(intent, title))
+        }.isSuccess
+        if (!shared) actions.onToast("No pude abrir el menú para compartir")
     }
 
     /**
@@ -1202,6 +1224,25 @@ fun KyvrenRoot(
                                 if (failure != null && entry != null) {
                                     library.rescan()
                                     mountFailureNotice = entry to failure
+                                } else if (failure != null) {
+                                    // La entrada todavía no está en la lista
+                                    // (reescaneo pendiente): igual no se lanza
+                                    // a pantalla negra; el diálogo de error
+                                    // dice el motivo y ofrece el clásico y
+                                    // compartir el registro.
+                                    library.rescan()
+                                    prepareError = KyvPrepareError(
+                                        key = job.key,
+                                        name = job.name,
+                                        titleId = job.titleId,
+                                        basePath = job.basePath,
+                                        mountPath = job.mountPath,
+                                        autoLaunch = job.autoLaunch,
+                                        reason = MountLaunchGuard.failureText(
+                                            failure.reason,
+                                        ),
+                                        entry = null,
+                                    )
                                 } else {
                                     actions.onRun(packFile, job.name)
                                 }
@@ -1478,7 +1519,9 @@ fun KyvrenRoot(
         }
 
         // Primer arranque: almacenamiento, entorno y prod.keys, en el mismo estilo.
-        if (!setupDone || envBuild.running || envBuild.error.isNotEmpty()) {
+        if (!setupDone || envBuild.running ||
+            (envBuild.error.isNotEmpty() && envBuild.error != envErrorDismissed)
+        ) {
             KyvrenSetup(
                 prefs = prefs,
                 onboarding = onboarding,
@@ -1501,6 +1544,21 @@ fun KyvrenRoot(
                 onDone = {
                     onboarding.openLibrary()
                     setupDone = true
+                },
+                // Ya entró antes y el entorno falló después: puede cerrar
+                // y seguir en la biblioteca (preparar sigue bloqueado con
+                // su aviso) o compartir el motivo; nunca queda atrapado
+                // en la pantalla de primer uso con solo «Reintentar».
+                onClose = if (setupDone && !envBuild.running) {
+                    { envErrorDismissed = envBuild.error }
+                } else {
+                    null
+                },
+                onShareError = {
+                    shareText(
+                        "Registro de KYVREN",
+                        "No se pudo preparar el entorno. Motivo:\n${envBuild.error}\n",
+                    )
                 },
             )
         }
@@ -1581,6 +1639,7 @@ fun KyvrenRoot(
                         )
                     } else actions.onToast("No encuentro el archivo base del juego")
                 },
+                onShareLog = { shareLog(entry) },
             )
         }
 
@@ -1636,6 +1695,7 @@ fun KyvrenRoot(
                     } else actions.onToast("No encuentro el archivo del juego")
                 },
                 onRelocate = { mountNotice = null; pickRelocate(entry) },
+                onShareLog = { shareLog(entry) },
             )
         }
 
@@ -1685,6 +1745,85 @@ fun KyvrenRoot(
                         pack = error.entry?.pack?.pack,
                     )
                 },
+            )
+        }
+
+        // El juego falló al volver de :play: mismo diálogo que la otra
+        // cara, con salidas que actúan en KYVREN (reconstruir, repreparar
+        // clásico, compartir el registro) y cerrar.
+        crash?.let { report ->
+            val entry = games.firstOrNull {
+                it.titleId.equals(report.titleId, ignoreCase = true)
+            }
+            CrashDialog(
+                crash = report,
+                canRebuild = entry?.pack != null,
+                onRebuild = {
+                    val pack = entry?.pack
+                    onCrashHandled()
+                    if (pack != null) actions.onRunRebuild(pack.pack, report.name)
+                },
+                onPortAgain = {
+                    onCrashHandled()
+                    val base = entry?.mount?.baseFile?.path?.let { File(it) }
+                        ?.takeIf { it.isFile }
+                        ?: entry?.pack?.romfsMount?.takeIf { it.isNotBlank() }
+                            ?.substringBefore(':')?.let { File(it) }
+                            ?.takeIf { it.isFile }
+                        ?: entry?.source
+                    if (base != null) {
+                        prepare(
+                            base, thenPlay = true,
+                            keyOverride = report.titleId.ifBlank { null },
+                            nameOverride = report.name.ifBlank { null },
+                        )
+                    } else {
+                        actions.onToast(
+                            "No encuentro el archivo del juego para reprepararlo",
+                        )
+                    }
+                },
+                onReport = {
+                    onCrashHandled()
+                    if (entry != null) {
+                        shareLog(entry)
+                    } else {
+                        shareText(
+                            "Registro de ${report.name}",
+                            "El juego falló. ID ${report.titleId}\n",
+                        )
+                    }
+                },
+                onClose = onCrashHandled,
+                recovery = bootRecovery,
+                onUndoRecovery = if (bootRecovery?.actions?.isNotEmpty() == true) {
+                    {
+                        onCrashHandled()
+                        onUndoBootRecovery()
+                    }
+                } else {
+                    null
+                },
+            )
+        }
+        audioResumeOffer?.let { offer ->
+            val entry = games.firstOrNull {
+                it.titleId.equals(offer.titleId, ignoreCase = true)
+            }
+            AudioResumeDialog(
+                offer = offer,
+                canRebuild = entry?.pack != null,
+                onResume = {
+                    onAudioResumeOfferHandled()
+                    if (entry != null) play(entry)
+                    else actions.onToast("No encuentro ese juego en la biblioteca")
+                },
+                onRebuild = {
+                    val pack = entry?.pack
+                    onAudioResumeOfferHandled()
+                    if (pack != null) actions.onRunRebuild(pack.pack, offer.name)
+                },
+                onClose = onAudioResumeOfferHandled,
             )
         }
 
@@ -2112,7 +2251,7 @@ private fun KyvrenHome(
         Spacer(Modifier.height(10.dp))
         val recent = store.history.mapNotNull { h ->
             games.firstOrNull { it.titleId.equals(h.titleId, ignoreCase = true) }
-        }.ifEmpty { games }
+        }.distinctBy { it.key }.ifEmpty { games }
         if (recent.isEmpty()) {
             Text("Todavía no jugaste nada en KYVREN.", color = KyvMuted, fontSize = 14.sp)
             Spacer(Modifier.height(26.dp))
@@ -2687,6 +2826,8 @@ private fun KyvrenSetup(
     mountFolder: String,
     onPickFolder: () -> Unit,
     onDone: () -> Unit,
+    onClose: (() -> Unit)? = null,
+    onShareError: (() -> Unit)? = null,
 ) {
     val storageOk = actions.storageOk()
     val envReady = environmentSetup.ready && !envBuild.running
@@ -2800,6 +2941,21 @@ private fun KyvrenSetup(
                 Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = KyvWhite, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(9.dp))
                 Text("Entrar a KYVREN", color = KyvWhite, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            }
+            if (envBuild.error.isNotEmpty() && onShareError != null) {
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    KyvrenChip("Compartir registro", false) { onShareError?.invoke() }
+                    if (onClose != null) {
+                        Text(
+                            "Cerrar",
+                            color = KyvMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                                .clickable { onClose?.invoke() }
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -3170,6 +3326,7 @@ private fun KyvrenDetail(
     ) {
         Row(
             Modifier.width(640.dp)
+                .fillMaxHeight(0.94f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(KyvPanel)
                 .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
@@ -3177,7 +3334,9 @@ private fun KyvrenDetail(
         ) {
             KyvrenCover(entry, Modifier.width(190.dp).height(230.dp))
             Spacer(Modifier.width(22.dp))
-            Column(Modifier.weight(1f)) {
+            // Con diagnóstico, la hoja crece más que la pantalla en
+            // horizontal: sin scroll, Compartir/Eliminar quedaban fuera.
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 Row(verticalAlignment = Alignment.Top) {
                     Text(
                         entry.label, color = KyvWhite, fontSize = 24.sp,
@@ -3407,6 +3566,7 @@ private fun KyvrenMountNotice(
     onClose: () -> Unit,
     onPrepare: (thenPlay: Boolean) -> Unit,
     onRelocate: () -> Unit,
+    onShareLog: () -> Unit,
 ) {
     val mount = entry.mount
     Box(
@@ -3486,6 +3646,8 @@ private fun KyvrenMountNotice(
                         .padding(horizontal = 16.dp, vertical = 13.dp),
                 )
             }
+            Spacer(Modifier.height(12.dp))
+            KyvrenChip("Compartir registro", false) { onShareLog() }
         }
     }
 }
@@ -3504,6 +3666,7 @@ private fun KyvrenPreparedMountNotice(
     onRelocate: () -> Unit,
     onReprepareMounted: () -> Unit,
     onPrepareClassic: () -> Unit,
+    onShareLog: () -> Unit,
 ) {
     val origins = MountLibrary.mountOrigins(entry.pack?.romfsMount ?: "")
     val missing = MountLibrary.missingOrigins(entry.pack?.romfsMount ?: "") { File(it).isFile }
@@ -3559,6 +3722,8 @@ private fun KyvrenPreparedMountNotice(
                         .padding(horizontal = 16.dp, vertical = 13.dp),
                 )
             }
+            Spacer(Modifier.height(12.dp))
+            KyvrenChip("Compartir registro", false) { onShareLog() }
         }
     }
 }

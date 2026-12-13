@@ -88,6 +88,11 @@ class EnvBuildState @Inject constructor(
         }
     }
 
+    /** The failure is put aside: the dialog closes and the library is usable again. */
+    fun dismissError() {
+        if (!running) error = ""
+    }
+
     /** The build is called again after a failure */
     fun retry() {
         error = ""

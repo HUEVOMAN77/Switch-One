@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import com.nx.android.R
 import com.nx.android.core.ui.theme.NxPalette
-import com.nx.android.data.library.GameProfile
+import com.nx.android.domain.GameProfile
 import com.nx.android.domain.GameStatus
 import com.nx.android.domain.Ported
 

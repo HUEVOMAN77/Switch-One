@@ -39,7 +39,7 @@ import com.nx.android.core.ui.nav.NavHint
 import com.nx.android.core.ui.nav.NavHintBar
 import com.nx.android.core.ui.nav.NavKey
 import com.nx.android.core.ui.nav.OnNavKey
-import com.nx.android.data.library.GameProfile
+import com.nx.android.domain.GameProfile
 import com.nx.android.domain.GAME_FILE_EXTENSIONS
 import com.nx.android.domain.GameEntry
 import com.nx.android.domain.GameStatus

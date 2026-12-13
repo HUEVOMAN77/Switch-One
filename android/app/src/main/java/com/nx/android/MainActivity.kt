@@ -62,6 +62,7 @@ import com.nx.android.data.BootFailureAnalyzer
 import com.nx.android.data.Gamespec
 import com.nx.android.data.LogBundle
 import com.nx.android.data.Player
+import com.nx.android.data.SaveShare
 import com.nx.android.data.PrefsStore
 import com.nx.android.data.playback.GameTechnicalProfileApplier
 import com.nx.android.data.porting.BuildSessionRepository
@@ -71,7 +72,6 @@ import com.nx.android.data.library.LibraryFileScanner
 import com.nx.android.domain.AudioError
 import com.nx.android.domain.AudioErrorKind
 import com.nx.android.domain.AudioErrorRepository
-import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.LaunchDecision
 import com.nx.android.domain.LibraryLogic
 import com.nx.android.domain.Ported
@@ -221,7 +221,11 @@ class MainActivity : ComponentActivity() {
                 // KYVREN: la misma máquina (biblioteca, motor, entorno), otra cara — el tablero
                 // de consola negro y rojo. Todo juego va por la capa universal sin perfil.
                 KyvrenRoot(prefs, locale, library, port, onboarding, environmentSetup, envBuild, actions,
-                    agentModels, assistantFix)
+                    agentModels, assistantFix,
+                    crash = crash, onCrashHandled = { crash = null; bootRecovery = null },
+                    bootRecovery = bootRecovery, onUndoBootRecovery = { undoBootRecovery() },
+                    audioResumeOffer = audioResumeOffer,
+                    onAudioResumeOfferHandled = { audioResumeOffer = null })
             } else AppRoot(prefs, locale, port, library, onboarding, drivers, environmentSetup, actions,
                 launchTab, launchBuildId, agentSetup, agentConversation, pageState,
                 agentFullOpen = agentFullOpen, onAgentFull = { agentFullOpen = it },
@@ -929,10 +933,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         try {
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", zip)
-            val send = Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, uri)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            startActivity(Intent.createChooser(send, locale.str(titleRes)))
+            // SaveShare.chooser: el ClipData lleva el permiso de lectura que
+            // el chooser de EMUI honra; sin él el zip llega ilegible.
+            startActivity(SaveShare.chooser(this, zip, locale.str(titleRes)))
         } catch (e: Exception) {
             AppLog.line("[RED] the log bundle could not be shared: ${e.message}")
             toast(locale.str(R.string.main_log_bundle_failed))

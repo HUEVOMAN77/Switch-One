@@ -67,7 +67,7 @@ import com.nx.android.domain.VULKAN_DRIVER_SYSTEM
 import com.nx.android.domain.drivers.Driver
 import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.GameInfo
-import com.nx.android.data.library.GameProfile
+import com.nx.android.domain.GameProfile
 import com.nx.android.domain.GameProfileStatus
 import com.nx.android.domain.GAME_FILE_EXTENSIONS
 import com.nx.android.domain.GameRead

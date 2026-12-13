@@ -1,6 +1,6 @@
 package com.nx.android.feature.library
 
-import com.nx.android.data.library.GameProfile
+import com.nx.android.domain.GameProfile
 import com.nx.android.domain.Ported
 import java.io.File
 import org.junit.Assert.assertEquals

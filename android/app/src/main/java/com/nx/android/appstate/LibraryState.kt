@@ -3,7 +3,7 @@ package com.nx.android.appstate
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.nx.android.data.library.GameProfile
+import com.nx.android.domain.GameProfile
 import com.nx.android.data.library.LibrarySnapshot
 import com.nx.android.data.library.ProfileReader
 import com.nx.android.domain.GameCleanup

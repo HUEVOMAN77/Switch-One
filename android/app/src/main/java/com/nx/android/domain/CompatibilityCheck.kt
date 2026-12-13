@@ -1,6 +1,5 @@
 package com.nx.android.domain
 
-import com.nx.android.data.library.GameProfile
 
 /**
  * El chequeo de compatibilidad de Switch One: antes de portar un juego (y antes de
