@@ -472,7 +472,7 @@ static int read_fs_table(int fd, uint64_t at, int esize, centry **out, int *n_ou
         const uint8_t *e = ent + (size_t)i * esize;
         uint64_t off = rd64(e), size = rd64(e + 8);
         uint32_t name_off = rd32(e + 16);
-        if (name_off >= st && st) {
+        if (name_off > st) {
             for (uint32_t j = 0; j < i; j++) free(entries[j].name);
             free(entries); free(ent);
             return fail(err, errn, EINVAL, "mount: container name past its string table in %s", path);
@@ -630,19 +630,26 @@ static int parse_ncz_head(dm_mount *m, nca_t *nca, char *err, size_t errn) {
 // Catalogue every readable NCA and ticket in the dumps given.
 static int catalogue(dm_mount *m, char *err, size_t errn) {
     int unreadable = 0;
+    char first_ncz_err[512] = "";
     for (int di = 0; di < m->n_dumps; di++) {
         dump_t *d = &m->dumps[di];
         for (int i = 0; i < d->n_entries; i++) {
             centry *e = &d->entries[i];
-            if (ends_with_ci(e->name, ".tik") && strlen(e->name) == 36) {
+            if (ends_with_ci(e->name, ".tik")) {
                 ticket_t *t = realloc(m->tickets, (size_t)(m->n_tickets + 1) * sizeof *t);
                 if (!t) return fail(err, errn, ENOMEM, "mount: out of memory");
                 m->tickets = t;
                 ticket_t *tk = &m->tickets[m->n_tickets];
-                if (hex_bytes(e->name, 32, tk->rights_id) || e->size > 0x1000) continue;
+                if (e->size > 0x1000) continue;
                 tk->data = malloc(e->size ? (size_t)e->size : 1);
                 tk->size = (size_t)e->size;
                 if (!tk->data || pread_full(d->fd, tk->data, tk->size, e->off)) { free(tk->data); continue; }
+                // rights_id lives in the ticket body at 0x2a0 (nx_extract);
+                // the hex filename is only a fallback for a renamed ticket.
+                if (tk->size >= 0x2b0) memcpy(tk->rights_id, tk->data + 0x2a0, 16);
+                int zero = 1;
+                for (int k = 0; k < 16; k++) if (tk->rights_id[k]) zero = 0;
+                if (zero && hex_bytes(e->name, 32, tk->rights_id)) { free(tk->data); continue; }
                 m->n_tickets++;
                 continue;
             }
@@ -666,16 +673,30 @@ static int catalogue(dm_mount *m, char *err, size_t errn) {
                 free(nca->entry_name); nca->entry_name = NULL;
                 unreadable++; continue;
             }
-            m->n_ncas++;   // counted before the NCZ head parse so close frees its tables on that error path too
-            if (is_ncz && parse_ncz_head(m, nca, err, errn)) return -1;
+            m->n_ncas++;
+            if (is_ncz) {
+                char ncz_err[512] = "";
+                if (parse_ncz_head(m, nca, ncz_err, sizeof ncz_err)) {
+                    // An unreadable NCZ (stream form, damaged) that may
+                    // never be chosen must not abort the whole mount.
+                    mlog("mount: skipping %s: %s", e->name, ncz_err);
+                    if (!first_ncz_err[0]) snprintf(first_ncz_err, sizeof first_ncz_err, "%s", ncz_err);
+                    free(nca->entry_name); free(nca->ncz_secs); free(nca->ncz_comp_off);
+                    memset(nca, 0, sizeof *nca);
+                    m->n_ncas--; unreadable++;
+                    continue;
+                }
+            }
         }
     }
     if (unreadable && m->n_ncas)
         mlog("mount: %d NCA entr%s could not be read and were skipped", unreadable, unreadable == 1 ? "y" : "ies");
-    if (!m->n_ncas)
+    if (!m->n_ncas) {
+        if (first_ncz_err[0]) return fail(err, errn, EOPNOTSUPP, "%s", first_ncz_err);
         return fail(err, errn, EINVAL,
                     "mount: no NCA header could be read in the dump(s) given (%d unreadable entr%s) -- "
                     "is the header_key in prod.keys the right one?", unreadable, unreadable == 1 ? "y" : "ies");
+    }
     return 0;
 }
 
@@ -1311,10 +1332,15 @@ static int parse_bktr(dm_mount *m, layer_t *layer, int sec_idx, char *err, size_
         bktr_clear(layer);
         return -1;
     }
-    if (phys_end != aes_off) {
+    // The subsection tree's end offset is the physical patch-data size:
+    // it ends where the indirect table begins, NOT where the aes-ctr-ex
+    // table sits (the indirect table lies between them -- 0x8000 of it in
+    // Wonder's merged XCI, tree end 0x6696a00, aes table 0x669ea00).
+    // Comparing against aes_off was the synthetic fixture's invention.
+    if (phys_end != indirect_off) {
         free(raw); bktr_clear(layer);
-        return fail(err, errn, EINVAL, "mount: the update's aes-ctr-ex tree ends at %#llx, its table sits at %#llx",
-                    (unsigned long long)phys_end, (unsigned long long)aes_off);
+        return fail(err, errn, EINVAL, "mount: the update's aes-ctr-ex tree ends at %#llx, its patch data ends at %#llx",
+                    (unsigned long long)phys_end, (unsigned long long)indirect_off);
     }
     layer->subsec = calloc((size_t)n, sizeof *layer->subsec);
     if (!layer->subsec) { free(raw); bktr_clear(layer); return fail(err, errn, ENOMEM, "mount: out of memory"); }
@@ -1327,7 +1353,7 @@ static int parse_bktr(dm_mount *m, layer_t *layer, int sec_idx, char *err, size_
         int bad = layer->subsec[i].encrypted > 1 ||
                   (i == 0 && layer->subsec[i].off != 0) ||
                   (i > 0 && layer->subsec[i].off <= layer->subsec[i - 1].off) ||
-                  layer->subsec[i].off >= aes_off;
+                  layer->subsec[i].off > indirect_off;
         if (bad) {
             uint64_t off = layer->subsec[i].off;
             free(raw); bktr_clear(layer);
@@ -1337,6 +1363,16 @@ static int parse_bktr(dm_mount *m, layer_t *layer, int sec_idx, char *err, size_
     }
     free(raw);
     layer->bktr = 1;
+    mlog("mount: BKTR update open: indirect %#llx aes-ctr-ex %#llx virt_end %#llx phys_end %#llx "
+         "reloc %d subsec %d first(off %#llx enc %u gen %u) last(off %#llx enc %u gen %u)",
+         (unsigned long long)indirect_off, (unsigned long long)aes_off,
+         (unsigned long long)virt_end, (unsigned long long)phys_end,
+         layer->n_reloc, layer->n_subsec,
+         (unsigned long long)layer->subsec[0].off, layer->subsec[0].encrypted,
+         layer->subsec[0].generation,
+         (unsigned long long)layer->subsec[layer->n_subsec - 1].off,
+         layer->subsec[layer->n_subsec - 1].encrypted,
+         layer->subsec[layer->n_subsec - 1].generation);
     return 0;
 }
 
@@ -1752,7 +1788,7 @@ static int parse_exefs(dm_mount *m, layer_t *layer, char *err, size_t errn) {
         const uint8_t *e = table + (size_t)i * 0x18;
         uint64_t off = rd64(e), size = rd64(e + 8);
         uint32_t name_off = rd32(e + 16);
-        if (name_off >= st && st) { free(table); return fail(err, errn, EINVAL, "mount: ExeFS name past its string table"); }
+        if (name_off > st) { free(table); return fail(err, errn, EINVAL, "mount: ExeFS name past its string table"); }
         const char *name = st ? (const char *)table + (size_t)n * 0x18 + name_off : "";
         size_t maxlen = st ? st - name_off : 0, len = 0;
         while (len < maxlen && name[len]) len++;
@@ -2357,7 +2393,7 @@ dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *k
     }
     for (int i = 0; i < m->n_ncas; i++) {
         nca_t *nca = &m->ncas[i];
-        if (nca->content_type != 4) continue;   // DLC data NCA
+        if (nca->content_type != 4 && nca->content_type != 5) continue;   // DLC data/PublicData NCA
         uint64_t app = (nca->title_id & ~0xFFFull) - 0x1000;
         int index = (int)(nca->title_id & 0xFFF);
         if (app != m->program->title_id || index == 0) {
@@ -2385,7 +2421,13 @@ dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *k
         }
         char name[64];
         snprintf(name, sizeof name, "DLC %d", index);
-        if (layer_open(m, layer, name, err, errn)) { layer_free(layer); dm_mount_close(m); return NULL; }
+        char dlc_err[512] = "";
+        if (layer_open(m, layer, name, dlc_err, sizeof dlc_err)) {
+            // An unreadable DLC never takes the base game down with it.
+            mlog("mount: DLC index %d not mounted: %s", index, dlc_err);
+            snprintf(nca->reason, sizeof nca->reason, "DLC index %d unreadable, skipped", index);
+            layer_free(layer); continue;
+        }
         void *p = realloc(m->aoc, (size_t)(m->n_aoc + 1) * sizeof *m->aoc);
         if (!p) { layer_free(layer); fail(err, errn, ENOMEM, "mount: out of memory"); dm_mount_close(m); return NULL; }
         m->aoc = p;

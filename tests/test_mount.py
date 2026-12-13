@@ -358,9 +358,12 @@ def build_bktr_section(base_section, merged_files, section_start, secure=0x11223
     # Subsections over the patch data: generation 7, generation 9, plain;
     # then the tables region under the FsHeader generation (2).
     third = align(indirect_off // 3, 16)
-    subsecs = [(0, 1, 7), (third, 1, 9), (2 * third, 0, 0), (indirect_off, 1, 2)]
+    subsecs = [(0, 1, 7), (third, 1, 9), (2 * third, 0, 0)]
     subsec_raw = [struct.pack('<QB3xI', off, enc, gen) for off, enc, gen in subsecs]
-    aes_table, aes_header = build_bucket_table(subsec_raw, 16, aes_off)
+    # Real layout: the subsection tree ends at the patch-data end
+    # (indirect_off); the indirect table (0x8000+) sits between the
+    # data and the aes-ctr-ex table, as in Wonder's merged XCI.
+    aes_table, aes_header = build_bucket_table(subsec_raw, 16, indirect_off)
     # Encrypt patch data per subsection (counter from the absolute offset).
     patch_enc = bytearray(patch_plain)
     for (off, enc, gen), (next_off, _e, _g) in zip(subsecs, subsecs[1:] + [(indirect_off, 0, 0)]):
