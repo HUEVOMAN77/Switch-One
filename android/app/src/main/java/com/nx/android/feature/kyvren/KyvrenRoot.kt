@@ -713,37 +713,6 @@ fun KyvrenRoot(
             MountLaunchGuard.fallbackFolder(pack.pack) != null
     }
 
-    // Lanzar un paquete ya preparado: capturas de shaders pendientes se
-    // traducen una vez con la preparación ligera (Fase 5) y después entra
-    // solo; sin capturas, el arranque es directo.
-    fun launchPrepared(entry: GameEntry) {
-        val pack = entry.pack ?: return
-        // Ningún paquete del método anterior llega a lanzarse: pasa por
-        // play(), que lo convierte a comprimido o cae al clásico.
-        if (pack.romfsMount.isNotBlank() && !pack.kvpk.compressed) {
-            play(entry)
-            return
-        }
-        // Fase 6: romfsMount es la lista base:actualización:DLC; la
-        // preparación ligera se relanza desde el dump base.
-        val baseSource = baseFileFor(entry)
-        if (baseSource != null && baseSource.isFile && !port.running &&
-            MountCache.pendingCaptures(pack.pack)
-        ) {
-            actions.onToast(
-                "Shaders nuevos capturados jugando: los traduzco una vez y quedan en caché"
-            )
-            prepare(
-                baseSource, thenPlay = true,
-                romfsKvpk = pack.kvpk.compressed,
-                keyOverride = entry.titleId, nameOverride = entry.label,
-            )
-            return
-        }
-        store.notePlayed(entry.titleId, entry.label)
-        actions.onRun(pack.pack, entry.label)
-    }
-
     /**
      * El paquete clásico preparado de este mismo juego, si existe: otro
      * paquete del mismo title ID en cualquier volumen (la biblioteca
@@ -782,6 +751,80 @@ fun KyvrenRoot(
             current.pack,
         ) ?: return null
         return all.firstOrNull { it.pack.absolutePath == picked.pack.absolutePath }
+    }
+
+    /**
+     * Paquete del método anterior (montado desde el dump): ese camino ya
+     * no existe en la biblioteca. Nunca se lanza al lector de montaje ni
+     * se muestra su error. Si hay un clásico válido, entra por él; si no,
+     * se prepara el paquete comprimido desde el archivo original y entra
+     * solo al terminar. Sin archivo original, motivo claro y compartir
+     * registro, nunca un callejón.
+     */
+    fun convertMounted(entry: GameEntry, pack: Ported) {
+        scope.launch {
+            val backup = withContext(Dispatchers.IO) {
+                classicBackup(entry, pack)
+            }
+            if (backup != null) {
+                actions.onToast(
+                    "Entro desde tu paquete clásico; el detalle ofrece " +
+                        "comprimirlo para ahorrar espacio"
+                )
+                store.notePlayed(entry.titleId, entry.label)
+                actions.onRun(backup.pack, entry.label)
+                return@launch
+            }
+            val base = baseFileFor(entry)
+                ?: pack.romfsMount.substringBefore(':')
+                    .let { File(it) }.takeIf { it.isFile }
+            if (base != null) {
+                actions.onToast(
+                    "Preparo tu paquete comprimido y entro solo al terminar"
+                )
+                prepare(
+                    base, thenPlay = true, romfsKvpk = true,
+                    keyOverride = entry.titleId,
+                    nameOverride = entry.label,
+                )
+            } else {
+                kvpkFailureNotice = entry to
+                    "este paquete quedó en el método anterior y no " +
+                    "encuentro tu archivo original del juego en la " +
+                    "carpeta para preparar el paquete comprimido"
+            }
+        }
+    }
+
+    // Lanzar un paquete ya preparado: capturas de shaders pendientes se
+    // traducen una vez con la preparación ligera (Fase 5) y después entra
+    // solo; sin capturas, el arranque es directo.
+    fun launchPrepared(entry: GameEntry) {
+        val pack = entry.pack ?: return
+        // Ningún paquete del método anterior llega a lanzarse: se
+        // convierte a comprimido o cae al clásico, nunca al lector.
+        if (pack.romfsMount.isNotBlank() && !pack.kvpk.compressed) {
+            convertMounted(entry, pack)
+            return
+        }
+        // Fase 6: romfsMount es la lista base:actualización:DLC; la
+        // preparación ligera se relanza desde el dump base.
+        val baseSource = baseFileFor(entry)
+        if (baseSource != null && baseSource.isFile && !port.running &&
+            MountCache.pendingCaptures(pack.pack)
+        ) {
+            actions.onToast(
+                "Shaders nuevos capturados jugando: los traduzco una vez y quedan en caché"
+            )
+            prepare(
+                baseSource, thenPlay = true,
+                romfsKvpk = pack.kvpk.compressed,
+                keyOverride = entry.titleId, nameOverride = entry.label,
+            )
+            return
+        }
+        store.notePlayed(entry.titleId, entry.label)
+        actions.onRun(pack.pack, entry.label)
     }
 
     fun play(entry: GameEntry) {
@@ -853,45 +896,7 @@ fun KyvrenRoot(
                 return
             }
             if (pack.romfsMount.isNotBlank()) {
-                // Paquete del método anterior (montado desde el dump): ese
-                // camino ya no existe en la biblioteca. Nunca se lanza al
-                // lector de montaje ni se muestra su error. Si hay un
-                // clásico válido, entra por él; si no, se prepara el
-                // paquete comprimido desde el archivo original y entra
-                // solo al terminar. Sin archivo original, motivo claro y
-                // compartir registro, nunca un callejón.
-                scope.launch {
-                    val backup = withContext(Dispatchers.IO) {
-                        classicBackup(entry, pack)
-                    }
-                    if (backup != null) {
-                        actions.onToast(
-                            "Entro desde tu paquete clásico; el detalle ofrece " +
-                                "comprimirlo para ahorrar espacio"
-                        )
-                        store.notePlayed(entry.titleId, entry.label)
-                        actions.onRun(backup.pack, entry.label)
-                        return@launch
-                    }
-                    val base = baseFileFor(entry)
-                        ?: pack.romfsMount.substringBefore(':')
-                            .let { File(it) }.takeIf { it.isFile }
-                    if (base != null) {
-                        actions.onToast(
-                            "Preparo tu paquete comprimido y entro solo al terminar"
-                        )
-                        prepare(
-                            base, thenPlay = true, romfsKvpk = true,
-                            keyOverride = entry.titleId,
-                            nameOverride = entry.label,
-                        )
-                    } else {
-                        kvpkFailureNotice = entry to
-                            "este paquete quedó en el método anterior y no " +
-                            "encuentro tu archivo original del juego en la " +
-                            "carpeta para preparar el paquete comprimido"
-                    }
-                }
+                convertMounted(entry, pack)
                 return
             }
             // Paquete clásico válido: Jugar entra directo, sin diálogos
@@ -1525,6 +1530,10 @@ fun KyvrenRoot(
                                 }
                             }
                             if (job.autoLaunch) {
+                                val packFile = File(port.dataPath)
+                                val entry = games.firstOrNull {
+                                    kyvPrepareKey(it) == job.key
+                                }
                                 // Comprimir y jugar: solo se auto-lanza si
                                 // quedó comprimido y sin fallo conocido. Si
                                 // no comprimió, el aviso de arriba lo dice y
