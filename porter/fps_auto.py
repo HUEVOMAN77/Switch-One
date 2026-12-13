@@ -10,10 +10,11 @@ and a config the host cannot apply whole is refused whole, as before.
 
 The player's explicit choice always wins, in this order:
   1. --no-fps-auto on the command line (Options.fps_auto False): never.
-  2. fps_target in the previous pack's settings.txt: 0 is the player's own
+  2. --fps60 / --fps-auto asked now: the player asked; apply. A choice made
+     now beats the old pack's row below.
+  3. fps_target in the previous pack's settings.txt: 0 is the player's own
      "the game's own limit" (FpsTargetSettings writes it on purpose), 30 is a
      cap they chose; neither is overridden by the automatic 60. 60 agrees.
-  3. --fps60 / --fps-auto: the player asked; apply.
   4. Nothing said: automatic on the universal route, off on the classic one
      (the classic route's behaviour does not change).
 """

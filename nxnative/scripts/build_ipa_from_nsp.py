@@ -414,15 +414,21 @@ def dump_files(f):   # the files of a dump, [(name, offset in the file)]: NSP / 
         f.seek(at); h = f.read(16)
         if len(h) < 16 or h[:4] not in (b'PFS0', b'HFS0'): return []
         n, st = struct.unpack_from('<II', h, 4)
+        f.seek(0, 2); fsize = f.tell(); f.seek(at + 16)
+        if at + 16 + n * esize + st > fsize: return []   # a table that runs past the file: not a dump this reads
         ent, strs = f.read(n * esize), f.read(st)
+        if len(ent) < n * esize or len(strs) < st: return []
         data = at + 16 + n * esize + st
         # the last name may end the table without a NUL (four of the Kairosoft pack's NSZ files)
-        return [(strs[o:e if (e := strs.find(b'\0', o)) >= 0 else len(strs)].decode(errors='replace'), data + off) for off, o in (struct.unpack_from('<Q8xI', ent, i * esize) for i in range(n))]
+        return [(strs[o:e if (e := strs.find(b'\0', o)) >= 0 else len(strs)].decode(errors='replace'), data + off)
+                for off, o in (struct.unpack_from('<Q8xI', ent, i * esize) for i in range(n)) if o <= len(strs)]
     if top := fs(0, 0x18): return top
     for card in (0, 0x1000):   # a card image, or one dumped with its 0x1000-byte key area first
         f.seek(card + 0x100)
         if f.read(4) != b'HEAD': continue
-        f.seek(card + 0x130); root = card + struct.unpack('<Q', f.read(8))[0]
+        f.seek(card + 0x130); rb = f.read(8)
+        if len(rb) < 8: continue
+        root = card + struct.unpack('<Q', rb)[0]
         return next((fs(o, 0x40) for n, o in fs(root, 0x40) if n == 'secure'), [])
     return []
 

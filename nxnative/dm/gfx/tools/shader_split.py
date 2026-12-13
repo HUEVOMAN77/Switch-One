@@ -1546,7 +1546,7 @@ def ue_legacy_decoded(path, rel):
     A DLC pak (rel aoc/<index>/…, DM_SPLIT_AOC) has its file in <id>_build/aoc_ue_legacy/<rel after aoc/ with / as __>.dec (porter device_ue_legacy).
     An LZ5 file not in it holds no shader record. None: no such file (the Mac decodes through the host, oodle). → (open file, {name: (offset, length)})"""
     if path in _UEL_DEC: return _UEL_DEC[path]
-    ap = os.path.abspath(path); romfs = ap[:len(ap) - len(rel)].rstrip('\/')
+    ap = os.path.abspath(path); romfs = ap[:len(ap) - len(rel)].rstrip('/\\')
     if rel.startswith('aoc/'): p = os.path.join(romfs, 'aoc_ue_legacy', rel[len('aoc/'):].replace('/', '__') + '.dec')
     else: p = os.path.join(os.path.dirname(romfs), 'ue_legacy', rel.replace('/', '__') + '.dec')
     if not os.path.isfile(p): _UEL_DEC[path] = None; return None

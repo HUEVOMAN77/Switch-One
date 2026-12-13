@@ -27,8 +27,9 @@ ROMFS = 'RomFS'
 
 
 def link_or_copy(src, dst, progress=None):
-    """A link where the filesystem allows it, else a copy; progress: called with the bytes written so far (the 1.2 GB
-    shader bundle is one file, and a copy on the shared storage runs for a while with nothing else to report)."""
+    """A link where the filesystem allows it, else a copy; progress: called with each chunk of bytes
+    written (the 1.2 GB shader bundle is one file, and a copy on the shared storage runs for a while
+    with nothing else to report). The caller adds the chunks up."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.link(src, dst)
@@ -36,10 +37,9 @@ def link_or_copy(src, dst, progress=None):
     except OSError:
         if progress is None:
             shutil.copy2(src, dst); return
-        n = 0
         with src.open('rb') as fi, dst.open('wb') as fo:
             while chunk := fi.read(8 << 20):
-                fo.write(chunk); n += len(chunk); progress(n)
+                fo.write(chunk); progress(len(chunk))
         shutil.copystat(src, dst)
 
 
@@ -168,11 +168,17 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     exported = dst / 'saves'
     if exported.is_dir(): shutil.move(str(exported), str(keep))
     shutil.rmtree(dst, ignore_errors=True)   # the pack of the last port: it may be gone already (the player deleted it), and the files it holds are the build's own (hard links)
-    for i in range(20):   # Windows: a folder just removed can stay delete-pending while another process (an indexer, a virus scan) holds it, and the rename is refused meanwhile
-        try: tmp.rename(dst); break
-        except PermissionError:
-            if i == 19: raise
-            time.sleep(0.5)
+    try:
+        for i in range(20):   # Windows: a folder just removed can stay delete-pending while another process (an indexer, a virus scan) holds it, and the rename is refused meanwhile
+            try: tmp.rename(dst); break
+            except PermissionError:
+                if i == 19: raise
+                time.sleep(0.5)
+    except BaseException:
+        if keep.is_dir() and not (dst / 'saves').is_dir():   # the old pack is gone and the new one did not land: the player's saves go back where they were
+            dst.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(keep), str(dst / 'saves'))
+        raise
     if keep.is_dir():
         shutil.move(str(keep), str(dst / 'saves'))   # the backups are back where the save manager looks for them
     shutil.rmtree(keep, ignore_errors=True)

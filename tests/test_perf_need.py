@@ -18,7 +18,7 @@ class PerfNeed(unittest.TestCase):
         need_off = csrc.between(src, '#define NEED_OFF_NS', 'static int frame_held(void);', 'perf_android.c')
         turbo = csrc.function(src, 'static int turbo_need(int on) {', 'perf_android.c')
         pin_defs = csrc.between(src, '#define PIN_ON_NS', 'static int64_t g_replay_mean;', 'perf_android.c')
-        replay = csrc.function(src, 'static void replay_need(void) {', 'perf_android.c')
+        replay = csrc.function(src, 'static void replay_need(int tier) {', 'perf_android.c')
         harness = r'''
 #define _GNU_SOURCE
 #include <assert.h>
@@ -39,7 +39,7 @@ static int64_t g_replay_mean;
 static int pins[64], npins, pin_result; static long pin_hi = 4320;
 static int pin_set(int which, char *l, size_t ln, long *hi) { pins[npins++] = which; snprintf(l, ln, which ? " 6 7" : " 0 1 2 3 4 5 6 7"); *hi = pin_hi; if (pin_result == -1) errno = EINVAL; return pin_result; }
 ''' + pin_defs + replay + r'''
-static void calls(int n) { for (int i = 0; i < n; i++) replay_need(); }
+static void calls(int n) { for (int i = 0; i < n; i++) replay_need(1); }   /* tier 1: prime, the explicit DM_PIN_REPLAY=need form */
 #define S 1000000000ll
 int main(void) {
     /* turbo: off while the game is at its target and nothing is late */
@@ -117,8 +117,24 @@ int main(void) {
 #include <assert.h>
 #include <sched.h>
 #include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+static inline uint32_t dm_prime_core_mask(const long *mhz, int n) {   /* dm/host/dm_perf_policy.h: the fastest tier */
+    long top = 0, lo = 0; if (n > 32) n = 32;
+    for (int c = 0; c < n; c++) { if (mhz[c] > top) top = mhz[c]; if (mhz[c] && (!lo || mhz[c] < lo)) lo = mhz[c]; }
+    if (!top || top == lo) return 0;
+    uint32_t mask = 0; for (int c = 0; c < n; c++) if (mhz[c] == top) mask |= 1u << c;
+    return mask;
+}
+static inline uint32_t dm_big_core_mask(const long *mhz, int n) {   /* dm/host/dm_perf_policy.h: every core above the slowest */
+    long top = 0, lo = 0; if (n > 32) n = 32;
+    for (int c = 0; c < n; c++) { if (mhz[c] > top) top = mhz[c]; if (mhz[c] && (!lo || mhz[c] < lo)) lo = mhz[c]; }
+    if (!top || top == lo) return 0;
+    uint32_t mask = 0; for (int c = 0; c < n; c++) if (mhz[c] > lo) mask |= 1u << c;
+    return mask;
+}
 ''' + pin_set + r'''
 int main(void) {
     char l[160]; long hi = -1;

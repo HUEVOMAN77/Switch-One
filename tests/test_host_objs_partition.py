@@ -61,9 +61,12 @@ _GENERATED = {'game_profile.h', 'android_profile.h'}   # only define the macros
 
 
 def _strip_comments(text):
-    """C comments out: a macro named in a comment is not a use."""
+    """C comments and string literals out: a macro named in a comment or in a
+    string is not a use (getenv("DM_GAME_ID") reads the environment, it does
+    not bake a profile into the object)."""
     text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
-    return re.sub(r'//[^\n]*', '', text)
+    text = re.sub(r'//[^\n]*', '', text)
+    return re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
 
 
 def _resolve(name, including):
@@ -114,7 +117,7 @@ def _uses_profile(source):
 
 
 def core_sources():
-    """The 89 sources of the Android --play build, as build.py lists them
+    """The 94 sources of the Android --play build, as build.py lists them
     (host, mount, gfx, the three .S files, the Android port files, jni_android.c)."""
     host = [p for p in sorted(DM.glob('host/*.c')) if p.name != 'hle_movie_avc.c']
     mount = sorted(DM.glob('mount/*.c'))   # Modo Montaje: dm_mount.c + dm_rom_provider.c, generic (no profile macro)
@@ -149,10 +152,14 @@ class PartitionAnalysisTests(unittest.TestCase):
                 per_game.add(source.relative_to(DM).as_posix())
             else:
                 generic.append(source)
-        self.assertEqual(len(core_sources()), 89, 'the --play build must stay 89 sources')
-        self.assertEqual(per_game, EXPECTED_PER_GAME,
-                         f'per-game set moved: extra {sorted(per_game - EXPECTED_PER_GAME)}, missing {sorted(EXPECTED_PER_GAME - per_game)}')
-        self.assertEqual(len(generic), 72)
+        self.assertEqual(len(core_sources()), 94, 'the --play build must stay 94 sources')   # the KYVREN generic sources (DRS, passthrough, LSFG, DQ, UBO, subgroup) over Fase 0's 89; none of them per-game
+        # jni_android.c only names DM_GAME_ID in a string (setenv from the shell's
+        # title ID): the analysis finds it generic, and PER_GAME_SOURCES keeps it
+        # per-game conservatively (its object is the --play link's own anyway)
+        analysed = EXPECTED_PER_GAME - {'android/jni_android.c'}
+        self.assertEqual(per_game, analysed,
+                         f'per-game set moved: extra {sorted(per_game - analysed)}, missing {sorted(analysed - per_game)}')
+        self.assertEqual(len(generic), 78)
         self.assertEqual(host_objs.PER_GAME_SOURCES, EXPECTED_PER_GAME,
                          'build.py must compile exactly the analysed per-game set on the phone')
 

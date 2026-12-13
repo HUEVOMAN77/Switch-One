@@ -1552,10 +1552,10 @@ class PhonePort(pipeline.Port):
             # captures each missing shader at its first use, and the next universal pack translates the captures.
             try:
                 self._shaders_translated()
-            except BuildError as e:
+            except Exception as e:   # best effort means every failure of the stage, not only BuildError (a missing tool, a full disk, a bad capture)
                 self.dmsv = None
                 PROG.end('none: no shader bundle in this pack (see below)')
-                say(f'[RED] shaders: none translated for this universal pack ({e}); the game still loads, each shader it asks for is captured at its first use, and making the universal pack again translates the captures')
+                say(f'[RED] shaders: none translated for this universal pack ({type(e).__name__}: {e}); the game still loads, each shader it asks for is captured at its first use, and making the universal pack again translates the captures')
             return
         self._shaders_translated()
 

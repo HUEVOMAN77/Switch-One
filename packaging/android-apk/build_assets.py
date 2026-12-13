@@ -529,6 +529,9 @@ def dotnet_runtime(cache):
         if item: break
     if not item: raise SystemExit(f'no .NET runtime {DOTNET_MAJOR} for linux-arm64 in {DOTNET_INDEX}')
     target = cache / Path(item['url']).name
+    if target.exists() and hashlib.sha512(target.read_bytes()).hexdigest().lower() != item['hash'].lower():
+        print(f'>> the cached .NET runtime is not the one Microsoft\'s list gives ({item["version"]}): fetching it again')
+        target.unlink()
     if not target.exists():
         print(f'>> the .NET runtime ({item["version"]})')
         req = urllib.request.Request(item['url'], headers={'User-Agent': 'nx2android-android-apk'})
@@ -719,7 +722,7 @@ def env_fingerprint(payload: Path, cache: Path, host_objs: Path = None) -> str:
     h.update(b'payload|' + (file_sha256(payload).encode('ascii') if payload.is_file() else b'missing') + b'\n')
     # the scripts that shape the environment
     here = Path(__file__).resolve().parent
-    for name in ('build_assets.py', 'rootfs_trim.py', 'patch_interp.py', 'fix_globalization.py'):
+    for name in ('build_assets.py', 'rootfs_trim.py', 'patch_interp.py', 'fix_globalization.py', 'build_nx_extract.py', 'build_adrenotools.py'):
         p = here / name
         h.update(f'script|{name}|'.encode() + (file_sha256(p).encode('ascii') if p.is_file() else b'missing') + b'\n')
     # the tool's tree, as the app stages it (the profiles are not in it: they travel on their own)
@@ -734,8 +737,15 @@ def env_fingerprint(payload: Path, cache: Path, host_objs: Path = None) -> str:
         names = sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
         for n in names:
             h.update(f'{prefix}|{n}\n'.encode())
-    dotnet = sorted(cache.glob('dotnet-runtime-linux-arm64.tar.gz'))
-    h.update(b'dotnet|' + (dotnet[0].name.encode() if dotnet else b'missing') + b'\n')
+    dotnet = sorted(cache.glob('dotnet-runtime-*-linux-arm64.tar.gz'))   # the file's name carries its version
+    if not dotnet: h.update(b'dotnet|missing\n')
+    for p in dotnet:
+        h.update(f'dotnet|{p.name}|'.encode() + file_sha256(p).encode('ascii') + b'\n')
+    # the embedding model and the license texts ride in the environment too (stage_tree): a change
+    # to either repacks, it does not reuse parts that hold the old one
+    for rel in ('.memembed/memory-embed', 'LICENSE', 'NOTICE.md', 'THIRD_PARTY_NOTICES.md', 'android/NOTICE.md'):
+        p = REPO / rel
+        h.update(f'extra|{rel}|'.encode() + (file_sha256(p).encode('ascii') if p.is_file() else b'missing') + b'\n')
     driver = cache / DRIVER_NAME
     h.update(b'driver|' + (file_sha256(driver).encode('ascii') if driver.is_file() else b'missing') + b'\n')
     # the host's precompiled objects (jugar-sin-portear, Fase 1): their files'
@@ -797,10 +807,12 @@ def environment_parts(out: Path, env_out: Path, apk: Path, fingerprint: str) -> 
     parts = []
     for root in ENV_PARTS:
         archive = env_out / env_part_name(root)
-        with archive.open('wb') as raw, \
+        part_file = archive.with_name(archive.name + '.part')   # whole or not at all: a killed pack leaves the old part, never half of the new one
+        with part_file.open('wb') as raw, \
                 gzip.GzipFile(filename='', mode='wb', fileobj=raw, compresslevel=6, mtime=0) as gz, \
                 tarfile.open(fileobj=gz, mode='w') as tar:
             unpacked = _pack_one(tar, root, out)
+        part_file.replace(archive)
         part = {'root': root, 'name': archive.name, 'sha256': file_sha256(archive),
                 'sizeBytes': archive.stat().st_size, 'unpackedBytes': unpacked}
         parts.append(part)
@@ -814,8 +826,10 @@ def environment_parts(out: Path, env_out: Path, apk: Path, fingerprint: str) -> 
                 'parts': parts,
                 'fingerprint': fingerprint}
     text = json.dumps(manifest, indent=2) + '\n'
-    (env_out / 'environment.json').write_text(text, encoding='utf-8')
-    (apk / 'environment.json').write_text(text, encoding='utf-8')
+    for folder in (env_out, apk):   # the manifest last and whole: it only ever names parts that are already in place
+        tmp = folder / 'environment.json.part'
+        tmp.write_text(text, encoding='utf-8')
+        tmp.replace(folder / 'environment.json')
     (env_out / ENV_REUSED_MARKER).unlink(missing_ok=True)
     print(f'>> the environment in three parts: {manifest["totalPackedBytes"] / 2**20:.0f} MB '
           f'({manifest["totalUnpackedBytes"] / 2**20:.0f} MB unpacked), stamp {manifest["stamp"][:16]}')

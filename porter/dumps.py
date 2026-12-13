@@ -6,7 +6,11 @@
 import hashlib, os, re, struct
 from pathlib import Path
 
-from porter.upstream import BuildError
+try:
+    from porter.upstream import BuildError
+except ImportError:   # the mount reader (porter/mount_meta.py) needs only this module: without the
+    class BuildError(Exception):   # profiles tree (dm/games) upstream cannot load, and identity of the
+        pass                       # dump files must still work; in the whole tree the class above is the one
 
 EXTS = ('nsp', 'xci', 'nsz', 'xcz')   # the dumps a game folder may hold
 COMPRESSED = ('.nsz', '.xcz')
@@ -51,28 +55,44 @@ def entries(path):
 
 
 def _fs(f, at, esize):   # a PFS0 (entries of 0x18 bytes) or HFS0 (0x40) at offset at: its files with offsets in the file
-    f.seek(at); magic, n, st = struct.unpack('<4sII4x', f.read(16))
+    f.seek(0, 2); fsize = f.tell()
+    f.seek(at); head = f.read(16)
+    if len(head) < 16: raise BuildError(f'{f.name} ends inside a PFS0 / HFS0 header at {at:#x}')
+    magic, n, st = struct.unpack('<4sII4x', head)
     if magic not in (b'PFS0', b'HFS0'): raise BuildError(f'no PFS0 / HFS0 at {at:#x} of {f.name}')
+    if at + 16 + n * esize + st > fsize: raise BuildError(f'{f.name}: a PFS0 / HFS0 table of {n} files runs past the end of the dump')
     ent, strs = f.read(n * esize), f.read(st)
     data = at + 16 + n * esize + st
     out = []
     for i in range(n):
         off, size, name = struct.unpack_from('<QQI', ent, i * esize)
+        if name > len(strs): raise BuildError(f'{f.name}: a file name offset runs past the string table')
         e = strs.find(b'\0', name)   # some packers leave out the last name's NUL when it ends the string table
         out.append((strs[name:e if e >= 0 else len(strs)].decode(), data + off, size))
     return out
 
 
 def _ncz_head(f, at):   # an NCZ's sections [(offset, size, crypto type, key, counter)] and its block header (None: one zstd stream), f left after both
-    f.seek(at + NCA_HEAD)
-    magic, n = struct.unpack('<8sQ', f.read(16))
+    f.seek(0, 2); fsize = f.tell()
+    f.seek(at + NCA_HEAD); head = f.read(16)
+    if len(head) < 16: raise BuildError(f'{f.name} ends inside an NCZ header at {at:#x}')
+    magic, n = struct.unpack('<8sQ', head)
     if magic != b'NCZSECTN': raise BuildError(f'not an NCZ (no NCZSECTN) at {at:#x} of {f.name}')
-    secs = [(o, s, c, k, ctr) for o, s, c, _, k, ctr in (struct.unpack('<QQQQ16s16s', f.read(0x40)) for _ in range(n))]
+    if n > 64 or at + NCA_HEAD + 16 + n * 0x40 > fsize: raise BuildError(f'{f.name}: an NCZ section table of {n} sections runs past the end of the dump')
+    secs = []
+    for _ in range(n):
+        row = f.read(0x40)
+        if len(row) < 0x40: raise BuildError(f'{f.name} ends inside an NCZ section table')
+        o, s, c, _, k, ctr = struct.unpack('<QQQQ16s16s', row)
+        secs.append((o, s, c, k, ctr))
     if secs and secs[0][0] > NCA_HEAD: secs.insert(0, (NCA_HEAD, secs[0][0] - NCA_HEAD, 1, b'', b''))   # older compressors start the first section after the header: the gap is plain
     pos = f.tell(); block = None
     if f.read(8) == b'NCZBLOCK':
-        ver, typ, _, exp, nb, size = struct.unpack('<BBBBIQ', f.read(16))
+        bh = f.read(16)
+        if len(bh) < 16: raise BuildError(f'{f.name} ends inside an NCZBLOCK header')
+        ver, typ, _, exp, nb, size = struct.unpack('<BBBBIQ', bh)
         if not 14 <= exp <= 32: raise BuildError(f'a damaged NCZBLOCK header in {f.name} (block size 2^{exp})')
+        if f.tell() + 4 * nb > fsize: raise BuildError(f'{f.name}: an NCZBLOCK table of {nb} blocks runs past the end of the dump')
         block = (1 << exp, size, struct.unpack(f'<{nb}I', f.read(4 * nb)))
     else: f.seek(pos)
     return secs, block

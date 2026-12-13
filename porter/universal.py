@@ -514,11 +514,13 @@ def fetch_bundle(cache_dir, key, dmsv, report):
     if not (src.is_file() and src.stat().st_size > 0 and srep.is_file() and snote.is_file()):
         return None
     try:
-        for s, d in ((src, Path(dmsv)), (srep, Path(report))):
+        staged = []
+        for s, d in ((src, Path(dmsv)), (srep, Path(report))):   # both copied whole first: a failure on the report must not leave a new bundle beside the old report
             d.parent.mkdir(parents=True, exist_ok=True)
             tmp = d.with_name(d.name + '.part')
             shutil.copyfile(s, tmp)
-            os.replace(tmp, d)
+            staged.append((tmp, d))
+        for tmp, d in staged: os.replace(tmp, d)
         return snote.read_text(encoding='utf-8').strip()
     except OSError:
         return None

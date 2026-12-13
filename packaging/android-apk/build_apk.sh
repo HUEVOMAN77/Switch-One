@@ -29,7 +29,7 @@ cd -- "$(dirname -- "$0")/../.."
 root=$PWD
 here=$root/packaging/android-apk
 cache=$here/.cache
-variant=${1:-debug}
+variant="debug"
 # --no-payload: only the app, without the rootfs and the build tools (the phone already has them unpacked)
 payload_flag=""
 # --bundle-payload: the whole environment in the APK, the old way (a big APK, no download)
@@ -39,11 +39,18 @@ force_env_flag=""
 # --kyvren: the KYVREN app module instead of Switch One
 module="app"
 for a in "$@"; do
-    [[ $a == --kyvren ]] && module="kyvren"
-    [[ $a == --no-payload ]] && payload_flag="-PnoPayload"
-    [[ $a == --bundle-payload ]] && bundle_flag="1"
-    [[ $a == --force-env ]] && force_env_flag="--force-env"
+    case "$a" in
+        debug|release) variant="$a" ;;
+        --kyvren) module="kyvren" ;;
+        --no-payload) payload_flag="-PnoPayload" ;;
+        --bundle-payload) bundle_flag="1" ;;
+        --force-env) force_env_flag="--force-env" ;;
+        *) echo "usage: bash packaging/android-apk/build_apk.sh [debug|release] [--bundle-payload] [--force-env] [--no-payload] [--kyvren]" >&2; exit 2 ;;
+    esac
 done
+# A failed build must leave no APK that could be uploaded as this build's: the old one goes now,
+# not just before Gradle (a failure in the assets would otherwise leave it looking fresh).
+rm -f "$root/android/$module/build/outputs/apk/$variant/"*.apk
 # The packager reads the built app's version from this module's build file
 # (on the kyvren branch the Switch One module does not exist).
 export NX2A_APP_MODULE="$module"
@@ -198,7 +205,38 @@ echo ">> the APK"
 rm -f "$root/android/$module/build/outputs/apk/$variant/"*.apk
 cd "$root/android"
 ./gradlew ":$module:assemble$("$py" -c "print('Debug' if '$variant' == 'debug' else 'Release')")" $payload_flag --console=plain
-apk=$(ls -t "$root/android/$module/build/outputs/apk/$variant"/*.apk | head -1)
+apks=("$root/android/$module/build/outputs/apk/$variant"/*.apk)
+[[ ${#apks[@]} -eq 1 && -f ${apks[0]} ]] || die "expected exactly one APK in android/$module/build/outputs/apk/$variant, found ${#apks[@]}"
+apk=${apks[0]}
+if [[ -z $payload_flag && -z $bundle_flag ]]; then
+    # The four release assets belong together: the manifest inside the APK is the one beside the
+    # parts, and every part is there whole with the size and SHA-256 the manifest promises.
+    # A mismatch dies here, not on the player's phone.
+    "$py" - "$apk" "$cache/env-dist" <<'PYEOF' || die "the APK and the environment parts do not belong together (see above): do not upload them"
+import hashlib, json, sys, zipfile
+from pathlib import Path
+apk, env = Path(sys.argv[1]), Path(sys.argv[2])
+manifest_file = env / 'environment.json'
+if not manifest_file.is_file():
+    print(f'no {manifest_file}', file=sys.stderr); raise SystemExit(1)
+text = manifest_file.read_bytes()
+with zipfile.ZipFile(apk) as z:
+    try: inside = z.read('assets/environment.json')
+    except KeyError:
+        print('the APK carries no assets/environment.json', file=sys.stderr); raise SystemExit(1)
+if inside != text:
+    print('assets/environment.json in the APK is not the environment.json beside the parts', file=sys.stderr); raise SystemExit(1)
+manifest = json.loads(text)
+for part in manifest.get('parts', []):
+    f = env / part['name']
+    if not f.is_file():
+        print(f'missing part {f}', file=sys.stderr); raise SystemExit(1)
+    data_hash = hashlib.sha256(f.read_bytes()).hexdigest()
+    if f.stat().st_size != part['sizeBytes'] or data_hash != part['sha256']:
+        print(f'part {part["name"]} does not match the manifest (size or SHA-256)', file=sys.stderr); raise SystemExit(1)
+print(f'>> verified: the APK manifest and the {len(manifest.get("parts", []))} environment parts belong together')
+PYEOF
+fi
 echo
 echo "APK: $apk ($(du -m "$apk" | cut -f1) MB)"
 if [[ -z $payload_flag && -z $bundle_flag ]]; then

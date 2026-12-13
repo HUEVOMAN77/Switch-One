@@ -491,9 +491,16 @@ class Port:
             if nsp.free_gb(d) < total / 2**30 + 1: raise BuildError(f'decompressing {", ".join(p.name for p in todo)} needs {total / 2**30:.1f} GB on the volume of {d}, which has {nsp.free_gb(d):.1f} GB free')
             PROG.add(1); PROG.stage('decompress NSZ / XCZ', unit='B', total=total)
             def done(k): n[0] += k; PROG.set(done=n[0])
+            taken = {q.name for q in self.unpacked.values()}
             for p in todo:
                 say(f'decompressing {p.name} ({sizes[p] / 2**30:.2f} GB) → {d}')
-                self.unpacked[p] = dumps.decompress(p, d / dumps.unpacked_name(p), done)
+                name = dumps.unpacked_name(p)
+                if name in taken:   # two dumps of one stem (base.nsz + base.xcz, or two folders): one NSP each, never one over the other
+                    stem = name[:-4]; k = 2
+                    while f'{stem} ({k}).nsp' in taken: k += 1
+                    name = f'{stem} ({k}).nsp'
+                taken.add(name)
+                self.unpacked[p] = dumps.decompress(p, d / name, done)
             PROG.end(f'{len(todo)} file{"s" if len(todo) > 1 else ""}, {nsp.amount(total, "B")}, NCAs checked against their SHA-256 (not in ticketless dumps, whose NCA headers were rewritten)')
         return {p: self.unpacked.get(p, p) for p in paths}
 

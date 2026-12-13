@@ -30,6 +30,8 @@ static int logs, sharpness = 50, selected;
 #define VKLOG(...) (++logs)
 #define VK_NULL_HANDLE 0
 static int sr_on(void) { return 1; }
+static int fsr_want(void) { return 0; }   /* KYVREN 1.2 DRS/FSR1: not lowered here, SGSR draws */
+static int fsr_ready(void) { return 0; }
 static int sr_sharp(void) { return sharpness; }
 static int sr_ready(unsigned slot, vkimg_t *im, VkImageView midpoint) {
     (void)slot; selected = midpoint ? midpoint : im->img; return 1;
@@ -46,8 +48,8 @@ static void present(int generated, int bottom_up) {
     VkOffset3D offsets[2] = {{cx, bottom_up ? cy + ch : cy, 0}, {cx+cw, bottom_up ? cy : cy+ch, 1}};
     int capture = generated, cb = 0, k = 0, ticket = 1; double period = 1.0/30;
 ''' + csrc.between(src, '    VkImage source = im->img;', '    int stretch = dm_overlay_stretch() != 0;') + csrc.between(
-            src, '    int sr = ', '    VkImageLayout lay;') + r'''
-    assert(sr && selected == (generated ? 2 : 1));
+            src, '    int fsr = fsr_want();', '    VkImageLayout lay;') + r'''
+    assert(sr && !use_fsr && selected == (generated ? 2 : 1));
     assert(source == (generated ? 3 : 1)); (void)period; (void)ticket;
 ''' + csrc.between(src, '        float src_w = generated', '        vkCmdBindPipeline(') + r'''
     assert(pc.vp[2] == (generated ? cw : 640) && pc.vp[3] == (generated ? ch : 400));

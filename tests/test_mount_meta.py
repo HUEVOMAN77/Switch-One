@@ -137,7 +137,9 @@ def nca(content_type, title_id, section=b'', fs_header=None, rights_id=b'',
         for i in range(0, 0xC00, 0x200))
     if not section:
         return encrypted_header
-    nonce = struct.pack('>II', GENERATION, SECURE_VALUE)
+    # IV CTR real: BE(secure_value) || BE(generation) (mount_meta._read_control);
+    # el orden contrario era la invención anterior a la Fase 5
+    nonce = struct.pack('>II', SECURE_VALUE, GENERATION)
     cipher = AES.new(section_key, AES.MODE_CTR, nonce=nonce,
                      initial_value=section_start >> 4)
     body = cipher.encrypt(section)
@@ -328,7 +330,7 @@ class MountMeta(unittest.TestCase):
         plain_nca = nca(mount_meta.CONTENT_CONTROL, BASE, section, fs_header)
         section_start = 0x4000
         section_size = len(plain_nca) - section_start
-        nonce = struct.pack('>II', GENERATION, SECURE_VALUE)
+        nonce = struct.pack('>II', SECURE_VALUE, GENERATION)   # contador NCZ: BE(secure) || BE(generation), como el IV real
         ncz = bytearray(plain_nca[:section_start])
         ncz += struct.pack('<8sQ', b'NCZSECTN', 1)
         ncz += struct.pack('<QQQQ16s16s', section_start, section_size, 3, 0,

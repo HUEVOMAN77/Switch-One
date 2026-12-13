@@ -217,7 +217,10 @@ class _SectionReader:
         if skip:
             cipher = AES.new(self.key, AES.MODE_CTR, nonce=self.nonce,
                              initial_value=(offset - skip) >> 4)
-            return cipher.decrypt(self.source(offset - skip, size + skip))[skip:]
+            raw = self.source(offset - skip, size + skip)
+            if len(raw) < size + skip:
+                raise MetaError('corrupt', 'the dump ends inside the control section')
+            return cipher.decrypt(raw)[skip:]
         return cipher.decrypt(raw)
 
 
