@@ -80,7 +80,7 @@ def romfs_sizes(d):   # {path in the RomFS: size} of the pack in d, '/'-separate
 
 
 def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, aoc_mounted=(), sysdata=None, language='en-US', languages=(), package=None, env=(), settings=None, files=None, text=None,
-          icon=None, drivers=None, profile_h=None, pack_base=None, romfs_at=None, exe=None, progress=None, game_cfg=None, romfs_mount=None, mount_keys=None):
+          icon=None, drivers=None, profile_h=None, pack_base=None, romfs_at=None, exe=None, progress=None, game_cfg=None, romfs_mount=None, mount_keys=None, romfs_container=None):
     """Write the pack to dst (replacing it). profile: the AndroidProfile; package: the app's, when not the profile's; env: more env.txt rows, after the profile's; settings: settings.txt values over the profile's;
     languages: supported Switch language codes from the NACP when language is 'system';
     files: {name in the pack: source} (the 60 fps memory writes, fpslock.tsv; the button-icon font; subfolders for the app's mode: host/, drivers/, overlay/, icon.png);
@@ -89,6 +89,11 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     romfs_at: a folder on the device that holds the game's RomFS (the app's mode: the build folder's own RomFS). The pack does not carry the RomFS then: its env.txt says where the host reads it from,
     and the manifest says the same, so the app knows the pack needs that folder.
     game_cfg: a universal pack's game.cfg text (porter/universal.py); the manifest then says universal, and no profile travels.
+    romfs_container: el contenedor NXZR verificado (KYVREN 1.3): el dict de porter/stream_pack.py vía
+    phone_port.pack_container ({'tree', 'manifest', 'files', 'packed', 'raw', 'bytes'}); el árbol NXZR entra
+    como romfs (o romfs_at en el modo app) con DM_ROMFS_ZSTD=1 en env, y el manifiesto del paquete lo registra
+    en 'romfs_container' para que la app sepa que rom vive en ese árbol y no en una extracción. Sin NCA ni
+    BKTR en runtime. None = el clásico de siempre, sin cambios;
     romfs_mount: the original dumps the host mounts rom from (Modo Montaje Fases 4-6, DM_ROMFS_MOUNT in env.txt as a
     ':'-separated base+update+DLC list, the manifest's romfs_mount); aoc_mounted: DLC indices served from those dumps
     (DM_AOC_OWNED in env.txt, no aoc folder in the pack);
@@ -160,6 +165,7 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     if profile_h: man['profile_h'] = profile_h
     if game_cfg: man['universal'] = True   # no profile, no profile_h: the host is the universal one, the constants are game.cfg
     if romfs_mount: man['romfs_mount'] = romfs_mount   # Modo Montaje: the dump rom is read from, so the app can say so (and warn before it is moved)
+    if romfs_container: man['romfs_container'] = dict(romfs_container)   # contenedor NXZR: árbol + manifiesto + cuentas, para la app y para volver al clásico sabiendo qué podar
     if parts := {p: k for p in SEEDABLE if (k := part_key(tmp, p))}: man['parts'] = parts   # the content keys install's seeding compares
     (tmp / MANIFEST).write_text(json.dumps(man, indent=2), encoding='utf-8')
     # the exported saves (the player's backups) are not the build's own: the pack is rebuilt whole, so they are put aside and put back
