@@ -11,9 +11,9 @@
 
 # --- JNI por nombre: el proceso de juego ---
 # com.nx.android.game.Native (android/app/src/main/java/com/nx/android/game/Native.kt):
-# object con 12 @JvmStatic external fun. nxnative/dm/android/jni_android.c los implementa
-# como Java_com_nx_android_game_Native_start / setSurface / externalSurface / frontCaps /
-# perfGameMode / motion / key / lifecycle / audioSet / audioGet, y
+# object con 13 @JvmStatic external fun. nxnative/dm/android/jni_android.c los implementa
+# como Java_com_nx_android_game_Native_start / mountCheck / setSurface / externalSurface /
+# frontCaps / perfGameMode / motion / key / lifecycle / audioSet / audioGet, y
 # android/app/src/main/cpp/jni_vkprobe.c como
 # Java_com_nx_android_game_Native_probeVulkanCaps / probeVulkanCapsForDriver. Sin el nombre
 # de la clase, la primera llamada lanza UnsatisfiedLinkError y el juego no arranca.
@@ -32,8 +32,9 @@
 
 # com.nx.android.game.GameActivity (android/app/src/main/java/com/nx/android/game/GameActivity.kt):
 # el host busca estos 3 métodos por nombre sobre el objeto Activity con GetMethodID
-# (nxnative/dm/android/front_android.c:1913-1917, y de nuevo en 1973-1977 para la cáscara
-# standalone; los guarda en g_audio_menu_method, g_exit_method y g_lossless_import_method):
+# (nxnative/dm/android/front_android.c:1914-1918 en dm_front_boot, y openAudioMenu/exitGame
+# de nuevo en 1975-1977 para la cáscara standalone; los guarda en g_audio_menu_method,
+# g_exit_method y g_lossless_import_method):
 # openAudioMenu (el menú de audio del juego), exitGame (salir del juego desde el menú de
 # pausa) e importLosslessDll (importar Lossless.dll). La clase en sí la guarda el manifiesto
 # (es una activity declarada en AndroidManifest.xml); los métodos, no: sin sus nombres, el
@@ -73,5 +74,12 @@
 # quitar un string o un drawable que se use. Los META-INF/{AL2.0,LGPL2.1} de las
 # dependencias ya se excluyen en build.gradle.kts a propósito: el índice consolidado de
 # licencias es THIRD_PARTY_NOTICES.md.
-# Los Java_org_nx2a_ExternalActivity_* de front_android.c son símbolos muertos: no existe
-# esa clase Java en la app (bajo org/nx2a solo está GameFiles.java), nada los llama.
+# Los Java_org_nx2a_ExternalActivity_* de front_android.c/gfx_vk_present.c no necesitan
+# keep en KYVREN: org.nx2a.ExternalActivity existe en nxnative/dm/android/java (la cáscara
+# standalone), pero el sourceSet de :kyvren solo compila android/kyvren/src y
+# android/app/src, donde bajo org/nx2a solo está GameFiles.java; nada en el APK los llama.
+# Tampoco readKeyboard (keyboard_android.inc lo busca por nombre sobre la Activity):
+# com.nx.android.game.GameActivity no lo declara, la búsqueda falla, el host lo cachea
+# como ausente (-2) y usa su teclado compartido; la cáscara standalone sí lo declara
+# (org.nx2a.GameActivity/KeyboardExternalActivity) y no pasa por R8. Si algún día la
+# app declara readKeyboard, hay que agregarlo al keepclassmembers de GameActivity.

@@ -42,8 +42,8 @@ public final class ExternalDisplay implements DisplayManager.DisplayListener {
     public void stop() {
         if (!active) return;
         active = false;
-        displays.unregisterDisplayListener(this);
-        dismiss();
+        try { if (displays != null) displays.unregisterDisplayListener(this); }
+        finally { dismiss(); }
     }
 
     private void dismiss() {
@@ -57,7 +57,7 @@ public final class ExternalDisplay implements DisplayManager.DisplayListener {
     private void update() {
         if (!active) return;
         Display[] candidates = displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
-        Display selected = candidates.length == 0 ? null : candidates[0];
+        Display selected = candidates == null || candidates.length == 0 ? null : candidates[0];
         if (selected == null) { dismiss(); return; }
         if (presentation != null && selected.getDisplayId() == displayId) return;
         dismiss();

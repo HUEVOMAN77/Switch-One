@@ -38,12 +38,20 @@ class Game:
     def builds(self):
         """{version: {'display': display version, module name: build ID, ...}}"""
         out = {}
-        for ver, disp, *mods in self.values('build'):
+        for row in self.values('build'):
+            if len(row) < 2 or any('=' not in m for m in row[2:]):
+                raise SystemExit(f'{self.dir / "game.tsv"}: build row is <version> <display> <module>=<build ID>...: {row}')
+            ver, disp, mods = row[0], row[1], row[2:]
+            if ver in out: raise SystemExit(f'{self.dir / "game.tsv"}: build {ver} is registered twice')
             out[ver] = dict([('display', disp)] + [tuple(m.split('=', 1)) for m in mods])
         return out
 
     def pairs(self, key):   # "a=b c=d" → [(a, b), (c, d)]
-        return [tuple(w.split('=', 1)) for w in self.words(key)]
+        out = []
+        for w in self.words(key):
+            if '=' not in w: raise SystemExit(f'{self.dir / "game.tsv"}: {key} takes a=b pairs: {w!r}')
+            out.append(tuple(w.split('=', 1)))
+        return out
 
 
 def extra_dirs():   # profile folders outside the repository (DM_GAMES_DIR), searched after dm/games

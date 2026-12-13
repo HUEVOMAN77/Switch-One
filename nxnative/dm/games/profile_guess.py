@@ -33,12 +33,17 @@ MiB = 1 << 20
 def nso(path):
     """An NSO module: its three segments decompressed (the image without bss), build ID, segment sizes and bss size"""
     import lz4.block
-    d = Path(path).read_bytes(); flags = struct.unpack_from('<I', d, 0xc)[0]
+    d = Path(path).read_bytes()
+    if len(d) < 0x70 or d[:4] != b'NSO0': raise ValueError(f'{path}: not an NSO module (truncated or wrong magic)')
+    flags = struct.unpack_from('<I', d, 0xc)[0]
     segs = [struct.unpack_from('<III', d, 0x10 + i * 0x10) for i in range(3)]; csz = struct.unpack_from('<III', d, 0x60)
     img = bytearray(segs[2][1] + segs[2][2])
     for i, (fo, mo, sz) in enumerate(segs):
+        if mo + sz > len(img) or fo + csz[i] > len(d): raise ValueError(f'{path}: NSO segment {i} runs past the file/image')
         raw = d[fo:fo + csz[i]]
-        img[mo:mo + sz] = lz4.block.decompress(raw, uncompressed_size=sz) if flags >> i & 1 else raw
+        seg = lz4.block.decompress(raw, uncompressed_size=sz) if flags >> i & 1 else raw
+        if len(seg) != sz: raise ValueError(f'{path}: NSO segment {i} is {len(seg)} bytes, its header says {sz}')
+        img[mo:mo + sz] = seg
     return bytes(img), d[0x40:0x50].hex(), [sz for _, _, sz in segs], struct.unpack_from('<I', d, 0x3c)[0]
 
 
@@ -54,7 +59,11 @@ def romfs_files(romfs):   # (path, size, first 32 bytes) of every RomFS file: fr
     if romfs.is_file():
         for line in romfs.read_text(errors='replace').splitlines():
             if line.startswith('#'): continue
-            path, size, head = line.split('\t'); yield path, int(size), bytes.fromhex(head)
+            cols = line.split('\t')
+            if len(cols) != 3: continue   # una línea rota del manifest no tumba la encuesta entera
+            path, size, head = cols
+            try: yield path, int(size), bytes.fromhex(head)
+            except ValueError: continue
         return
     for d, _, names in os.walk(romfs):
         for n in names:
@@ -66,7 +75,8 @@ def romfs_files(romfs):   # (path, size, first 32 bytes) of every RomFS file: fr
 def npdm(path):   # (system resource size, program ID) from main.npdm; a non-zero system resource means virtual address memory (Engage 16 MB); (0, None) without the file
     if not Path(path).exists(): return 0, None
     d = Path(path).read_bytes(); a = d.find(b'ACI0')
-    return (struct.unpack_from('<I', d, 0x14)[0] if d[:4] == b'META' else 0), (struct.unpack_from('<Q', d, a + 0x10)[0] if a >= 0 else None)
+    return (struct.unpack_from('<I', d, 0x14)[0] if d[:4] == b'META' and len(d) >= 0x18 else 0), \
+           (struct.unpack_from('<Q', d, a + 0x10)[0] if a >= 0 and a + 0x18 <= len(d) else None)
 
 
 def is_64bit(path):   # main.npdm's Is64BitInstruction flag (META byte 0xC, bit 0); None without the file. A 32-bit game (AArch32: Rune Factory 4 Special, issue #161) has ELF32 modules the tools do not read
@@ -80,6 +90,7 @@ def facts_of(exefs, romfs):
     exefs = Path(exefs)
     F = {'mods': {}, 'markers': {}, 'sdkver': set(), 'comps': set(), 'unity': set(), 'glslc': 0, 'glsl_src': 0, 'gl_names': 0, 'gl_src': 0, 'sysres': 0, 'program': None}
     for p in sorted(exefs.iterdir()):
+        if not p.is_file(): continue
         with open(p, 'rb') as f:
             if f.read(4) != b'NSO0': continue
         img, bid, szs, bss = nso(p)
@@ -129,6 +140,7 @@ def host_hooks():   # the host's own functions for imports, leaving out the HLE_
 def guess(F, hooks=None):
     """{key: (value, reason)} for the keys the files decide, in profile order; keys left out keep game.py's defaults"""
     G, mods, R = {}, F['mods'], F['romfs']
+    if 'main' not in mods: raise ValueError('the ExeFS has no main module')
     imp = mods['main']['imports']
     hooks = host_hooks() if hooks is None else hooks
     preset = engine(F)
@@ -234,7 +246,7 @@ def build_sources(exefs, romfs, modules):
             if n.endswith('.pkz'):
                 with open(os.path.join(d, n), 'rb') as f:
                     h = f.read(0x20)
-                    if h[:4] == b'pkzl':
+                    if len(h) == 0x20 and h[:4] == b'pkzl':
                         cnt, eo, nl = struct.unpack_from('<III', h, 0x10); f.seek(eo + 0x20 * cnt); oodle_pkz += b'OodleKraken\0' in f.read(nl)
     oodle_gfpak = 0   # Game Freak's GFPAK archives (GFLXPACK) whose first entry is Oodle Kraken (compression 3: Pokémon Legends: Arceus; Sword's are LZ4)
     for d, _, names in os.walk(romfs):
@@ -242,7 +254,7 @@ def build_sources(exefs, romfs, modules):
             if n.endswith('.gfpak'):
                 with open(os.path.join(d, n), 'rb') as f:
                     h = f.read(0x20)
-                    if h[:8] == b'GFLXPACK' and struct.unpack_from('<I', h, 0x10)[0]:
+                    if len(h) == 0x20 and h[:8] == b'GFLXPACK' and struct.unpack_from('<I', h, 0x10)[0]:
                         f.seek(struct.unpack_from('<Q', h, 0x18)[0]); e = f.read(4); oodle_gfpak += len(e) == 4 and struct.unpack_from('<H', e, 2)[0] == 3
     archives = uepak.shader_archive_sources(str(romfs)); io = uepak.io_shader_tocs(str(romfs))
     return shader_sources(imports, glsl_src, glslc_mods, spirv, len(archives) - len(io), trinity, len(uepak.legacy_decoder_paks(str(romfs))), gl_names, gl_src, gl_files, oodle_pkz, oodle_gfpak, len(io))   # #425: a supported IoStore shader library need not have a companion pak

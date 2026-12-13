@@ -102,15 +102,17 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
     @Override public void surfaceChanged(Surface surface, int width, int height) {
         externalSurface(surface);
         if (!phonePad.isShowing()) phonePad.show();
-        phonePad.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        phonePad.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        if (phonePad.getWindow() != null) {
+            phonePad.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            phonePad.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        }
         android.util.Log.i("nx2a-dual", "external surface " + width + "x" + height + "; phone pad shown");
     }
     @Override public void surfaceLost() {
         releasePad();
         if (phonePad.isShowing()) phonePad.dismiss();
         externalSurface(null);
-        audioExecutor.execute(() -> externalAudio(0));
+        try { audioExecutor.execute(() -> externalAudio(0)); } catch (RuntimeException e) { }   // onDestroy ya lo apagó
     }
 
     private void releasePad() {
@@ -128,7 +130,7 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Audio output")
             .setSingleChoiceItems(adapter, -1, (d, which) -> {
                 if (which < 0 || which >= ids.size()) return;
-                int id = ids.get(which); d.dismiss(); audioExecutor.execute(() -> externalAudio(id));
+                int id = ids.get(which); d.dismiss(); try { audioExecutor.execute(() -> externalAudio(id)); } catch (RuntimeException e) { }
             })
             .setNegativeButton("Cancel", null).create();
         Runnable refresh = () -> {
@@ -222,9 +224,14 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
             int W = getWidth(), H = getHeight(), scroll = externalMenuScroll();
             if (menuRaster != null && rasterState == state && rasterScroll == scroll && rasterWidth == W && rasterHeight == H) return menuRaster;
             int[] pixels = externalMenuPixels(W, H, state);
-            if (pixels == null || pixels.length < 3 || pixels[0] <= 0 || pixels[1] <= 0 || pixels.length != 2 + pixels[0] * pixels[1]) return null;
-            if (menuRaster == null || menuRaster.getWidth() != pixels[0] || menuRaster.getHeight() != pixels[1])
+            // long: pixels[0] * pixels[1] en int desborda y la igualdad podía pasar con dims absurdas
+            if (pixels == null || pixels.length < 3 || pixels[0] <= 0 || pixels[1] <= 0
+                    || pixels.length != 2 + (long)pixels[0] * pixels[1]) return null;
+            if (menuRaster == null || menuRaster.getWidth() != pixels[0] || menuRaster.getHeight() != pixels[1]) {
+                Bitmap old = menuRaster;
                 menuRaster = Bitmap.createBitmap(pixels[0], pixels[1], Bitmap.Config.ARGB_8888);
+                if (old != null) old.recycle();
+            }
             menuRaster.setPixels(pixels, 2, pixels[0], 0, 0, pixels[0], pixels[1]);
             rasterState = state; rasterScroll = scroll; rasterWidth = W; rasterHeight = H; return menuRaster;
         }

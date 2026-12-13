@@ -31,7 +31,10 @@ final class GameFiles {
     GameFiles(Activity activity) { this.activity = activity; }
 
     private static String tr(String english, String chinese) {
-        return isChinese() ? chinese : english;
+        // isChinese() es nativo: si la biblioteca no cargó, el LinkageError no debe
+        // escapar (importLossless lo llamaba antes del try y busy quedaba en true).
+        try { return isChinese() ? chinese : english; }
+        catch (LinkageError e) { return english; }
     }
 
     void openLossless() {
@@ -49,7 +52,8 @@ final class GameFiles {
         if (request != LOSSLESS_REQUEST) return false;
         Uri uri = code == Activity.RESULT_OK && data != null ? data.getData() : null;
         if (uri == null) { busy = false; return true; }
-        worker.execute(() -> importLossless(uri));
+        try { worker.execute(() -> importLossless(uri)); }
+        catch (RuntimeException e) { busy = false; return true; }   // executor cerrado (close()): no crashear onActivityResult ni dejar busy
         return true;
     }
 

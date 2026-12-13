@@ -70,7 +70,9 @@ static class P {
         if (a.Length < 4) { Console.Error.WriteLine("usage: nx_extract <prod.keys> <base.nsp> <update.nsp|-> <out dir> [base RomFS dir] [--manifest] [--allow-damaged]\n       nx_extract <prod.keys> --merged <dump> <out dir> [--version N] [base RomFS dir] [--manifest] [--allow-damaged]\n       nx_extract <prod.keys> --aoc <dlc.nsp> <out dir> [--allow-damaged]\n       nx_extract <prod.keys> --aoc <dump> <out dir> <DLC title id hex> [--allow-damaged]\n       nx_extract <prod.keys> --sysdata <firmware dir> <title id> <out dir> [--allow-damaged]"); return 2; }
         KeySet ks = ExternalKeyReader.ReadKeyFile(a[0]);
         if (a[1] == "--aoc") return Aoc(ks, a[2], a[3], a.Length > 4 ? a[4] : null);
-        if (a[1] == "--sysdata") { if (a.Length < 5) { Console.Error.WriteLine("usage: nx_extract <prod.keys> --sysdata <firmware dir> <title id> <out dir> [--allow-damaged]"); return 2; } return SysData(ks, a[2], Convert.ToUInt64(a[3], 16), a[4]); }
+        if (a[1] == "--sysdata") { if (a.Length < 5) { Console.Error.WriteLine("usage: nx_extract <prod.keys> --sysdata <firmware dir> <title id> <out dir> [--allow-damaged]"); return 2; }
+            ulong sysId; try { sysId = Convert.ToUInt64(a[3], 16); } catch (Exception) { Console.Error.WriteLine($"[RED] the title ID must be a hex number: {a[3]}"); return 2; }
+            return SysData(ks, a[2], sysId, a[4]); }
         if (a[1] == "--merged") return Merged(ks, a[2], a[3], a.Length > 4 ? a[4] : null, manifest, verArg);
         var basePkg = OpenNsp(ks, a[1]); var updPkg = a[2] == "-" ? null : OpenNsp(ks, a[2]);
         // A package can hold the game's update as well (a cartridge dump rebuilt with the update merged in): the game is
@@ -90,7 +92,7 @@ static class P {
         Console.WriteLine($"title {baseProg.Header.TitleId:x16}" + (updProg != null ? $", update {updProg.Header.TitleId:x16}" : ""));
         if (ctrl != null) {   // control data (NACP): display version and game name; a raw copy goes to <output dir>/control.nacp for naming the app
             byte[] nacp = Nacp(ctrl);
-            Console.WriteLine($"display version {System.Text.Encoding.ASCII.GetString(nacp, 0x3060, 0x10).TrimEnd('\0')}");
+            Console.WriteLine($"display version {(nacp.Length >= 0x3070 ? System.Text.Encoding.ASCII.GetString(nacp, 0x3060, 0x10).TrimEnd('\0') : "")}");
             Console.WriteLine($"name {TitleName(nacp)}");
             Directory.CreateDirectory(outDir); File.WriteAllBytes(Path.Combine(outDir, "control.nacp"), nacp);
             var (icon, lang) = Icon(ctrl);   // the game icon for the app icon, saved as <output dir>/icon.jpg (build_ipa.sh picks it up)
@@ -224,7 +226,10 @@ static class P {
         foreach (var e in l) {
             Nca n = e.Nca;
             if (n.Header.ContentType != t || (id != null && n.Header.TitleId != id)) continue;
-            if (id != null) { r = n; continue; }   // a title ID names one NCA per content type: the last one wins, as before
+            if (id != null) {   // the update's program NCA carries the base title ID: if the container holds both, the patch one is the update (the last of the same kind wins, as before)
+                if (r == null || IsPatch(n) || !IsPatch(r)) r = n;
+                continue;
+            }
             if (r == null) { r = n; continue; }
             bool np = !IsPatch(n), rp = !IsPatch(r);   // the base game: a merged XCI ("1G+1U+1D") holds the update's Program NCA, a patch NCA, beside the base game's with the same title ID
             if (np != rp) { if (np) r = n; continue; }
@@ -305,7 +310,7 @@ static class P {
         Cnmt app = metas.Where(m => m.Type == ContentMetaType.Application).OrderBy(m => m.TitleId).FirstOrDefault() ?? throw new Exception($"no application content meta in {Path.GetFileName(path)}");
         Cnmt patch = metas.Where(m => m.Type == ContentMetaType.Patch && m.TitleId == (app.TitleId | 0x800)).OrderByDescending(m => m.TitleVersion.Version).FirstOrDefault();
         if (verArg != null) {   // the caller names the version (the dump's [v] tag): 0 extracts the base game alone, N the patch whose content meta says N
-            ulong want = Convert.ToUInt64(verArg);
+            ulong want; try { want = Convert.ToUInt64(verArg); } catch (Exception) { throw new Exception($"--version needs a number: {verArg}"); }
             patch = want == 0 ? null : metas.FirstOrDefault(m => m.Type == ContentMetaType.Patch && m.TitleId == (app.TitleId | 0x800) && m.TitleVersion.Version == want);
             if (want != 0 && patch == null) {
                 var held = string.Join(", ", metas.Where(m => m.Type == ContentMetaType.Patch).Select(m => $"v{m.TitleVersion.Version}"));
@@ -348,14 +353,16 @@ static class P {
     // Game name: the NACP starts with 16 language entries of 0x300 bytes each (name 0x200 + publisher 0x100); take the first non-empty one (0 = American English); DisplayVersion is at 0x3060
     //   NACPs from newer SDKs (such as Mario 1.2.1) compress these 0x3000 bytes: a u16 size + raw deflate, inflating to 32 languages × 0x300. LibHac 0.19 does not know this, so it is decoded here
     static string TitleName(byte[] nacp) {
+        if (nacp.Length < 2) return "";
         byte[] t = nacp; int n = nacp[0] | nacp[1] << 8;
-        if (n > 0 && n <= 0x2ffe) try {
+        if (n > 0 && n <= 0x2ffe && n <= nacp.Length - 2) try {
             using var z = new System.IO.Compression.DeflateStream(new MemoryStream(nacp, 2, n), System.IO.Compression.CompressionMode.Decompress);
             var m = new MemoryStream(); z.CopyTo(m);
             if (m.Length == 0x6000) t = m.ToArray();   // a wrong length means an uncompressed name that happened to inflate
         } catch (InvalidDataException) { }   // not compressed
-        for (int i = 0; i < (t == nacp ? 16 : 32); i++) {
-            int z = Array.IndexOf(t, (byte)0, i * 0x300, 0x200), len = (z < 0 ? i * 0x300 + 0x200 : z) - i * 0x300;
+        for (int i = 0; i < (t == nacp ? 16 : 32) && i * 0x300 < t.Length; i++) {
+            int room = Math.Min(0x200, t.Length - i * 0x300);
+            int z = Array.IndexOf(t, (byte)0, i * 0x300, room), len = (z < 0 ? i * 0x300 + room : z) - i * 0x300;
             if (len > 0) return System.Text.Encoding.UTF8.GetString(t, i * 0x300, len);
         }
         return "";
@@ -364,8 +371,11 @@ static class P {
     // Copy out file by file; files identical to the same path in the compare dir become APFS clones instead
     static void Copy(IFileSystem fs, string dst, string cmpDir) {
         long n = 0, cloned = 0, bytes = 0, written = 0; byte[] buf = new byte[4 << 20], cb = new byte[4 << 20];
+        string dstFull = Path.GetFullPath(dst);
         foreach (DirectoryEntryEx e in fs.EnumerateEntries("*", SearchOptions.RecurseSubdirectories)) {
-            string rel = e.FullPath.TrimStart('/'), op = Path.Combine(dst, rel);
+            string rel = e.FullPath.TrimStart('/'), op = Path.GetFullPath(Path.Combine(dstFull, rel));
+            if (op != dstFull && !op.StartsWith(dstFull + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new IOException($"entry escapes the output directory: {e.FullPath}");
             if (e.Type == DirectoryEntryType.Directory) { Directory.CreateDirectory(op); continue; }
             Directory.CreateDirectory(Path.GetDirectoryName(op)); n++; bytes += e.Size;
             using var f = new UniqueRef<IFile>();
@@ -373,7 +383,8 @@ static class P {
             string cp = cmpDir == null ? null : Path.Combine(cmpDir, rel);
             if (cp != null && File.Exists(cp) && new FileInfo(cp).Length == e.Size && Same(f.Get, cp, e.Size, buf, cb)) {
                 if (File.Exists(op)) File.Delete(op);
-                if (clonefile(cp, op, 0) != 0) throw new IOException($"clonefile {cp} → {op} failed: errno {Marshal.GetLastWin32Error()}");
+                try { if (clonefile(cp, op, 0) != 0) throw new IOException($"clonefile {cp} → {op} failed: errno {Marshal.GetLastWin32Error()}"); }
+                catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException) { File.Copy(cp, op); }   // clonefile es de macOS (APFS); en Linux/Windows, copia común
                 cloned++; continue;
             }
             try { Write(f.Get, op, e.Size, buf); }
@@ -420,6 +431,7 @@ static class P {
         for (long off = 0; off < size;) {
             int want = (int)Math.Min(buf.Length, size - off);
             f.Read(out long got, off, buf.AsSpan(0, want), ReadOption.None).ThrowIfFailure();
+            if (got <= 0) return false;   // una lectura de 0 bytes no avanza: sin esto, bucle infinito
             c.ReadExactly(cb, 0, (int)got);
             if (!buf.AsSpan(0, (int)got).SequenceEqual(cb.AsSpan(0, (int)got))) return false;
             off += got;

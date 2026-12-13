@@ -1,7 +1,9 @@
 # KYVREN
 
-La app de la capa universal: tus juegos corren **sin port y sin perfil**, a velocidad
-nativa, con una interfaz de consola moderna en horizontal, negra y roja.
+La app de la capa universal: tus juegos se preparan **sin port por juego y sin
+perfil** (un único host universal) y corren como código nativo reescrito, con una
+interfaz de consola moderna en horizontal, negra y roja. La compatibilidad no es
+total: el motor sigue siendo el techo, igual que en el paquete clásico.
 
 Esta es la rama **`kyvren`**: solo KYVREN. La única app que se compila aquí es KYVREN
 (módulo `:kyvren` en `android/kyvren`, paquete `com.huevoman77.kyvren`, firma propia).
@@ -40,8 +42,12 @@ paquete clásico, **el archivo original se conserva**: es el juego, y si lo mov�
 ofrece reubicarlo o preparar el paquete clásico. Si un juego no se puede montar, cae al
 paquete clásico y lo dice. Montar no cambia la compatibilidad: el motor sigue siendo el
 techo. Detalle y límites honestos en [docs/MOUNT_MODE.md](docs/MOUNT_MODE.md) y
-[docs/KYVREN.md](docs/KYVREN.md); todavía no corrió en un teléfono real y no hay release
-hasta que un juego real corra montado.
+[docs/KYVREN.md](docs/KYVREN.md). Estado real: KYVREN ya corrió en un teléfono real
+(Huawei Nova 10) y hay releases beta publicados; Wonder llegó a la pantalla de título
+por paquete clásico. Montado todavía no pasó del título: el último intento montó el
+RomFS y se cerró antes del primer frame, y la corrección de esa causa (selección de la
+actualización por CNMT/BKTR) está en esta rama sin probar aún en el teléfono. No hay
+fila de compatibilidad de montaje hasta una corrida real que pase del título y juegue.
 
 ## Compilar
 

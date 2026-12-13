@@ -55,10 +55,14 @@ def build(gid, patched, control):
         if kind == 'choice':
             opts = [list(l) for l in langs] if values == 'languages' else [v.split('=', 1) for v in values.split(',')]
             if any(len(o) != 2 for o in opts): sys.exit(f'settings.tsv:{n}: choice values are value=label,...')
+            if not opts: sys.exit(f'settings.tsv:{n}: choice with no options')
             if s['default'] not in [o[0] for o in opts]: s['default'] = opts[0][0]   # a default the game does not offer (a language it lacks): its first
             s['options'] = opts
         elif kind == 'range':
-            lo, hi, st = (float(x) for x in values.split(':'))
+            parts = values.split(':')
+            if len(parts) != 3: sys.exit(f'settings.tsv:{n}: range values are low:high:step')
+            try: lo, hi, st = (float(x) for x in parts)
+            except ValueError: sys.exit(f'settings.tsv:{n}: range values are numbers: {values}')
             s.update(min=lo, max=hi, step=st)
         elif kind == 'toggle':
             if s['default'] not in ('0', '1'): sys.exit(f'settings.tsv:{n}: a toggle defaults to 0 or 1: {s["default"]}')

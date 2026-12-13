@@ -42,13 +42,17 @@ static class SwshXlate
             return types;
         }
         // c1 constant segment (the 0x100 bytes before the control segment in the shader package): the jump table of indirect jump BRX lives here (LDC c[1]); without it the translator cannot resolve jump targets and control flow goes wrong (particle shaders loop forever)
-        public uint ConstantBuffer1Read(int offset) { if (offset >= 0 && offset + 4 <= _c1.Length) return BitConverter.ToUInt32(_c1, offset); Notes.Add($"c1 read out of bounds +{offset:X} (c1 length {_c1.Length})"); return 0; }
+        public uint ConstantBuffer1Read(int offset) { if (offset >= 0 && offset <= _c1.Length - 4) return BitConverter.ToUInt32(_c1, offset); Notes.Add($"c1 read out of bounds +{offset:X} (c1 length {_c1.Length})"); return 0; }
         // All resources go into set 0, each with a distinct binding number (spirv-cross emits them as one argument buffer); the translator's convention of giving the buffer of constant segment number index binding = index+1 is not relied on
         public SetBindingPair CreateConstantBufferBinding(int index) => new(0, _binding++);
         public SetBindingPair CreateImageBinding(int count, bool isBuffer) { int b = _binding; _binding += count; return new(0, b); }
         public SetBindingPair CreateStorageBufferBinding(int index) => new(0, _binding++);
         public SetBindingPair CreateTextureBinding(int count, bool isBuffer) { int b = _binding; _binding += count; return new(0, b); }
-        public ReadOnlySpan<ulong> GetCode(ulong address, int minimumSize) => MemoryMarshal.Cast<byte, ulong>(new ReadOnlySpan<byte>(_code)[(int)address..]);
+        public ReadOnlySpan<ulong> GetCode(ulong address, int minimumSize)
+        {
+            if (address > (ulong)_code.Length) return ReadOnlySpan<ulong>.Empty;
+            return MemoryMarshal.Cast<byte, ulong>(new ReadOnlySpan<byte>(_code)[(int)address..]);
+        }
         public int QuerySamplerArrayLengthFromPool() => 32;
         public int QueryTextureArrayLengthFromBuffer(int slot) => 32;
         public int QueryTextureArrayLengthFromPool() => 32;
@@ -110,8 +114,8 @@ static class SwshXlate
         public GpuGraphicsState QueryGraphicsState()
         {
             Array32<AttributeType> attr = default; Array8<AttributeType> fout = default;
-            if (_job["attr"] is JsonObject a) foreach (var kv in a) attr[int.Parse(kv.Key)] = Attr((string)kv.Value);
-            if (_job["fout"] is JsonObject f) foreach (var kv in f) fout[int.Parse(kv.Key)] = Attr((string)kv.Value);
+            if (_job["attr"] is JsonObject a) foreach (var kv in a) { int i = int.Parse(kv.Key); if (i >= 0 && i < 32) attr[i] = Attr((string)kv.Value); }
+            if (_job["fout"] is JsonObject f) foreach (var kv in f) { int i = int.Parse(kv.Key); if (i >= 0 && i < 8) fout[i] = Attr((string)kv.Value); }
             // Job "early_z" (shader_vk.py job_for, from the control section): the fragment shader's layout(early_fragment_tests), as NVN sets FORCE_EARLY_FRAGMENT_TESTS for it
             return new GpuGraphicsState(_job["early_z"] is JsonNode ez && (bool)ez, _job["geometry_topology"] is JsonNode gt ? (InputTopology)(int)gt : _job["gs_input"] is JsonNode gi ? (InputTopology)(int)gi : InputTopology.Triangles, false, TessPatchType.Triangles, TessSpacing.EqualSpacing,
                 false, false, false, false /* depth not rewritten: dmsh_build.py adds the GL entry point (see the file header) */, false, 1f, AlphaTestOp.Always, 0f, attr, false, fout, false,
@@ -144,7 +148,7 @@ static class SwshXlate
         // Job "render_scale" = false (the Android chain, whose support buffer holds 1.0 in every render scale: gfx_vk_shader.c): no TexelFetchScale / TextureSizeUnscale helpers.
         // Their branch at each texel fetch made the Adreno 830 compiler fail on Fire Emblem: Three Houses' particle compute shaders (TexturePass.cs)
         public bool QueryHostSupportsRenderScale() => !(_job["render_scale"] is JsonNode n && !(bool)n);
-        JsonObject Xfb(int b) => _job["xfb"] is JsonArray a && b < a.Count ? a[b] as JsonObject : null;
+        JsonObject Xfb(int b) => _job["xfb"] is JsonArray a && b >= 0 && b < a.Count ? a[b] as JsonObject : null;
         public bool QueryTransformFeedbackEnabled() => _job["xfb"] != null;
         public ReadOnlySpan<byte> QueryTransformFeedbackVaryingLocations(int bufferIndex)
         {
@@ -182,11 +186,14 @@ static class SwshXlate
             Console.WriteLine(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(ms.ToArray()))[..16].ToLowerInvariant());
             return 0;
         }
+        if (args.Length < 2) { Console.Error.WriteLine("usage: dmsh_xlate <job.json> <output dir>"); return 2; }
         var jobs = JsonNode.Parse(File.ReadAllText(args[0])).AsArray(); string outDir = args[1]; Directory.CreateDirectory(outDir);
         int ok = 0, bad = 0;
         foreach (JsonObject job in jobs)
         {
             string key = (string)job["key"];
+            if (string.IsNullOrEmpty(key) || key.IndexOfAny(new[] { '/', '\\' }) >= 0 || key == "." || key == "..")
+            { bad++; Console.Error.WriteLine($"[RED] {key}: key is not a plain file name"); continue; }
             try
             {
                 byte[] code = File.ReadAllBytes((string)job["code"]);
@@ -254,19 +261,22 @@ static class VertexCounterLowering
         if (stage != "vs" || Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(code)) != InstanceCodeHash) return spirv;
         uint[] w = new uint[spirv.Length / 4]; Buffer.BlockCopy(spirv, 0, w, 0, spirv.Length);
         uint lane = 0, uintType = 0, vectorType = 0, trueId = 0; int ballots = 0, loads = 0;
-        for (int i = 5; i < w.Length; i += (int)(w[i] >> 16))
+        for (int i = 5; i < w.Length; )
         {
+            int words = (int)(w[i] >> 16);
+            if (words <= 0 || i + words > w.Length) throw new InvalidOperationException("visibility counter: SPIR-V shape changed (truncated instruction)");
             uint op = w[i] & 65535;
-            if (op == 71 && w[i + 2] == 11 && w[i + 3] == 41) lane = w[i + 1];   // OpDecorate BuiltIn SubgroupLocalInvocationId
-            if (op == 21 && w[i + 2] == 32 && w[i + 3] == 0) uintType = w[i + 1];   // OpTypeInt 32 unsigned
-            if (op == 41) trueId = w[i + 2];   // OpConstantTrue
-            if (op == 339) { vectorType = w[i + 1]; ballots++; if (w[i + 4] != trueId) throw new InvalidOperationException("visibility counter: ballot predicate changed"); }   // OpGroupNonUniformBallot
+            if (op == 71 && words > 3 && w[i + 2] == 11 && w[i + 3] == 41) lane = w[i + 1];   // OpDecorate BuiltIn SubgroupLocalInvocationId
+            if (op == 21 && words > 3 && w[i + 2] == 32 && w[i + 3] == 0) uintType = w[i + 1];   // OpTypeInt 32 unsigned
+            if (op == 41 && words > 2) trueId = w[i + 2];   // OpConstantTrue
+            if (op == 339) { vectorType = w[i + 1]; ballots++; if (words <= 4 || w[i + 4] != trueId) throw new InvalidOperationException("visibility counter: ballot predicate changed"); }   // OpGroupNonUniformBallot
+            i += words;
         }
         if (lane == 0 || uintType == 0 || vectorType == 0 || ballots == 0) throw new InvalidOperationException($"visibility counter: SPIR-V shape changed (lane id {lane}, uint {uintType}, uvec4 {vectorType}, {ballots} ballots)");
         uint zero = w[3]++, one = w[3]++, mask = w[3]++;   // new ids past the bound
         var result = new List<uint>(w.Length + 16); result.AddRange(w.AsSpan(0, 5).ToArray());
         bool constants = false;
-        for (int i = 5; i < w.Length; i += (int)(w[i] >> 16))
+        for (int i = 5; i < w.Length; i += Math.Max(1, (int)(w[i] >> 16)))
         {
             uint op = w[i] & 65535;
             if (op == 54 && !constants)   // before the first OpFunction: uint 0, uint 1, uvec4(1, 0, 0, 0)

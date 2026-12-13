@@ -34,7 +34,15 @@ final class OverlayTheme {
                 }
             }
         } catch (NumberFormatException e) { throw new IOException("Invalid overlay theme", e); }
-        if (theme.image == null || theme.designHeight <= 0 || theme.scale <= 0 || theme.sprites.isEmpty())
+        // NaN/Infinity parsean bien y NaN <= 0 es falso: sin el chequeo de finitud
+        // un theme.tsv corrupto pasaba y dibujaba en coordenadas NaN.
+        if (!Float.isFinite(theme.alpha) || !Float.isFinite(theme.travel)
+                || theme.sprites.stream().anyMatch(s -> !Float.isFinite(s.u) || !Float.isFinite(s.v)
+                        || !Float.isFinite(s.width) || !Float.isFinite(s.height)
+                        || !Float.isFinite(s.x) || !Float.isFinite(s.y) || s.width < 0 || s.height < 0))
+            throw new IOException("Invalid overlay theme: non-finite value");
+        if (theme.image == null || !(theme.designHeight > 0) || !Float.isFinite(theme.designHeight)
+                || !(theme.scale > 0) || !Float.isFinite(theme.scale) || theme.sprites.isEmpty())
             throw new IOException("Missing overlay theme layout: " + layout);
         return theme;
     }

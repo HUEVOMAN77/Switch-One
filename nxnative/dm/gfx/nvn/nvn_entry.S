@@ -15,7 +15,7 @@ _nvn_unimpl_entry:
     ret
 
 // Timing wrapper entry (the slot table points here when DM_NVN_PROF=1): when the thunk comes in, x16 = this function's slot address.
-// Save x0-x7 / q0-q7 (NVN functions pass no arguments on the stack, verified by the generator), take mach_absolute_time -> call the real implementation (nvn_real[i]) -> take it again,
+// Save x0-x8 / q0-q7 (NVN functions pass no arguments on the stack, verified by the generator; x8 is the indirect-result register and mach_absolute_time clobbers it, as nvn_big_entry's contract x0-x8/d0-d7 notes), take mach_absolute_time -> call the real implementation (nvn_real[i]) -> take it again,
 // atomically add the difference to nvn_prof_ticks[i] (mach timebase units); return values x0/x1, q0-q3 are passed back unchanged.
 // cntvct_el0 is not used: measured on this machine it is not in a fixed ratio to the system timebase (cntfrq reports 1 GHz, increment ratio over the same interval 98.9), so it cannot be converted to time.
     .globl _nvn_prof_entry
@@ -28,6 +28,7 @@ _nvn_prof_entry:
     stp x2, x3, [sp, #32]
     stp x4, x5, [sp, #48]
     stp x6, x7, [sp, #64]
+    str x8, [sp, #232]
     stp q0, q1, [sp, #96]
     stp q2, q3, [sp, #128]
     stp q4, q5, [sp, #160]
@@ -50,6 +51,7 @@ _nvn_prof_entry:
     ldp x2, x3, [sp, #32]
     ldp x4, x5, [sp, #48]
     ldp x6, x7, [sp, #64]
+    ldr x8, [sp, #232]
     ldp q0, q1, [sp, #96]
     ldp q2, q3, [sp, #128]
     ldp q4, q5, [sp, #160]

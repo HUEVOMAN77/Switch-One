@@ -62,7 +62,7 @@ final class GameKeyboard {
                 });
                 dialog = current;
                 current.show();
-                current.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
+                if (current.getWindow() != null) current.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
                                                      WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
                 Runnable validate = () -> current.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(edit.length() >= minimum);
                 validate.run();
