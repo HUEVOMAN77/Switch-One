@@ -1100,6 +1100,14 @@ class PhonePort(pipeline.Port):
         choice = getattr(self.o, 'universal_learn', None)
         self.learn_choice = choice if choice is not None else pack_choice
         applies, why = universal_learn.decide(choice, pack_choice, learned)
+        # Aviso de versión sin los arreglos del perfil (Ori base 1.0.0 sin
+        # la actualización 1.2.1): en español y antes de preparar, no
+        # pantalla negra después. La actualización en la misma carpeta se
+        # asocia sola al repreparar (la familia ya se agrupa en scan_nsps).
+        warning = universal_learn.missing_main_patch_warning(
+            profile_dir, tid, module_builds)
+        if warning:
+            say(f'[RED] {warning}')
         self.learned, self.learn_applies = learned, applies
         self.learn_stamp_fp = universal_learn.stamp_fingerprint(learned, applies)
         if learned is not None:

@@ -102,7 +102,9 @@ import com.nx.android.data.drivers.Drivers
 import com.nx.android.data.hasGyroscope
 import com.nx.android.data.library.LibraryFileScanner
 import com.nx.android.data.playback.PackEnvStore
+import com.nx.android.domain.CrashWatch
 import com.nx.android.domain.GpuFamily
+import com.nx.android.domain.KnownLaunchWarning
 import com.nx.android.domain.RuntimeBuildMarker
 import com.nx.android.domain.drivers.AutoDriver
 import com.nx.android.domain.AudioSessionEventKind
@@ -130,7 +132,7 @@ internal fun forwardsKeyToGame(keyCode: Int): Boolean =
         keyCode != KeyEvent.KEYCODE_VOLUME_MUTE
 
 /** 游戏页的准备阶段（Loading 页的状态）：进程级的，页面重建时新实例读到的是同一份 */
-internal enum class PreparePhase { IDLE, RUNNING, READY, FAILED }
+internal enum class PreparePhase { IDLE, RUNNING, READY, FAILED, WARNING }
 
 /**
  * One game in this process (":play"): the launch lands here first as a Loading page, and a prepare of
@@ -178,6 +180,14 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         internal var kvpkBlock by mutableStateOf(false)
         /** La generación Adreno leída por el auto-driver (0 = no se leyó); de proceso, como la preparación. */
         @Volatile internal var autoDriverGeneration: Int = 0
+        // Aviso conocido antes de lanzar (KnownLaunchWarning): el texto y
+        // para qué pack ya se aceptó («Jugar igual») en este proceso. Sin
+        // aceptar, startPrepare no prepara ni arranca: primero el aviso.
+        internal var launchWarning by mutableStateOf("")
+        @Volatile internal var launchWarningAcceptedFor: String = ""
+        // Crash del host ya corriendo (CrashWatch sobre log.txt): el motivo
+        // visible sobre la superficie, nunca pantalla negra en silencio.
+        internal var crashReason by mutableStateOf("")
         @Volatile private var preparedHostPath = ""          // where the prepared host landed (READY)
         @Volatile private var startClaimed = false           // exactly one instance turns a READY prepare into a game
         private var currentInstance = WeakReference<GameActivity?>(null)
@@ -364,7 +374,13 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         forceRebuild = intent.getBooleanExtra(EXTRA_REBUILD, false)
         immersive()
         drawOverCutout()
-        if (hostRunning) { installGameUi(); setupExternalDisplay(); return }   // a recreation (the system rebuilt the activity): the running game takes the new window in surfaceCreated
+        if (hostRunning) {
+            installGameUi(); setupExternalDisplay()
+            // La vigilancia de crash vive en el lifecycle de la instancia:
+            // una recreación la relanza sobre el mismo pack.
+            packPath?.let { watchForCrash(File(it)) }
+            return
+        }   // a recreation (the system rebuilt the activity): the running game takes the new window in surfaceCreated
         // 没带包的一条（resume 的自愈）：这个进程里没有正在跑的游戏，也没有准备在进行——
         // 它是「从不杀」模型下的清道夫，把幽灵进程收掉。
         if (packPath.isNullOrEmpty()) {
@@ -510,6 +526,34 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                             }
                         }
                     }
+                    PreparePhase.WARNING -> {
+                        // Aviso conocido de esta versión (p. ej. Ori base
+                        // 1.0.0 sin la actualización 1.2.1): motivo en
+                        // español antes de lanzar, con salidas que actúan.
+                        Text(launchWarning, color = Color.White,
+                             style = MaterialTheme.typography.bodyMedium,
+                             textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(22.dp))
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Button(onClick = {
+                                launchWarningAcceptedFor = packPath.orEmpty()
+                                startPrepare()
+                            }) {
+                                Text("Jugar igual")
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Button(onClick = { shareFailureLog() }) {
+                                    Text("Compartir registro")
+                                }
+                                Button(onClick = { endProcess() }) {
+                                    Text("Salir del juego")
+                                }
+                            }
+                        }
+                    }
                     PreparePhase.READY, PreparePhase.IDLE -> {}
                 }
             }
@@ -521,6 +565,22 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun startPrepare() {
         if (prepareJob?.isActive == true) return   // 页面重建：协程还在，新实例只接管 Loading 界面
         val pack = packPath ?: return
+        // Aviso conocido de esta versión, antes de preparar/arrancar: la
+        // versión de pantalla sale del manifiesto del pack. Aceptado una
+        // vez en este proceso («Jugar igual»), no se repite en el reintento.
+        val warning = runCatching {
+            val ported = LibraryFileScanner.portFromPack(File(pack))
+            KnownLaunchWarning.forGame(
+                ported?.titleId ?: packTitleId, ported?.display)
+        }.getOrNull()
+        if (warning != null && launchWarningAcceptedFor != pack) {
+            launchWarning = warning
+            prepareReason = warning
+            preparePhase = PreparePhase.WARNING
+            AppLog.line("[aviso] $warning")
+            return
+        }
+        launchWarning = ""
         startClaimed = false
         preparePhase = PreparePhase.RUNNING
         prepareStep = ""
@@ -911,7 +971,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
      */
     private fun shareFailureLog() {
         val pack = packPath?.let { File(it) }
-        val reason = prepareReason.ifBlank { mountBlockReason }
+        val reason = crashReason.ifBlank { prepareReason.ifBlank { mountBlockReason } }
         Thread {
             val bundle = runCatching {
                 GameLog.failureBundle(
@@ -1055,6 +1115,64 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         hostRunning = true
         setupExternalDisplay()
+        watchForCrash(File(pack))
+    }
+
+    /**
+     * Vigilancia de crash: lee lo que el host agrega a log.txt y, si
+     * aparece su línea CRASH, muestra el motivo sobre la superficie con
+     * «Compartir registro» y «Salir del juego». Sin esto, un crash antes
+     * del primer frame (Ori base: 0 frames) dejaba pantalla negra en
+     * silencio hasta que el proceso terminaba de volcar y salir; el
+     * diálogo de la biblioteca recién llega al volver a ella. Solo se lee
+     * lo agregado desde el arranque (el host rota el log al empezar, así
+     * que el crash de la corrida anterior queda en log.prev.txt y no
+     * dispara este aviso), en pedazos acotados y con solape para una
+     * línea partida entre dos lecturas.
+     */
+    private fun watchForCrash(pack: File) {
+        crashReason = ""
+        val log = File(pack, GameLog.FILE)
+        lifecycleScope.launch(Dispatchers.IO) {
+            // El host rota log.txt sincrónicamente al arrancar
+            // (front_android.c dm_front_boot, antes del hilo del juego),
+            // así que este log.txt ya es el de esta corrida: se lee desde
+            // el principio, sin saltar un crash rápido.
+            var offset = -1L   // -1: primera lectura, desde la cola
+            var tail = ""
+            while (hostRunning && crashReason.isBlank()) {
+                kotlinx.coroutines.delay(500)
+                val len = runCatching { log.length() }.getOrDefault(0L)
+                if (offset < 0L) offset = maxOf(0L, len - 256L * 1024)
+                if (len < offset) { offset = 0L; tail = "" }   // rotó/truncó
+                if (len == offset) continue
+                val (chunk, readBytes) = runCatching {
+                    java.io.RandomAccessFile(log, "r").use { raf ->
+                        raf.seek(offset)
+                        val n = minOf(len - offset, 256L * 1024).toInt()
+                        val buf = ByteArray(n)
+                        val read = raf.read(buf)
+                        if (read <= 0) "" to 0
+                        else String(buf, 0, read, Charsets.UTF_8) to read
+                    }
+                }.getOrDefault("" to 0)
+                offset += readBytes
+                val text = tail + chunk
+                tail = text.takeLast(160)
+                val crash = CrashWatch.find(text) ?: continue
+                val warning = runCatching {
+                    val ported = LibraryFileScanner.portFromPack(pack)
+                    KnownLaunchWarning.forGame(
+                        ported?.titleId ?: packTitleId, ported?.display)
+                }.getOrNull()
+                val reason = CrashWatch.reason(crash, warning)
+                AppLog.line("[crash] ${crash.line}")
+                withContext(Dispatchers.Main) {
+                    prepareReason = reason
+                    crashReason = reason
+                }
+            }
+        }
     }
 
     /** 游戏的视图树：SurfaceView + 助手层（准备完成才建——见类注释） */
@@ -1080,6 +1198,38 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     @Composable
     private fun GameOverlayRoot() {
         Box(Modifier.fillMaxSize()) {
+            // Crash del host: motivo visible y salidas que actúan, nunca
+            // pantalla negra en silencio (watchForCrash).
+            if (crashReason.isNotBlank()) {
+                Box(
+                    Modifier.fillMaxSize().background(Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (packName.isNotBlank()) {
+                            Text(packName, color = Color.White,
+                                 style = MaterialTheme.typography.titleLarge,
+                                 maxLines = 1)
+                            Spacer(Modifier.height(18.dp))
+                        }
+                        Text(crashReason, color = Color.White,
+                             style = MaterialTheme.typography.bodyMedium,
+                             textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(22.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Button(onClick = { shareFailureLog() }) {
+                                Text("Compartir registro")
+                            }
+                            Button(onClick = { endProcess() }) {
+                                Text("Salir del juego")
+                            }
+                        }
+                    }
+                }
+            }
             // 外接屏接着时的手机画面：宿主的所有帧都去了外接屏，SurfaceView 留着的是冻结的旧帧——
             // 盖住它给出说明（不拦触摸：外接激活时本机的触摸就是手柄，走 Activity 的输入路径）
             if (externalActive) {
@@ -1165,9 +1315,9 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     /**
-     * Auto-driver (Sistema Dual Fase 1): si el pack trae el pedido de la regla
-     * (NX2A_DRIVER_AUTO=turnip, porter/driver_rules.tsv) y el teléfono es
-     * Adreno, KYVREN selecciona solo el Turnip de su generación,
+     * Auto-driver (Sistema Dual Fase 1): con pedido de regla en el pack
+     * (NX2A_DRIVER_AUTO=turnip, porter/driver_rules.tsv) o sin él, si el
+     * teléfono es Adreno KYVREN selecciona solo el Turnip de su generación,
      * descargándolo con el flujo del catálogo si falta, con un aviso de una
      * línea en la página de carga. La elección manual del jugador gana
      * siempre (domain/drivers/AutoDriver.kt decide; aquí solo se aplica).
@@ -1176,7 +1326,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
      */
     private suspend fun applyAutoDriver(pack: File) {
         runCatching {
-            val marker = PackEnvStore.driverAuto(pack) ?: return
+            // Sin marcador también se decide: el default es el Turnip de
+            // la generación (AutoDriver), no el Gen8 incluido. Antes este
+            // retorno dejaba autoDriverGeneration en 0 y applyDefaultDriver
+            // escribía el Gen8 en cualquier teléfono (Ori en la 642L).
+            val marker = PackEnvStore.driverAuto(pack)
             val generation = GpuFamily.adrenoGeneration(
                 runCatching { GlRendererProbe.probe()?.renderer }.getOrNull(),
             )
@@ -1210,19 +1364,19 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     downloaded.exceptionOrNull()?.let {
                         AppLog.line("[RED] [auto-driver] no se pudo descargar ${decision.release.title}: ${it.message}; el juego entra con el driver que ya tenía")
                         withContext(Dispatchers.Main) {
-                            prepareStep = "No se pudo descargar el driver automático; entro con el driver actual."
+                            prepareStep = "No se pudo descargar el driver automático; entro con el driver del sistema."
                         }
                     }
                 }
-                else -> AppLog.line("[auto-driver] regla Turnip sin selección automática: $decision")
+                else -> AppLog.line("[auto-driver] sin selección automática: $decision")
             }
         }.onFailure { AppLog.line("[RED] [auto-driver] ${it.message}") }
     }
 
     /** The default driver: the app's built-in one (the driver it ships), written into the pack when the player
      * never picked a driver for this game. The row is written once — a driver the player picked (the device's own
-     * one included) stays what it is. With an auto-driver rule on a non-Gen8 Adreno the shipped Gen8
-     * Turnip is not written (AutoDriver.shippedDefaultAllowed): the rule already selected the
+     * one included) stays what it is. The shipped Gen8 Turnip is written only on a read Gen8 Adreno
+     * (AutoDriver.shippedDefaultAllowed), rule or no rule: the auto-driver already selected the
      * generation's own Turnip, and a wrong-generation driver is worse than the system one. */
     private fun applyDefaultDriver(pack: File) {
         if (!AutoDriver.shippedDefaultAllowed(

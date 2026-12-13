@@ -314,3 +314,53 @@ def sysdata_stamp_matches(stamp, wanted):
     if have is None:
         return not wanted and not stamp.get('sysdata')
     return [str(t).lower() for t in have] == [f'{t:016x}' for t in wanted]
+
+
+def missing_main_patch_warning(profile_dir, title_id, module_builds):
+    """Aviso en español cuando el perfil trae arreglos de código para otro
+    build de main que el presente, o None.
+
+    Es el caso Ori base 1.0.0: el perfil registra la actualización 1.2.1
+    (v196608) y sus lock stubs están atados a ese main; la base trae otro
+    main, así que ningún arreglo se aplica y el juego se cierra al
+    arrancar con la race ya documentada. Sin este aviso la preparación
+    seguía en silencio (aprendía de sdk/subsdk0, que sí coinciden) y el
+    jugador solo veía pantalla negra. Con reglas MATCH_* no se avisa: el
+    matcher verifica huellas función a función y puede aplicarlas igual.
+    La salida que actúa: la actualización en la misma carpeta que la base
+    se asocia sola al repreparar (scan_nsps agrupa la familia y se
+    prepara la versión más nueva)."""
+    profile_dir = Path(profile_dir) if profile_dir else None
+    if profile_dir is None or not (profile_dir / 'game.tsv').is_file():
+        return None
+    present_main = str((module_builds or {}).get('main', '')).lower()
+    if not present_main:
+        return None
+    game = _rows((profile_dir / 'game.tsv').read_text(encoding='utf-8', errors='replace'))
+    if game.get('title_id', [''])[0].upper() not in ('', str(title_id).upper()):
+        return None
+    registered = {}   # main build ID -> versión de pantalla registrada
+    for row in game.get('build', []):
+        fields = row.split('\t')
+        display = fields[1] if len(fields) > 1 else ''
+        for field in fields:
+            if field.startswith('main='):
+                registered[field[5:].strip().lower()] = display
+    if not registered or present_main in registered:
+        return None
+    patches_path = profile_dir / 'patches.py'
+    patches_text = patches_path.read_text(encoding='utf-8', errors='replace') \
+        if patches_path.is_file() else ''
+    if not patches_text:
+        return None
+    registered_patches, match_count = _table_counts(patches_text, set(registered))
+    if not registered_patches or match_count:
+        return None
+    versions = ', '.join(sorted({v for v in registered.values() if v})) or 'la registrada'
+    name = game.get('name', [str(title_id)])[0] or str(title_id)
+    return (f'aviso: esta versión de {name} no es la probada ({versions}): '
+            f'los arreglos de código del perfil son para otro build y no se '
+            f'aplican a esta versión, así que el juego puede cerrarse al '
+            f'arrancar. Si tenés la actualización {versions}, ponela en la '
+            f'misma carpeta que el juego base y volvé a preparar: KYVREN la '
+            f'asocia sola')

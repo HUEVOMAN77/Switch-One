@@ -221,3 +221,32 @@ class SysdataTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MissingMainPatchWarningTest(unittest.TestCase):
+    # Ori base 1.0.0: el perfil registra la actualización y sus stubs son
+    # para ese main; la base trae otro main y ningún arreglo se aplica.
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.build_only = f"STUBS = {{'{MAIN}': lambda ctx: None}}\n"
+
+    def test_other_main_with_build_patches_warns_in_spanish(self):
+        d = profile(self.root, patches=self.build_only)
+        warning = universal_learn.missing_main_patch_warning(
+            d, TID, {'main': 'd' * 32, 'sdk': SDK})
+        self.assertIsNotNone(warning)
+        self.assertIn('no es la probada (1.0.0)', warning)
+        self.assertIn('misma carpeta', warning)
+        self.assertIn('asocia sola', warning)
+
+    def test_present_main_match_rules_and_no_patches_do_not_warn(self):
+        d = profile(self.root, patches=self.build_only)
+        self.assertIsNone(universal_learn.missing_main_patch_warning(
+            d, TID, {'main': MAIN, 'sdk': SDK}))
+        # Con MATCH_* el matcher verifica huellas y puede aplicar igual.
+        d_match = profile(tempfile.mkdtemp(), patches=PATCHES)
+        self.assertIsNone(universal_learn.missing_main_patch_warning(
+            d_match, TID, {'main': 'd' * 32, 'sdk': SDK}))
+        d_none = profile(tempfile.mkdtemp())
+        self.assertIsNone(universal_learn.missing_main_patch_warning(
+            d_none, TID, {'main': 'd' * 32}))

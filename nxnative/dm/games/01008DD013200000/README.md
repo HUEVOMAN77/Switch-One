@@ -57,7 +57,7 @@ Update 1.2.1 (v196608) over the base game, SDK 9.4.0. Moon Studios' game (publis
 - iPhone and iPad runtime validation (memory first); no IPA has been built.
 - 120 fps is not tried.
 - Input has gone only through `DM_CTL`, not a controller or the keyboard.
-- The base game (1.0.0) alone was not played or registered; packing it takes a derived profile, which would not get the lock stubs (they are keyed by 1.2.1's main).
+- The base game (1.0.0) alone was not played or registered; packing it takes a derived profile, which would not get the lock stubs (they are keyed by 1.2.1's main). Measured 2026-12-13 on a Huawei Nova 10 (KYVREN universal pack, base v0 only): it crashes at 2.7 s with 0 frames, `CRASH sig=11 addr=0 pc=main+0x3deb0`, with the same inserted key `0x142007ed4f5d` and command `0x2737` as the race above — the base main (`4cc9824a…`) simply has no lock stubs. The `rom:/Data/data_307.unity3d` and `*.res`/`*.resS`/`*.resG` not-found lines in that log are Unity's normal optional probing (the next bundle index and the external-resource sidecars), not missing update files: the base RomFS extracted whole (4,980 files) and loading continued past every probe. The app now warns in Spanish before launching the base and says to put the 1.2.1 update beside the base and reprepare; carrying the stubs to the base build still needs its functions matched on that binary, which nobody has done.
 
 ## Found on this game
 

@@ -297,8 +297,32 @@ Qué se construyó:
   Turnip 710 v4.6 del catálogo, descargado con `DriverCatalog.download` si
   falta), con aviso de una línea en español en la página de carga. La fila
   que la app misma escribió por defecto con el Turnip incluido Gen8 en un
-  teléfono no-Gen8 no cuenta como elección manual y la regla la corrige; y
-  con regla en no-Gen8 el default Gen8 ya no se escribe.
+  teléfono no-Gen8 no cuenta como elección manual y la selección la corrige.
+  Corrección Ori (2026-12-13, registro real en la Nova 10): sin regla, la
+  app ni leía la GPU y escribía el Gen8 incluido en cualquier teléfono —
+  Wonder se salvaba por su regla (Turnip 710) y Ori, sin regla, entraba
+  con el Gen8 reportando otra GPU. Ahora el default es el Turnip de la
+  generación con regla o sin ella, el Gen8 incluido solo se escribe con
+  Gen8 leída, y un pack ya preparado con la fila Gen8 se corrige al
+  próximo arranque sin repreparar. En Gen7 manda el build afinado para
+  Switch del catálogo, como ya decía su test.
+- Aviso de versión sin arreglos y crash visible (Ori base 1.0.0,
+  2026-12-13): la base sin la actualización 1.2.1 se cierra al arrancar
+  con la race de la tabla de constant buffers de Unity 2018.4 ya
+  documentada en el perfil (misma clave `0x142007ed4f5d` y comando
+  `0x2737` en el registro; los stubs están atados al main de la 1.2.1).
+  Los sondeos `rom:/Data/*.res/.resS/.resG` y `data_307.unity3d` son el
+  sondeo opcional normal de Unity, no archivos que falten. La preparación
+  universal avisa en español cuando el perfil trae arreglos para otro
+  main (`porter/universal_learn.py`
+  `missing_main_patch_warning`) y la app avisa antes de lanzar
+  (`domain/KnownLaunchWarning.kt`, tabla corta solo con evidencia, con
+  «Jugar igual» / «Compartir registro» / «Salir»): la actualización en la
+  misma carpeta que la base se asocia sola al repreparar. Y si el host
+  crashea ya corriendo, GameActivity vigila la línea CRASH de `log.txt`
+  (`domain/CrashWatch.kt`) y muestra el motivo sobre la superficie con
+  «Compartir registro» / «Salir del juego», nunca pantalla negra en
+  silencio.
 - Tests: `tests/test_fps_auto.py` (decisión, OFF gana, conversión y rechazo
   entero), `tests/test_driver_rules.py` (tabla, matching por build) y
   `AutoDriverTest.kt` en `android/kyvren/src/test` (manual gana, Gen6 ≠
