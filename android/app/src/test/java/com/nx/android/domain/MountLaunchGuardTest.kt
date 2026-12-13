@@ -149,6 +149,67 @@ class MountLaunchGuardTest {
     }
 
     @Test
+    fun `a failure from an older reader does not condemn the game to the package`() {
+        val dump = tmp.newFile("base.nsp").apply { writeText("dump") }
+        val keys = tmp.newFile("prod.keys").apply { writeText("keys") }
+        val host = tmp.newFile("libdmhost.so").apply { writeText("lector viejo") }
+        val pack = packWithEnv(dump.absolutePath, keys.absolutePath)
+
+        MountLaunchGuard.recordFailure(
+            pack, dump.absolutePath, keys.absolutePath,
+            "mount: ExeFS master hash mismatch", host.absolutePath,
+        )
+        assertEquals(
+            "mount: ExeFS master hash mismatch",
+            MountLaunchGuard.knownFailure(
+                pack, dump.absolutePath, keys.absolutePath, host.absolutePath,
+            )?.reason,
+        )
+
+        // Lector corregido: otro host, la evidencia vieja ya no manda y el
+        // montaje se reintenta (la comprobación previa protege el arranque).
+        host.writeText("lector corregido, mas largo")
+        host.setLastModified(System.currentTimeMillis() + 60_000)
+        assertNull(
+            MountLaunchGuard.knownFailure(
+                pack, dump.absolutePath, keys.absolutePath, host.absolutePath,
+            )
+        )
+    }
+
+    @Test
+    fun `log evidence retires when the host is newer than the log`() {
+        val dump = tmp.newFile("base.nsp").apply { writeText("dump") }
+        val keys = tmp.newFile("prod.keys").apply { writeText("keys") }
+        val host = tmp.newFile("libdmhost.so").apply { writeText("host") }
+        val pack = packWithEnv(dump.absolutePath, keys.absolutePath)
+        val log = File(pack, "log.txt")
+        log.writeText(
+            "[RED] fs: DM_ROMFS_MOUNT ${dump.absolutePath} could not be mounted: " +
+                "mount: ExeFS master hash mismatch -- and there is no extracted " +
+                "RomFS folder at /p/romfs to fall back to: rom reads will answer not found\n"
+        )
+        val at = System.currentTimeMillis()
+        dump.setLastModified(at - 10_000)
+        keys.setLastModified(at - 10_000)
+        log.setLastModified(at)
+        host.setLastModified(at - 10_000)
+        assertEquals(
+            "mount: ExeFS master hash mismatch",
+            MountLaunchGuard.knownFailure(
+                pack, dump.absolutePath, keys.absolutePath, host.absolutePath,
+            )?.reason,
+        )
+
+        host.setLastModified(at + 10_000)
+        assertNull(
+            MountLaunchGuard.knownFailure(
+                pack, dump.absolutePath, keys.absolutePath, host.absolutePath,
+            )
+        )
+    }
+
+    @Test
     fun `env rows and the fallback folder read like the host reads them`() {
         val romfs = tmp.newFolder("extraido")
         val pack = tmp.newFolder()

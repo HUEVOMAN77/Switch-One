@@ -626,6 +626,12 @@ fun KyvrenRoot(
                     MountLaunchGuard.knownFailure(
                         pack.pack, pack.romfsMount,
                         MountLaunchGuard.envValue(pack.pack, "DM_MOUNT_KEYS"),
+                        // El host de este juego: un fallo registrado con un
+                        // lector más viejo no condena a paquete para siempre.
+                        File(
+                            context.filesDir,
+                            "runtimes/${entry.titleId.lowercase()}/libdmhost.so",
+                        ).absolutePath,
                     )
                 }
                 if (failure == null) {

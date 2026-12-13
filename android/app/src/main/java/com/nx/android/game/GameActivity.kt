@@ -631,7 +631,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         val reason = verdict.substringAfter('\n', "").trim()
         return when {
             verdict.startsWith("failed") -> {
-                MountLaunchGuard.recordFailure(pack, dumpList, keysPath, reason)
+                MountLaunchGuard.recordFailure(pack, dumpList, keysPath, reason, host)
                 AppLog.line("[RED] mount pre-check failed for ${packTitleId.orEmpty()}: $reason")
                 MountVerdict(blockedReason = MountLaunchGuard.failureText(reason))
             }
@@ -639,7 +639,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 // No montó, pero la carpeta extraída sirve rom: el juego
                 // corre y se avisa en una línea. El fallo queda registrado
                 // por si esa carpeta desaparece después.
-                MountLaunchGuard.recordFailure(pack, dumpList, keysPath, reason)
+                MountLaunchGuard.recordFailure(pack, dumpList, keysPath, reason, host)
                 MountVerdict(folderFallback = true)
             }
             else -> {

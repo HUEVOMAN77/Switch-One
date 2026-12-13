@@ -27,10 +27,12 @@ import java.security.MessageDigest
  *     folder»). Con eso la biblioteca ni siquiera entra a `:play`: cae al
  *     paquete clásico preparado si existe, o avisa y ofrece prepararlo.
  *
- * La evidencia vale solo para los mismos dumps y las mismas claves
- * (huella por ruta, tamaño y fecha): si el archivo o el prod.keys
- * cambiaron después del fallo, la evidencia vieja se ignora y el montaje
- * se prueba de nuevo. Un fallo con carpeta extraída presente no bloquea:
+ * La evidencia vale solo para los mismos dumps, las mismas claves y el
+ * mismo host (huella por ruta, tamaño y fecha): si el archivo, el
+ * prod.keys o el lector cambiaron después del fallo, la evidencia vieja
+ * se ignora y el montaje se prueba de nuevo. Sin esto, un fallo del
+ * lector viejo condenaba el juego al paquete clásico para siempre
+ * aunque el lector ya estuviera corregido (Wonder, 2026-12-12). Un fallo con carpeta extraída presente no bloquea:
  * el host ya cae a esa carpeta (DM_ROM_FALLBACK) y el juego corre.
  *
  * Puro Kotlin + java.io, sin Android ni Compose: las pruebas corren en la
@@ -88,10 +90,15 @@ object MountLaunchGuard {
      * actual del paquete (`romfs_mount`); evidencia de otra lista, o de
      * antes de que un dump o las claves cambiaran, no cuenta.
      */
-    fun knownFailure(pack: File, dumpList: String, keysPath: String?): Failure? {
+    fun knownFailure(
+        pack: File,
+        dumpList: String,
+        keysPath: String?,
+        hostPath: String? = null,
+    ): Failure? {
         if (dumpList.isBlank()) return null
         readMarker(File(pack, FAILURE_FILE))?.let { (fingerprint, reason) ->
-            if (fingerprint == fingerprint(dumpList, keysPath, null)) {
+            if (fingerprint == fingerprint(dumpList, keysPath, hostPath)) {
                 return Failure(reason, dumpList)
             }
         }
@@ -104,6 +111,11 @@ object MountLaunchGuard {
             if (!logMentionsMount(text, dumpList)) continue
             val failure = parseLogFailure(text, dumpList) ?: return null
             if (inputsNewerThan(dumpList, keysPath, log.lastModified())) return null
+            // Un host más nuevo que el registro es otro lector: su fallo ya
+            // no describe este montaje y la comprobación previa de :play
+            // protege el reintento.
+            val hostAt = hostPath?.let { File(it).lastModified() } ?: 0L
+            if (hostAt > log.lastModified()) return null
             return failure
         }
         return null
@@ -144,10 +156,16 @@ object MountLaunchGuard {
             logText.contains("DM_ROMFS_MOUNT $dumpList could not be mounted:")
 
     /** Deja registrado que este montaje falló, para que la biblioteca no relance a ciegas. */
-    fun recordFailure(pack: File, dumpList: String, keysPath: String?, reason: String) {
+    fun recordFailure(
+        pack: File,
+        dumpList: String,
+        keysPath: String?,
+        reason: String,
+        hostPath: String? = null,
+    ) {
         writeMarker(
             File(pack, FAILURE_FILE),
-            fingerprint(dumpList, keysPath, null),
+            fingerprint(dumpList, keysPath, hostPath),
             reason.ifBlank { "el lector del host no pudo montar el archivo original" },
         )
         runCatching { File(pack, OK_FILE).delete() }
