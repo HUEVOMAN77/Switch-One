@@ -446,8 +446,10 @@ fun KyvrenRoot(
         // Edward pide volver a clásico, ni un montaje debe heredar KVPK.
         val cfg = library.configOf(file).copy(
             universal = true, touch = true,
-            mountRomfs = if (job.romfsKvpk) "" else job.mountPath ?: "",
-            mountKeepExtracted = job.keepExtracted && !job.romfsKvpk,
+            // Camino único: ningún trabajo monta desde el dump. El
+            // montaje quedó dormido; Edward nunca ve ese error otra vez.
+            mountRomfs = "",
+            mountKeepExtracted = false,
             romfsKvpk = job.romfsKvpk,
         )
         library.setConfig(file, cfg)
@@ -575,7 +577,6 @@ fun KyvrenRoot(
                 val key = (entry.appTitleId ?: entry.key).uppercase()
                 when {
                     key in known || key in prepared || key in compressed -> null
-                    MountLibrary.mountBlockReason(entry) != null -> null
                     // Algún archivo movido: la tarjeta lo dice y ofrece
                     // reubicar; preparar de fondo sin esa capa no.
                     entry.files.any { !File(it.path).isFile } -> null
@@ -584,7 +585,10 @@ fun KyvrenRoot(
                         name = entry.name,
                         titleId = entry.appTitleId ?: entry.key,
                         basePath = base.path,
-                        mountPath = base.path,
+                        // Camino único: carpeta -> paquete comprimido
+                        // KVPK -> Jugar. La cola nunca monta desde el dump.
+                        mountPath = null,
+                        romfsKvpk = true,
                         tapped = false,
                         autoLaunch = false,
                     )
@@ -714,18 +718,26 @@ fun KyvrenRoot(
     // solo; sin capturas, el arranque es directo.
     fun launchPrepared(entry: GameEntry) {
         val pack = entry.pack ?: return
+        // Ningún paquete del método anterior llega a lanzarse: pasa por
+        // play(), que lo convierte a comprimido o cae al clásico.
+        if (pack.romfsMount.isNotBlank() && !pack.kvpk.compressed) {
+            play(entry)
+            return
+        }
         // Fase 6: romfsMount es la lista base:actualización:DLC; la
         // preparación ligera se relanza desde el dump base.
-        val mountSource = pack.romfsMount.takeIf { it.isNotBlank() }
-            ?.substringBefore(':')?.let { File(it) }
-        if (mountSource != null && mountSource.isFile && !port.running &&
+        val baseSource = baseFileFor(entry)
+        if (baseSource != null && baseSource.isFile && !port.running &&
             MountCache.pendingCaptures(pack.pack)
         ) {
             actions.onToast(
                 "Shaders nuevos capturados jugando: los traduzco una vez y quedan en caché"
             )
-            prepare(mountSource, thenPlay = true, mountPath = mountSource.absolutePath,
-                keepExtracted = keepExtractedFor(entry))
+            prepare(
+                baseSource, thenPlay = true,
+                romfsKvpk = pack.kvpk.compressed,
+                keyOverride = entry.titleId, nameOverride = entry.label,
+            )
             return
         }
         store.notePlayed(entry.titleId, entry.label)
@@ -840,78 +852,51 @@ fun KyvrenRoot(
                 }
                 return
             }
-            // Fase 7: si un original montado se movió o se borró, no se
-            // lanza a un rom no encontrado: se dice qué falta y se ofrece
-            // reubicar o el paquete clásico. Guardados intactos.
-            if (MountLibrary.missingOrigins(pack.romfsMount) { File(it).isFile }.isNotEmpty()) {
-                preparedMountNotice = entry
-                return
-            }
-            if (pack.romfsMount.isBlank()) {
-                // Pulido del montaje: con el original en la carpeta y la
-                // verificación previa pasando, el montado es el camino
-                // preferido y el clásico queda de respaldo visible. Se
-                // ofrece, no se convierte en silencio: la preparación
-                // montada conserva el RomFS extraído hasta verificar el
-                // montaje jugando. Sin entorno/claves/archivos, el clásico
-                // que ya anda entra directo como siempre.
-                val preference = MountLibrary.preference(
-                    pack.romfsMount, entry.mount,
-                ) { File(it).isFile }
-                if (preference == MountLibrary.MountPreference.MOUNTED_AVAILABLE &&
-                    prepareBlockedReason() == null
-                ) {
-                    mountOffer = entry
-                } else {
-                    launchPrepared(entry)
-                }
-                return
-            }
-            // Blindaje de lanzamiento: si este montaje ya se sabe que falla
-            // en el host (la comprobación previa de :play lo registró, o el
-            // registro de la última corrida lo dice), no se lanza a
-            // pantalla negra. Con paquete clásico preparado se cae a él
-            // con un aviso de una línea; con la carpeta extraída presente,
-            // el host cae a ella y también se avisa; sin respaldo, mensaje
-            // claro con el motivo y oferta de preparar el clásico. La
-            // elección explícita de probar el montado de nuevo vive en ese
-            // aviso y en re-preparar montado: esto solo manda en el Jugar
-            // por defecto.
-            scope.launch {
-                val failure = withContext(Dispatchers.IO) {
-                    MountLaunchGuard.knownFailure(
-                        pack.pack, pack.romfsMount,
-                        MountLaunchGuard.envValue(pack.pack, "DM_MOUNT_KEYS"),
-                        // El host de este juego: un fallo registrado con un
-                        // lector más viejo no condena a paquete para siempre.
-                        File(
-                            context.filesDir,
-                            "runtimes/${entry.titleId.lowercase()}/libdmhost.so",
-                        ).absolutePath,
-                    )
-                }
-                if (failure == null) {
-                    launchPrepared(entry)
-                    return@launch
-                }
-                val backup = withContext(Dispatchers.IO) { classicBackup(entry, pack) }
-                val folder = withContext(Dispatchers.IO) {
-                    MountLaunchGuard.fallbackFolder(pack.pack)
-                }
-                when {
-                    backup != null -> {
-                        actions.onToast(MountLaunchGuard.classicFallbackText())
+            if (pack.romfsMount.isNotBlank()) {
+                // Paquete del método anterior (montado desde el dump): ese
+                // camino ya no existe en la biblioteca. Nunca se lanza al
+                // lector de montaje ni se muestra su error. Si hay un
+                // clásico válido, entra por él; si no, se prepara el
+                // paquete comprimido desde el archivo original y entra
+                // solo al terminar. Sin archivo original, motivo claro y
+                // compartir registro, nunca un callejón.
+                scope.launch {
+                    val backup = withContext(Dispatchers.IO) {
+                        classicBackup(entry, pack)
+                    }
+                    if (backup != null) {
+                        actions.onToast(
+                            "Entro desde tu paquete clásico; el detalle ofrece " +
+                                "comprimirlo para ahorrar espacio"
+                        )
                         store.notePlayed(entry.titleId, entry.label)
                         actions.onRun(backup.pack, entry.label)
+                        return@launch
                     }
-                    folder != null -> {
-                        actions.onToast(MountLaunchGuard.folderFallbackText())
-                        store.notePlayed(entry.titleId, entry.label)
-                        actions.onRun(pack.pack, entry.label)
+                    val base = baseFileFor(entry)
+                        ?: pack.romfsMount.substringBefore(':')
+                            .let { File(it) }.takeIf { it.isFile }
+                    if (base != null) {
+                        actions.onToast(
+                            "Preparo tu paquete comprimido y entro solo al terminar"
+                        )
+                        prepare(
+                            base, thenPlay = true, romfsKvpk = true,
+                            keyOverride = entry.titleId,
+                            nameOverride = entry.label,
+                        )
+                    } else {
+                        kvpkFailureNotice = entry to
+                            "este paquete quedó en el método anterior y no " +
+                            "encuentro tu archivo original del juego en la " +
+                            "carpeta para preparar el paquete comprimido"
                     }
-                    else -> mountFailureNotice = entry to failure
                 }
+                return
             }
+            // Paquete clásico válido: Jugar entra directo, sin diálogos
+            // de método. Comprimir se ofrece en el detalle.
+            launchPrepared(entry)
         } else if (failedPrepares.containsKey(kyvPrepareKey(entry)) &&
             (entry.mount == null || entry.mount.key !in mountMissing) &&
             (entry.mount?.baseFile != null || entry.source != null)
@@ -925,40 +910,33 @@ fun KyvrenRoot(
                 name = entry.label,
                 titleId = entry.titleId,
                 basePath = basePath,
-                mountPath = if (entry.mount != null) basePath else null,
+                mountPath = null,
+                romfsKvpk = true,
                 autoLaunch = true,
                 reason = failedPrepares.getValue(key),
                 entry = entry,
             )
         } else if (entry.mount != null) {
-            // Modo Montaje (Fases 4-6): Jugar enciende el montaje. La
-            // primera vez hay preparación ligera (cfg + shaders, sin copia
-            // zstd del RomFS) y rom se lee de los dumps originales (base +
-            // actualización overlay + DLC, Fase 6); después, el paquete
-            // montado entra directo por la rama de arriba. Guardados por
-            // title ID, igual que siempre.
+            // Camino único: carpeta -> preparar paquete comprimido KVPK
+            // (extracción clásica verificada como paso interno) -> Jugar.
+            // Sin diálogos de método y sin lector de montaje.
             val mount = entry.mount ?: return
             val base = mount.baseFile?.path?.let { File(it) }
             when {
                 entry.mount.key in mountMissing || base == null || !base.isFile ->
                     mountNotice = entry
-                else -> {
-                    MountLibrary.mountBlockText(MountLibrary.mountBlockReason(mount))
-                        ?.let { actions.onToast(it) }
-                    // Tocado: al frente de la cola (el de fondo en curso
-                    // termina primero) y auto-lanza al terminar.
-                    requestPrepare(
-                        KyvPrepareJob(
-                            key = kyvPrepareKey(entry),
-                            name = entry.label,
-                            titleId = entry.titleId,
-                            basePath = base.absolutePath,
-                            mountPath = base.absolutePath,
-                            tapped = true,
-                            autoLaunch = true,
-                        )
+                else -> requestPrepare(
+                    KyvPrepareJob(
+                        key = kyvPrepareKey(entry),
+                        name = entry.label,
+                        titleId = entry.titleId,
+                        basePath = base.absolutePath,
+                        mountPath = null,
+                        romfsKvpk = true,
+                        tapped = true,
+                        autoLaunch = true,
                     )
-                }
+                )
             }
         } else {
             val source = entry.source
@@ -1180,8 +1158,8 @@ fun KyvrenRoot(
             initial = File(basePath).parentFile ?: Environment.getExternalStorageDirectory(),
             title = "Reubicar archivo",
             onPicked = { file ->
-                actions.onToast("Archivo reubicado: preparo el montaje desde su nueva ruta")
-                prepare(file, thenPlay = true, mountPath = file.absolutePath)
+                actions.onToast("Archivo reubicado: preparo el paquete comprimido desde su nueva ruta")
+                prepare(file, thenPlay = true, romfsKvpk = true)
             },
         )
     }
@@ -1317,12 +1295,14 @@ fun KyvrenRoot(
         when {
             mountBase != null -> {
                 actions.onToast(
-                    if (savedFix != null) "Arreglo guardado: remonto con la línea y vuelvo a lanzar"
-                    else "Repreparo el montaje y vuelvo a lanzar"
+                    if (savedFix != null) "Arreglo guardado: repreparo el comprimido y vuelvo a lanzar"
+                    else "Preparo el paquete comprimido y vuelvo a lanzar"
                 )
                 detail = null
-                prepare(mountBase, thenPlay = true, mountPath = mountBase.absolutePath,
-                    keepExtracted = keepExtractedFor(entry))
+                prepare(
+                    mountBase, thenPlay = true, romfsKvpk = true,
+                    keyOverride = entry.titleId, nameOverride = entry.label,
+                )
             }
             source != null -> {
                 actions.onToast(
@@ -1533,10 +1513,6 @@ fun KyvrenRoot(
                                             "clásico como estaba y no se borró nada. " +
                                             "El motivo está en el registro de la preparación."
                                     )
-                                } else if (mounted.isNotEmpty()) {
-                                    // Montado desde NSP: los originales SON
-                                    // el juego; nunca decir que se borren.
-                                    actions.onToast(PreparedNotice.mountedMessage(mounted))
                                 } else {
                                     val packBytes = withContext(Dispatchers.IO) {
                                         PreparedNotice.packBytes(File(port.dataPath))
@@ -1544,43 +1520,11 @@ fun KyvrenRoot(
                                     // Fase 7: se pidió montar y el porter no
                                     // pudo: el fallback clásico se dice.
                                     actions.onToast(
-                                        if (job.mount) {
-                                            PreparedNotice.fallbackMessage(
-                                                source.length(), packBytes,
-                                            )
-                                        } else {
-                                            PreparedNotice.message(source.length(), packBytes)
-                                        }
+                                        PreparedNotice.message(source.length(), packBytes)
                                     )
                                 }
                             }
                             if (job.autoLaunch) {
-                                // No auto-lanzar a ciegas un montado que ya
-                                // se sabe que falla: mismo blindaje que el
-                                // Jugar de la biblioteca (respaldo clásico
-                                // o aviso con salidas), no pantalla negra.
-                                val packFile = File(port.dataPath)
-                                val failure = withContext(Dispatchers.IO) {
-                                    val dumpList = MountLaunchGuard.envValue(
-                                        packFile, "DM_ROMFS_MOUNT",
-                                    )
-                                    if (dumpList.isNullOrBlank()) null else {
-                                        MountLaunchGuard.knownFailure(
-                                            packFile, dumpList,
-                                            MountLaunchGuard.envValue(
-                                                packFile, "DM_MOUNT_KEYS",
-                                            ),
-                                            File(
-                                                context.filesDir,
-                                                "runtimes/${job.titleId.lowercase()}" +
-                                                    "/libdmhost.so",
-                                            ).absolutePath,
-                                        )
-                                    }
-                                }
-                                val entry = games.firstOrNull {
-                                    kyvPrepareKey(it) == job.key
-                                }
                                 // Comprimir y jugar: solo se auto-lanza si
                                 // quedó comprimido y sin fallo conocido. Si
                                 // no comprimió, el aviso de arriba lo dice y
@@ -1617,28 +1561,6 @@ fun KyvrenRoot(
                                         entry = null,
                                         romfsKvpk = true,
                                         classicBytesBefore = job.classicBytesBefore,
-                                    )
-                                } else if (failure != null && entry != null) {
-                                    library.rescan()
-                                    mountFailureNotice = entry to failure
-                                } else if (failure != null) {
-                                    // La entrada todavía no está en la lista
-                                    // (reescaneo pendiente): igual no se lanza
-                                    // a pantalla negra; el diálogo de error
-                                    // dice el motivo y ofrece el clásico y
-                                    // compartir el registro.
-                                    library.rescan()
-                                    prepareError = KyvPrepareError(
-                                        key = job.key,
-                                        name = job.name,
-                                        titleId = job.titleId,
-                                        basePath = job.basePath,
-                                        mountPath = job.mountPath,
-                                        autoLaunch = job.autoLaunch,
-                                        reason = MountLaunchGuard.failureText(
-                                            failure.reason,
-                                        ),
-                                        entry = null,
                                     )
                                 } else {
                                     actions.onRun(packFile, job.name)
@@ -1794,9 +1716,18 @@ fun KyvrenRoot(
                 )
                 return
             }
-            actions.onToast("Preparo el paquete clásico de ${request.name} y juego")
+            // Método anterior -> paquete comprimido. Comprimido roto ->
+            // paquete clásico, como pidió la pantalla de bloqueo.
+            actions.onToast(
+                if (request.fromCompressed) {
+                    "Preparo el paquete clásico de ${request.name} y juego"
+                } else {
+                    "Preparo el paquete comprimido de ${request.name} y juego"
+                }
+            )
             prepare(
                 base, thenPlay = true,
+                romfsKvpk = !request.fromCompressed,
                 keyOverride = request.titleId.ifBlank { null },
                 nameOverride = request.name.ifBlank { null },
             )
@@ -1998,8 +1929,8 @@ fun KyvrenRoot(
             KyvrenConfirmAdd(
                 file = file,
                 onCancel = { confirmAdd = null },
-                onPrepare = { confirmAdd = null; prepare(file, thenPlay = false) },
-                onPrepareAndPlay = { confirmAdd = null; prepare(file, thenPlay = true) },
+                onPrepare = { confirmAdd = null; prepare(file, thenPlay = false, romfsKvpk = true) },
+                onPrepareAndPlay = { confirmAdd = null; prepare(file, thenPlay = true, romfsKvpk = true) },
             )
         }
 
@@ -2016,17 +1947,15 @@ fun KyvrenRoot(
                     detail = null
                     val base = baseFileFor(entry)
                     if (base != null) {
-                        // Rehacer conserva el modo: comprimido sigue
-                        // comprimido, montado sigue montado.
+                        // Rehacer: comprimido sigue comprimido; un
+                        // paquete del método anterior se rehace
+                        // comprimido, nunca montado.
                         prepare(
                             base, thenPlay = false,
-                            mountPath = entry.pack?.romfsMount
-                                ?.takeIf { it.isNotBlank() }
-                                ?.substringBefore(':'),
-                            romfsKvpk = entry.pack?.kvpk?.compressed == true,
+                            romfsKvpk = entry.pack?.kvpk?.compressed == true ||
+                                entry.pack?.romfsMount?.isNotBlank() == true,
                             keyOverride = entry.titleId,
                             nameOverride = entry.label,
-                            keepExtracted = keepExtractedFor(entry),
                         )
                     } else {
                         actions.onToast("No encuentro el archivo del juego para rehacerlo")
@@ -2034,7 +1963,7 @@ fun KyvrenRoot(
                 },
                 onShareLog = { shareLog(entry) },
                 onRelocate = { detail = null; pickRelocate(entry) },
-                onMountProblem = { detail = null; preparedMountNotice = entry },
+                onMountProblem = { detail = null; pickRelocatePrepared(entry) },
                 firmwareImported = actions.firmware(),
                 assistant = assistant,
                 onSavedFix = { proposal -> reprepareAndPlay(entry, proposal) },
@@ -2047,13 +1976,11 @@ fun KyvrenRoot(
                 mountInfo = mountDetailInfo,
                 onPlayMounted = {
                     detail = null
-                    val base = entry.mount?.baseFile?.path?.let { File(it) }
-                        ?.takeIf { it.isFile }
+                    val base = baseFileFor(entry)
                     if (base != null) {
                         prepare(
-                            base, thenPlay = true, mountPath = base.absolutePath,
+                            base, thenPlay = true, romfsKvpk = true,
                             keyOverride = entry.titleId, nameOverride = entry.label,
-                            keepExtracted = true,
                         )
                     } else actions.onToast("No encuentro el archivo base del juego")
                 },
@@ -2102,96 +2029,6 @@ fun KyvrenRoot(
             )
         }
 
-        // Pulido del montaje: montado preferido, clásico de respaldo visible.
-        mountOffer?.let { entry ->
-            KyvrenMountOffer(
-                entry = entry,
-                onClose = { mountOffer = null },
-                onPlayMounted = {
-                    mountOffer = null
-                    val base = entry.mount?.baseFile?.path?.let { File(it) }
-                        ?.takeIf { it.isFile }
-                    if (base != null) {
-                        prepare(
-                            base, thenPlay = true, mountPath = base.absolutePath,
-                            keyOverride = entry.titleId, nameOverride = entry.label,
-                            keepExtracted = true,
-                        )
-                    } else {
-                        actions.onToast("No encuentro el archivo base del juego")
-                        launchPrepared(entry)
-                    }
-                },
-                onPlayClassic = { mountOffer = null; launchPrepared(entry) },
-                onCompress = { mountOffer = null; compressConfirm = entry },
-                onShareLog = { shareLog(entry) },
-            )
-        }
-
-        // Fase 7: montado ya preparado con un original movido o borrado.
-        preparedMountNotice?.let { entry ->
-            val base = MountLibrary.mountOrigins(entry.pack?.romfsMount ?: "")
-                .firstOrNull()?.let { File(it) }?.takeIf { it.isFile }
-            KyvrenPreparedMountNotice(
-                entry = entry,
-                onClose = { preparedMountNotice = null },
-                onRelocate = { preparedMountNotice = null; pickRelocatePrepared(entry) },
-                onReprepareMounted = {
-                    preparedMountNotice = null
-                    if (base != null) {
-                        prepare(
-                            base, thenPlay = true, mountPath = base.absolutePath,
-                            keyOverride = entry.titleId, nameOverride = entry.label,
-                        )
-                    } else actions.onToast("No encuentro el archivo base del juego")
-                },
-                onPrepareClassic = {
-                    preparedMountNotice = null
-                    if (base != null) {
-                        prepare(
-                            base, thenPlay = true,
-                            keyOverride = entry.titleId, nameOverride = entry.label,
-                        )
-                    } else actions.onToast("No encuentro el archivo base del juego")
-                },
-                onShareLog = { shareLog(entry) },
-            )
-        }
-
-        // Blindaje de lanzamiento: montaje que falla sin respaldo clásico.
-        mountFailureNotice?.let { (entry, failure) ->
-            val base = MountLibrary.mountOrigins(entry.pack?.romfsMount ?: "")
-                .firstOrNull()?.let { File(it) }?.takeIf { it.isFile }
-            KyvrenMountFailureNotice(
-                entry = entry,
-                failure = failure,
-                baseThere = base != null,
-                onClose = { mountFailureNotice = null },
-                onPrepareClassic = {
-                    mountFailureNotice = null
-                    if (base != null) prepare(base, thenPlay = true)
-                    else actions.onToast("No encuentro el archivo base del juego")
-                },
-                onShareLog = { shareLog(entry) },
-                onRetryMounted = {
-                    // Elección explícita: probar el montado de nuevo aunque
-                    // la evidencia diga que falla (p. ej. tras actualizar el
-                    // lector). La comprobación previa de :play vuelve a
-                    // decidir antes de arrancar; no se lanza a ciegas.
-                    mountFailureNotice = null
-                    val pack = entry.pack
-                    scope.launch {
-                        if (pack != null) {
-                            withContext(Dispatchers.IO) {
-                                MountLaunchGuard.clearFailure(pack.pack)
-                            }
-                        }
-                        launchPrepared(entry)
-                    }
-                },
-            )
-        }
-
         mountNotice?.let { entry ->
             KyvrenMountNotice(
                 entry = entry,
@@ -2203,7 +2040,7 @@ fun KyvrenRoot(
                         ?.takeIf { it.isFile }
                     if (source != null) {
                         prepare(
-                            source, thenPlay = thenPlay,
+                            source, thenPlay = thenPlay, romfsKvpk = true,
                             keyOverride = kyvPrepareKey(entry),
                             nameOverride = entry.label,
                         )
@@ -2278,7 +2115,13 @@ fun KyvrenRoot(
                 onRebuild = {
                     val pack = entry?.pack
                     onCrashHandled()
-                    if (pack != null) actions.onRunRebuild(pack.pack, report.name)
+                    if (pack != null && pack.romfsMount.isNotBlank() &&
+                        !pack.kvpk.compressed && entry != null
+                    ) {
+                        play(entry)
+                    } else if (pack != null) {
+                        actions.onRunRebuild(pack.pack, report.name)
+                    }
                 },
                 onPortAgain = {
                     onCrashHandled()
@@ -2339,7 +2182,13 @@ fun KyvrenRoot(
                 onRebuild = {
                     val pack = entry?.pack
                     onAudioResumeOfferHandled()
-                    if (pack != null) actions.onRunRebuild(pack.pack, offer.name)
+                    if (pack != null && pack.romfsMount.isNotBlank() &&
+                        !pack.kvpk.compressed && entry != null
+                    ) {
+                        play(entry)
+                    } else if (pack != null) {
+                        actions.onRunRebuild(pack.pack, offer.name)
+                    }
                 },
                 onClose = onAudioResumeOfferHandled,
             )
@@ -2689,7 +2538,7 @@ private fun KyvrenHome(
                         )
                     } else if (selected.pack?.romfsMount?.isNotBlank() == true) {
                         Text(
-                            "MONTADO DESDE NSP",
+                            "PREPARAR COMPRIMIDO",
                             color = KyvWhite,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Black,
@@ -2922,11 +2771,11 @@ private fun KyvrenGames(
                                             "Archivo no encontrado"
                                         library.statusOf(entry) == GameStatus.DONE &&
                                             entry.pack?.romfsMount?.isNotBlank() == true ->
-                                            "Montado desde NSP"
+                                            "Tocar para preparar comprimido"
                                         library.statusOf(entry) == GameStatus.DONE &&
                                             entry.pack?.romfsMount.isNullOrBlank() &&
                                             entry.mount?.hasBase == true ->
-                                            "Listo · montado disponible"
+                                            "Listo"
                                         library.statusOf(entry) == GameStatus.DONE && entry.pack?.universal == true ->
                                             "Listo · sin perfil"
                                         library.statusOf(entry) == GameStatus.DONE -> "Listo"
@@ -3236,7 +3085,7 @@ private fun KyvrenSettings(
         }
         KyvrenSettingCard(
             icon = Icons.Filled.Delete,
-            title = "Caché de montaje",
+            title = "Caché de preparación",
             desc = cacheBreakdown?.let { b ->
                 "Total: ${PreparedNotice.formatBytes(b.total)} · módulos en caché " +
                     "${PreparedNotice.formatBytes(b.modules)} · shaders compartidos " +
@@ -3256,13 +3105,13 @@ private fun KyvrenSettings(
                     } +
                     " Limpiarla no borra juegos ni guardados: la próxima preparación " +
                     "re-extrae los módulos y las capturas se vuelven a capturar."
-            } ?: "Midiendo la caché de los juegos montados…",
+            } ?: "Midiendo la caché de preparación…",
         ) {
             KyvrenRedButton(
                 when {
                     portRunning -> "Esperá a que termine la preparación"
                     cacheConfirm -> "Tocá de nuevo para limpiar la caché"
-                    else -> "Limpiar caché de montaje"
+                    else -> "Limpiar caché de preparación"
                 },
                 Icons.Filled.Delete,
             ) {
@@ -3279,7 +3128,7 @@ private fun KyvrenSettings(
                                 MountCache.breakdown(MountCache.roots(games, mountIconDir))
                             }
                             actions.onToast(
-                                "Caché de montaje limpia: ${PreparedNotice.formatBytes(freed)} liberados"
+                                "Caché de preparación limpia: ${PreparedNotice.formatBytes(freed)} liberados"
                             )
                         }
                     }
@@ -3968,11 +3817,9 @@ private fun KyvrenDetail(
                             kvpk.broken ->
                                 append("Comprimido · no se puede leer")
                             done && missingOrigins.isNotEmpty() ->
-                                append("Montado desde NSP · archivo no encontrado")
+                                append("Archivo original no encontrado")
                             done && entry.pack?.romfsMount?.isNotBlank() == true ->
-                                append("Montado desde NSP")
-                            done && mountInfo?.mountAvailable == true ->
-                                append("Listo · montado disponible (preferido), clásico de respaldo")
+                                append("Tocar Jugar para preparar el paquete comprimido")
                             done -> append("Listo")
                             mount != null && mountMissing -> append("Archivo no encontrado")
                             prepareState == KyvPrepareState.PREPARING -> append("Preparando…")
@@ -4014,11 +3861,9 @@ private fun KyvrenDetail(
                     Text(
                         if (missingOrigins.isNotEmpty()) {
                             "Ya no está: " + missingOrigins.joinToString(", ") { File(it).name } +
-                                ". Reubicalo o prepará el paquete clásico; tus guardados quedan."
-                        } else if (origins.size <= 1) {
-                            "No borres ni muevas ese archivo: el juego se lee de ahí."
+                                ". Reubicalo para preparar el paquete comprimido; tus guardados quedan."
                         } else {
-                            "No borres ni muevas ninguno de esos archivos: el juego se lee de ahí."
+                            "Tu archivo original: de ahí se prepara el paquete comprimido."
                         },
                         color = KyvMuted, fontSize = 12.5.sp,
                     )
@@ -4080,9 +3925,9 @@ private fun KyvrenDetail(
                 Spacer(Modifier.height(14.dp))
                 Text(
                     if (mount != null && entry.pack == null) {
-                        "Está en tu carpeta. La primera vez se prepara en segundo plano " +
-                            "(o al tocar Preparar y jugar) y después entra directo; el " +
-                            "juego se lee del archivo original, no lo borres ni lo muevas."
+                        "Está en tu carpeta. La primera vez se prepara el paquete " +
+                            "comprimido en segundo plano (o al tocar Preparar y jugar) " +
+                            "y después entra directo."
                     } else {
                         "Si algo falla al jugar, compartí el registro: dice qué pidió el juego y qué faltó."
                     },
@@ -4155,7 +4000,7 @@ private fun KyvrenMountSpaceSection(
             when {
                 kvpk.ready -> "Paquete comprimido (recomendado)"
                 kvpk.broken -> "Paquete comprimido con un problema"
-                mounted -> "Montado desde tu archivo original"
+                mounted -> "Preparar paquete comprimido"
                 else -> "Ahorrar espacio: paquete comprimido"
             },
             color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold,
@@ -4174,32 +4019,16 @@ private fun KyvrenMountSpaceSection(
                         "${kvpk.reason ?: "motivo no registrado"}. No lo lanzo a " +
                         "pantalla negra: volvé a paquete clásico o compartí el " +
                         "registro. Tus guardados, módulos y shaders quedan intactos."
+                mounted ->
+                    "Este paquete quedó en el método anterior. Tocá Jugar o el " +
+                        "botón de abajo: se prepara el paquete comprimido desde tu " +
+                        "archivo original, verificado byte a byte, y entra solo al " +
+                        "terminar. Tus guardados quedan intactos."
                 info == null -> "Midiendo cuánto ocupa el paquete clásico…"
-                !mounted && info.mountAvailable ->
-                    "Tu paquete clásico ocupa " +
-                        "${PreparedNotice.formatBytes(info.classicBytes)}. El camino " +
-                        "recomendado para ahorrar es comprimirlo: queda un solo " +
-                        "romfs.kvpk verificado, Jugar entra directo y no depende " +
-                        "del montaje. También podés jugar montado desde tu archivo " +
-                        "original, con el clásico de respaldo visible; si el montaje " +
-                        "falla, entrás desde el clásico y se te avisa."
-                !mounted ->
+                else ->
                     "Paquete clásico: ${PreparedNotice.formatBytes(info.classicBytes)}. " +
                         "Comprimirlo es el camino recomendado para recuperar espacio: " +
                         "queda un solo romfs.kvpk verificado y Jugar entra directo."
-                info.classicBytes <= 0 ->
-                    "Sin paquete clásico ocupando espacio: el juego se lee de tu " +
-                        "archivo original."
-                info.mountVerified ->
-                    "Montaje ya verificado jugando. El paquete clásico de respaldo ocupa " +
-                        "${PreparedNotice.formatBytes(info.classicBytes)}: podés borrarlo para " +
-                        "recuperar ese espacio. Tus guardados quedan intactos y tu archivo " +
-                        "original no se toca; si un día querés el clásico de nuevo, se prepara otra vez."
-                else ->
-                    "El paquete clásico de respaldo ocupa " +
-                        "${PreparedNotice.formatBytes(info.classicBytes)}. Todavía no lo borro: " +
-                        "jugá una vez montado para verificar que el montaje anda en tu teléfono " +
-                        "y después acá aparece el botón para borrarlo y recuperar el espacio."
             },
             color = KyvMuted, fontSize = 13.5.sp,
         )
@@ -4207,28 +4036,16 @@ private fun KyvrenMountSpaceSection(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (kvpk.compressed) {
                 KyvrenChip("Volver a paquete clásico", false) { onReturnClassic() }
-            } else if (!mounted) {
+            } else if (mounted) {
+                // Paquete del método anterior: la acción que funciona,
+                // siempre visible. Nunca un callejón.
+                KyvrenRedButton(
+                    "Preparar comprimido y jugar", Icons.Filled.PlayArrow,
+                ) { onPlayMounted() }
+            } else {
                 KyvrenRedButton(
                     "Comprimir para ahorrar espacio", Icons.Filled.Refresh,
                 ) { onCompress() }
-                if (info?.mountAvailable == true) {
-                    KyvrenChip("Jugar montado", false) { onPlayMounted() }
-                    KyvrenChip("Jugar paquete clásico", false) { onPlayClassic() }
-                }
-            }
-            if (mounted && info != null && info.classicBytes > 0 && info.mountVerified) {
-                KyvrenRedButton(
-                    if (confirmDelete) {
-                        "Tocá de nuevo: borrar clásico y recuperar " +
-                            PreparedNotice.formatBytes(info.classicBytes)
-                    } else {
-                        "Borrar paquete clásico (" +
-                            PreparedNotice.formatBytes(info.classicBytes) + ")"
-                    },
-                    Icons.Filled.Delete,
-                ) {
-                    if (confirmDelete) onDeleteClassic() else confirmDelete = true
-                }
             }
             KyvrenChip("Compartir registro", false) { onShareLog() }
         }
@@ -4239,161 +4056,6 @@ private fun KyvrenMountSpaceSection(
                     "guardados, ni los módulos, ni los shaders, ni tu archivo original.",
                 color = KyvMuted, fontSize = 12.5.sp,
             )
-        }
-    }
-}
-
-/**
- * Jugar en un clásico preparado cuyo original puede montar: montado
- * preferido, clásico visible. Nada se convierte ni se borra sin el toque
- * de Edward en uno de estos botones.
- */
-@Composable
-private fun KyvrenMountOffer(
-    entry: GameEntry,
-    onClose: () -> Unit,
-    onPlayMounted: () -> Unit,
-    onPlayClassic: () -> Unit,
-    onCompress: () -> Unit = {},
-    onShareLog: () -> Unit,
-) {
-    var classicBytes by remember(entry.key) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(entry.key) {
-        val pack = entry.pack ?: return@LaunchedEffect
-        classicBytes = withContext(Dispatchers.IO) {
-            MountCache.classicLeftover(
-                work = entry.work,
-                pack = pack.pack,
-                includeAoc = (entry.mount?.dlcCount ?: 0) > 0,
-            ).bytes
-        }
-    }
-    Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier.padding(horizontal = 16.dp)
-                .widthIn(max = 560.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(KyvPanel)
-                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
-                .padding(28.dp),
-        ) {
-            Text(entry.label, color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Tu paquete clásico" +
-                    (classicBytes?.let { " de ${PreparedNotice.formatBytes(it)}" } ?: "") +
-                    " ya anda. Para ahorrar espacio, el camino recomendado es " +
-                    "comprimirlo: queda un solo romfs.kvpk verificado y Jugar " +
-                    "entra directo, sin depender del montaje. También podés jugar " +
-                    "montado desde tu archivo original, con el clásico de respaldo " +
-                    "visible: la preparación montada no borra el clásico y, si el " +
-                    "montaje falla, entrás desde el clásico y se te avisa en una línea.",
-                color = KyvMuted, fontSize = 14.sp,
-            )
-            Spacer(Modifier.height(24.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                KyvrenRedButton(
-                    "Comprimir para ahorrar espacio", Icons.Filled.Refresh,
-                ) { onCompress() }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    "Jugar montado",
-                    color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xFF23232B))
-                        .clickable { onPlayMounted() }
-                        .padding(horizontal = 20.dp, vertical = 13.dp),
-                )
-                Text(
-                    "Jugar paquete clásico",
-                    color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xFF23232B))
-                        .clickable { onPlayClassic() }
-                        .padding(horizontal = 20.dp, vertical = 13.dp),
-                )
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                KyvrenChip("Compartir registro", false) { onShareLog() }
-                Text(
-                    "Cerrar",
-                    color = KyvMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                        .clickable { onClose() }
-                        .padding(horizontal = 16.dp, vertical = 9.dp),
-                )
-            }
-        }
-    }
-}
-
-/**
- * Blindaje de lanzamiento: el montaje de este juego ya se sabe que falla
- * en el host y no hay paquete clásico de respaldo. No se lanzó a pantalla
- * negra: se dice el motivo y se ofrece preparar el paquete clásico antes
- * de jugar, o probar el montado de nuevo como elección explícita. Los
- * guardados, por title ID, no se tocan en ningún camino.
- */
-@Composable
-private fun KyvrenMountFailureNotice(
-    entry: GameEntry,
-    failure: MountLaunchGuard.Failure,
-    baseThere: Boolean,
-    onClose: () -> Unit,
-    onPrepareClassic: () -> Unit,
-    onRetryMounted: () -> Unit,
-    onShareLog: () -> Unit,
-) {
-    Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier.padding(horizontal = 16.dp)
-                .widthIn(max = 560.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(KyvPanel)
-                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
-                .padding(28.dp),
-        ) {
-            Text(entry.label, color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            Text(
-                MountLaunchGuard.failureText(failure.reason),
-                color = KyvMuted, fontSize = 14.sp,
-            )
-            Spacer(Modifier.height(24.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (baseThere) {
-                    KyvrenRedButton("Preparar paquete clásico y jugar", Icons.Filled.PlayArrow) {
-                        onPrepareClassic()
-                    }
-                }
-                Text(
-                    "Probar montado de nuevo",
-                    color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xFF23232B))
-                        .clickable { onRetryMounted() }
-                        .padding(horizontal = 20.dp, vertical = 13.dp),
-                )
-                Text(
-                    "Cerrar",
-                    color = KyvMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                        .clickable { onClose() }
-                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            KyvrenChip("Compartir registro", false) { onShareLog() }
         }
     }
 }
@@ -4481,82 +4143,6 @@ private fun KyvrenMountNotice(
                             .clickable { onPrepare(false) }
                             .padding(horizontal = 20.dp, vertical = 13.dp),
                     )
-                }
-                Text(
-                    "Cerrar",
-                    color = KyvMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                        .clickable { onClose() }
-                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            KyvrenChip("Compartir registro", false) { onShareLog() }
-        }
-    }
-}
-
-/**
- * Fase 7: un juego ya montado cuyo archivo original (base, actualización o
- * DLC) se movió o se borró. No se lanza a un rom no encontrado: se nombra
- * lo que falta y se ofrece reubicar la base (re-preparar montado desde la
- * ruta nueva) o, si la base sigue ahí, re-preparar el montaje o el paquete
- * clásico. Los guardados, por title ID, no se tocan en ningún camino.
- */
-@Composable
-private fun KyvrenPreparedMountNotice(
-    entry: GameEntry,
-    onClose: () -> Unit,
-    onRelocate: () -> Unit,
-    onReprepareMounted: () -> Unit,
-    onPrepareClassic: () -> Unit,
-    onShareLog: () -> Unit,
-) {
-    val origins = MountLibrary.mountOrigins(entry.pack?.romfsMount ?: "")
-    val missing = MountLibrary.missingOrigins(entry.pack?.romfsMount ?: "") { File(it).isFile }
-    val baseThere = origins.firstOrNull()?.let { File(it).isFile } == true
-    Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier.width(560.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(KyvPanel)
-                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
-                .padding(28.dp),
-        ) {
-            Text(entry.label, color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Este juego se lee de su archivo original y ya no está donde estaba: " +
-                    missing.joinToString(", ") { File(it).name } + ". " +
-                    if (baseThere) {
-                        "Si volviste a ponerlo en tu carpeta, re-prepará el montaje; " +
-                            "si no, prepará el paquete clásico desde el juego base y jugá " +
-                            "desde la extracción. Tus guardados quedan intactos."
-                    } else {
-                        "Reubicalo y KYVREN prepara el montaje desde su nueva ruta, " +
-                            "reusando los módulos en caché. Tus guardados quedan intactos."
-                    },
-                color = KyvMuted, fontSize = 14.sp,
-            )
-            Spacer(Modifier.height(24.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (baseThere) {
-                    KyvrenRedButton("Re-preparar montado", Icons.Filled.Refresh) {
-                        onReprepareMounted()
-                    }
-                    Text(
-                        "Paquete clásico",
-                        color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                            .background(Color(0xFF23232B))
-                            .clickable { onPrepareClassic() }
-                            .padding(horizontal = 20.dp, vertical = 13.dp),
-                    )
-                } else {
-                    KyvrenRedButton("Reubicar archivo", Icons.Filled.Folder) { onRelocate() }
                 }
                 Text(
                     "Cerrar",

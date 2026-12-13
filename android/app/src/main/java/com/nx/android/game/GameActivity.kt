@@ -473,7 +473,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                                     }
                                 } else {
                                     Button(onClick = { prepareClassicAndPlay() }) {
-                                        Text("Preparar paquete clásico y jugar")
+                                        Text(if (kvpkBlock) "Preparar paquete clásico y jugar" else "Preparar comprimido y jugar")
                                     }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -483,7 +483,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                                     Button(onClick = { startPrepare() }) {
                                         Text(
                                             if (kvpkBlock) "Probar comprimido de nuevo"
-                                            else "Probar montado de nuevo"
+                                            else "Reintentar"
                                         )
                                     }
                                     Button(onClick = { endProcess() }) {
@@ -713,41 +713,20 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (kvpk.compressed) return kvpkGuardVerdict(pack, host, kvpk)
         val dumpList = MountLaunchGuard.envValue(pack, "DM_ROMFS_MOUNT")
             ?: return MountVerdict()
-        val keysPath = MountLaunchGuard.envValue(pack, "DM_MOUNT_KEYS")
-        if (MountLaunchGuard.okMatches(pack, dumpList, keysPath, host)) return MountVerdict()
-        val verdict = runCatching {
-            System.load(host)
-            val fallbackDir = MountLaunchGuard.envValue(pack, "DM_ROMFS")
-                ?: File(pack, "romfs").absolutePath
-            Native.mountCheck(dumpList, keysPath.orEmpty(), fallbackDir)
-        }.getOrElse {
-            AppLog.line("[RED] mount pre-check unavailable in this runtime: ${it.message}")
-            return MountVerdict()
-        }
-        val reason = verdict.substringAfter('\n', "").trim()
-        return when {
-            verdict.startsWith("failed") -> {
-                MountLaunchGuard.recordFailure(pack, dumpList, keysPath, reason, host)
-                AppLog.line("[RED] mount pre-check failed for ${packTitleId.orEmpty()}: $reason")
-                MountVerdict(
-                    blockedReason = reason.ifBlank {
-                        "el lector del host no pudo montar el archivo original"
-                    },
-                    classicBackup = classicBackupPack(pack)?.absolutePath.orEmpty(),
-                )
-            }
-            verdict.startsWith("fallback") -> {
-                // No montó, pero la carpeta extraída sirve rom: el juego
-                // corre y se avisa en una línea. El fallo queda registrado
-                // por si esa carpeta desaparece después.
-                MountLaunchGuard.recordFailure(pack, dumpList, keysPath, reason, host)
-                MountVerdict(folderFallback = true)
-            }
-            else -> {
-                MountLaunchGuard.recordOk(pack, dumpList, keysPath, host)
-                MountVerdict()
-            }
-        }
+        if (dumpList.isBlank()) return MountVerdict()
+        // Paquete del método anterior (montado desde el dump): ese camino
+        // ya no existe. Nunca se llama al lector de montaje ni se muestra
+        // su error. Se bloquea con motivo claro y salidas que actúan:
+        // jugar desde el clásico si existe, o preparar el paquete
+        // comprimido desde el archivo original y entrar solo.
+        AppLog.line(
+            "[RED] paquete del método anterior para ${packTitleId.orEmpty()}: " +
+                "se ofrece preparar el comprimido, sin lector de montaje"
+        )
+        return MountVerdict(
+            blockedReason = "este paquete quedó en el método anterior",
+            classicBackup = classicBackupPack(pack)?.absolutePath.orEmpty(),
+        )
     }
 
 
@@ -896,7 +875,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         // ruta guardada, y si no lo encuentra lo dice ahí.
         val fromCompressed = kvpkBlock
         if (!fromCompressed && (base == null || !File(base).isFile)) {
-            toast("No encuentro el archivo base del juego para preparar el paquete clásico")
+            toast("No encuentro el archivo base del juego para preparar el paquete comprimido")
             return
         }
         val written = MountLaunchGuard.writeClassicRequest(
@@ -911,7 +890,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             toast("No pude dejar el pedido de preparar el paquete clásico")
             return
         }
-        toast("Preparo el paquete clásico y juego")
+        toast(if (fromCompressed) "Preparo el paquete clásico y juego" else "Preparo el paquete comprimido y juego")
         runCatching {
             startActivity(
                 Intent().setClassName(packageName, "com.nx.android.MainActivity")

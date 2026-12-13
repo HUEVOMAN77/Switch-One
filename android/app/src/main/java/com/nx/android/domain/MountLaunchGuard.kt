@@ -316,20 +316,18 @@ object MountLaunchGuard {
      */
     fun blockedText(reason: String, hasClassicBackup: Boolean): String =
         if (hasClassicBackup) {
-            "No lancé el juego desde el archivo original: el montaje falla, " +
-                "así que entraría a pantalla negra. Motivo del lector: " +
-                "${reason.ifBlank { "sin motivo registrado" }}. " +
-                "Tu paquete clásico preparado sigue ahí: podés jugar desde él."
+            "Este paquete quedó en el método anterior, que ya no se usa. " +
+                "Tu paquete clásico preparado sigue ahí: podés jugar desde él, " +
+                "y el detalle ofrece comprimirlo para ahorrar espacio."
         } else {
             failureText(reason)
         }
 
     /** El mensaje claro cuando no hay respaldo: qué pasó y qué se ofrece. */
     fun failureText(reason: String): String =
-        "No lancé el juego: el montaje desde el archivo original falla y no hay " +
-            "paquete clásico de respaldo, así que entraría a pantalla negra. " +
-            "Motivo del lector: ${reason.ifBlank { "sin motivo registrado" }}. " +
-            "Podés preparar el paquete clásico y jugar desde la extracción; " +
+        "Este paquete quedó en el método anterior, que ya no se usa, y no hay " +
+            "paquete clásico de respaldo. Podés preparar el paquete comprimido " +
+            "desde tu archivo original y entrar solo al terminar; " +
             "tus guardados quedan intactos."
 
     // ---- marcadores y huella ----
