@@ -284,8 +284,11 @@ typedef struct nca {
     uint64_t entry_off, entry_size;
     int is_ncz;
     uint64_t nca_size;          // expanded size
-    uint8_t content_type, key_generation, key_area_index;
+    uint8_t content_type, key_generation, key_area_index, distribution;
     uint64_t title_id;
+    char *entry_name;           // container entry name (the content ID hex + .nca/.ncz)
+    const char *role;           // base/update/dlc/control/meta/other, for the catalogue log
+    char reason[96];            // why this NCA was not chosen, when it was not
     uint8_t rights_id[16];
     uint8_t enc_key_area[0x40];
     uint8_t fs_hashes[4][32];
@@ -344,6 +347,12 @@ struct dm_mount {
     layer_t *rom_layer;         // the layer serving rom (update, else base)
     layer_t *exefs_layer;       // the layer serving ExeFS (update, else base)
     int has_update;
+    char selection[160];        // how base/update were chosen, for dm_mount_info
+    // Rom failure diagnostics: first failures in full, then a summary at
+    // powers of two and at close -- never one line per probe.
+    pthread_mutex_t fail_mu;
+    unsigned long rom_failures;
+    char first_fail[512];
     struct { int index; layer_t *layer; } *aoc; int n_aoc;  // DLC by aoc index
     // LRU block cache of decrypted/decompressed plaintext blocks
     pthread_mutex_t cache_mu;
@@ -352,7 +361,6 @@ struct dm_mount {
     uint64_t cache_bytes, cache_cap;
     uint64_t cache_hits, cache_misses;
     uint64_t cache_prefetched;  // blocks the prefetch thread filled ahead of the game
-    int read_errors_logged;
     // Sistema Dual Fase 3 sequential prefetch: one background thread, one queued
     // job (the latest sequential read wins), bounded by dm_prefetch_blocks.
     pthread_t pf_thread; int pf_started, pf_stop;
@@ -365,9 +373,35 @@ struct dm_mount {
 struct dm_mount_file {
     dm_mount *m;
     layer_t *layer;
+    char *path;                 // guest path, so a failed read names its file
     uint64_t off;               // offset in the layer's (virtual) RomFS section
     uint64_t size;
 };
+
+// Record a failed rom operation (not found, short read, reader error)
+// with its file and reason, bounded: the first 8 in full, then one
+// summary line at each power of two, and a total at close. A game that
+// dereferences null after a failed load (Wonder mounted base-only) must
+// leave the failing path in the log, not silence.
+static void log_rom_failure(dm_mount *m, const char *op, const char *path,
+                            const char *reason, uint64_t off, uint64_t want,
+                            long long got, uint64_t size) {
+    if (!m) return;
+    pthread_mutex_lock(&m->fail_mu);
+    unsigned long n = ++m->rom_failures;
+    if (n == 1)
+        snprintf(m->first_fail, sizeof m->first_fail, "%s %s (%s)",
+                 op, path ? path : "?", reason);
+    int full = n <= 8, summary = n > 8 && (n & (n - 1)) == 0;
+    pthread_mutex_unlock(&m->fail_mu);
+    if (full)
+        mlog("mount: rom %s failed: %s (%s) off=%llu want=%llu got=%lld size=%llu [rom failure #%lu]",
+             op, path ? path : "?", reason, (unsigned long long)off,
+             (unsigned long long)want, got, (unsigned long long)size, n);
+    else if (summary)
+        mlog("mount: rom failure summary: %lu failures so far, latest %s %s (%s) [further failures summarized, not logged one by one]",
+             n, op, path ? path : "?", reason);
+}
 
 static const uint8_t *find_key(dm_mount *m, const char *name, int len) {
     for (int i = 0; i < m->n_keys; i++)
@@ -508,6 +542,7 @@ static int parse_nca_header(dm_mount *m, nca_t *nca, const uint8_t raw[HEADER_SI
     nca_header_sector(header_key, 0, raw, plain);
     for (int i = 2; i < 6; i++)
         nca_header_sector(header_key, nca3 ? (uint64_t)i : 0, raw + i * SECTOR, plain + i * SECTOR);
+    nca->distribution = plain[0x204];   // 0=Download, 1=GameCard
     nca->content_type = plain[0x205];
     nca->key_area_index = plain[0x207];
     nca->title_id = rd64(plain + 0x210);
@@ -610,7 +645,11 @@ static int catalogue(dm_mount *m, char *err, size_t errn) {
             memset(nca, 0, sizeof *nca);
             nca->dump = di; nca->entry_off = e->off; nca->entry_size = e->size;
             nca->is_ncz = is_ncz; nca->nca_size = e->size; nca->uid = m->n_ncas + 1;
-            if (!parse_nca_header(m, nca, raw)) { unreadable++; continue; }
+            nca->entry_name = strdup(e->name);
+            if (!nca->entry_name || !parse_nca_header(m, nca, raw)) {
+                free(nca->entry_name); nca->entry_name = NULL;
+                unreadable++; continue;
+            }
             m->n_ncas++;   // counted before the NCZ head parse so close frees its tables on that error path too
             if (is_ncz && parse_ncz_head(m, nca, err, errn)) return -1;
         }
@@ -1506,23 +1545,39 @@ static int romfs_lookup(layer_t *layer, const char *path, uint32_t *dir_at, uint
     *dir_at = dir;
     return 0;
 }
-static int layer_stat(layer_t *layer, const char *path, dm_mount_entry *out) {
+static int layer_stat(dm_mount *m, layer_t *layer, const char *path,
+                      dm_mount_entry *out, int log_fail) {
     if (!layer || layer->romfs_sec < 0) { errno = EINVAL; return -1; }
     uint32_t dir, file;
-    if (romfs_lookup(layer, path, &dir, &file)) return -1;
+    if (romfs_lookup(layer, path, &dir, &file)) {
+        if (log_fail) log_rom_failure(m, "stat", path, strerror(errno), 0, 0, -1, 0);
+        return -1;
+    }
     if (file != ROMFS_NONE) {
         romfs_file fe; const char *name;
-        if (romfs_file_at(layer, file, &fe, &name)) { errno = EIO; return -1; }
+        if (romfs_file_at(layer, file, &fe, &name)) {
+            errno = EIO;
+            if (log_fail) log_rom_failure(m, "stat", path, "broken RomFS file entry", 0, 0, -1, 0);
+            return -1;
+        }
         out->is_dir = 0; out->size = fe.size;
     } else { out->is_dir = 1; out->size = 0; }
     return 0;
 }
-static int layer_list(layer_t *layer, const char *dir_path,
-                      int (*cb)(void *, const char *, int, uint64_t), void *ctx) {
+static int layer_list(dm_mount *m, layer_t *layer, const char *dir_path,
+                      int (*cb)(void *, const char *, int, uint64_t), void *ctx,
+                      int log_fail) {
     if (!layer || layer->romfs_sec < 0) { errno = EINVAL; return -1; }
     uint32_t dir, file;
-    if (romfs_lookup(layer, dir_path, &dir, &file)) return -1;
-    if (file != ROMFS_NONE) { errno = ENOTDIR; return -1; }
+    if (romfs_lookup(layer, dir_path, &dir, &file)) {
+        if (log_fail) log_rom_failure(m, "list", dir_path, strerror(errno), 0, 0, -1, 0);
+        return -1;
+    }
+    if (file != ROMFS_NONE) {
+        errno = ENOTDIR;
+        if (log_fail) log_rom_failure(m, "list", dir_path, strerror(errno), 0, 0, -1, 0);
+        return -1;
+    }
     romfs_dir d; const char *name;
     if (romfs_dir_at(layer, dir, &d, &name)) { errno = EIO; return -1; }
     char buf[0x301];
@@ -1542,15 +1597,29 @@ static int layer_list(layer_t *layer, const char *dir_path,
     }
     return 0;
 }
-static dm_mount_file *layer_open_file(dm_mount *m, layer_t *layer, const char *path, uint64_t *size_out) {
+static dm_mount_file *layer_open_file(dm_mount *m, layer_t *layer, const char *path,
+                                      uint64_t *size_out, int log_fail) {
     if (!m || !layer || layer->romfs_sec < 0) { errno = EINVAL; return NULL; }
     uint32_t dir, file;
-    if (romfs_lookup(layer, path, &dir, &file)) return NULL;
-    if (file == ROMFS_NONE) { errno = EISDIR; return NULL; }
+    if (romfs_lookup(layer, path, &dir, &file)) {
+        if (log_fail) log_rom_failure(m, "open", path, strerror(errno), 0, 0, -1, 0);
+        return NULL;
+    }
+    if (file == ROMFS_NONE) {
+        errno = EISDIR;
+        if (log_fail) log_rom_failure(m, "open", path, "is a directory", 0, 0, -1, 0);
+        return NULL;
+    }
     romfs_file fe; const char *name;
-    if (romfs_file_at(layer, file, &fe, &name)) { errno = EIO; return NULL; }
-    dm_mount_file *f = malloc(sizeof *f);
+    if (romfs_file_at(layer, file, &fe, &name)) {
+        errno = EIO;
+        if (log_fail) log_rom_failure(m, "open", path, "broken RomFS file entry", 0, 0, -1, 0);
+        return NULL;
+    }
+    dm_mount_file *f = calloc(1, sizeof *f);
     if (!f) { errno = ENOMEM; return NULL; }
+    f->path = strdup(path ? path : "?");
+    if (!f->path) { free(f); errno = ENOMEM; return NULL; }
     section_t *sec = &layer->nca->sec[layer->romfs_sec];
     f->m = m;
     f->layer = layer;
@@ -1564,15 +1633,20 @@ ssize_t dm_mount_file_pread(dm_mount_file *f, uint64_t off, void *buf, size_t n)
     if (off >= f->size) return 0;
     if (n > f->size - off) n = (size_t)(f->size - off);
     ssize_t r = layer_read(f->m, f->layer, f->off + off, buf, n);
-    if (r < 0 && f->m->read_errors_logged < 8) {
+    if (r < 0) {
         int e = errno;
-        f->m->read_errors_logged++;
-        mlog("mount: a RomFS read at %#llx+%zu failed (%s)", (unsigned long long)off, n, strerror(e));
+        log_rom_failure(f->m, "read", f->path, strerror(e), off, n, -1, f->size);
         errno = e;
+    } else if ((uint64_t)r < n && off + (uint64_t)r < f->size) {
+        // Short before end of file: the reader gave up mid-file. (Short at
+        // EOF is the guest probing past the end; hle_fs logs that case
+        // with the guest path when the game demanded a full read.)
+        log_rom_failure(f->m, "read", f->path, "short read before end of file",
+                        off, n, r, f->size);
     }
     return r;
 }
-void dm_mount_file_close(dm_mount_file *f) { free(f); }
+void dm_mount_file_close(dm_mount_file *f) { if (f) free(f->path); free(f); }
 ssize_t dm_mount_pread(dm_mount *m, const char *path, uint64_t off, void *buf, size_t n) {
     dm_mount_file *f = dm_mount_open_file(m, path, NULL);
     if (!f) return -1;
@@ -1585,14 +1659,19 @@ ssize_t dm_mount_pread(dm_mount *m, const char *path, uint64_t off, void *buf, s
 
 
 int dm_mount_stat(dm_mount *m, const char *path, dm_mount_entry *out) {
-    return layer_stat(m ? m->rom_layer : NULL, path, out);
+    return layer_stat(m, m ? m->rom_layer : NULL, path, out, 1);
+}
+int dm_mount_stat_probe(dm_mount *m, const char *path, dm_mount_entry *out) {
+    // Existence probe (the provider's write-errno check): a miss here is
+    // not a failed rom read and must not spend the failure log's budget.
+    return layer_stat(m, m ? m->rom_layer : NULL, path, out, 0);
 }
 int dm_mount_list(dm_mount *m, const char *dir,
                   int (*cb)(void *, const char *, int, uint64_t), void *ctx) {
-    return layer_list(m ? m->rom_layer : NULL, dir, cb, ctx);
+    return layer_list(m, m ? m->rom_layer : NULL, dir, cb, ctx, 1);
 }
 dm_mount_file *dm_mount_open_file(dm_mount *m, const char *path, uint64_t *size_out) {
-    return layer_open_file(m, m ? m->rom_layer : NULL, path, size_out);
+    return layer_open_file(m, m ? m->rom_layer : NULL, path, size_out, 1);
 }
 static layer_t *aoc_layer(dm_mount *m, int index) {
     if (!m) return NULL;
@@ -1607,18 +1686,23 @@ int dm_mount_aoc_indices(const dm_mount *m, int *out, int max) {
 int dm_mount_aoc_stat(dm_mount *m, int index, const char *path, dm_mount_entry *out) {
     layer_t *layer = aoc_layer(m, index);
     if (!layer) { errno = ENOENT; return -1; }
-    return layer_stat(layer, path, out);
+    return layer_stat(m, layer, path, out, 1);
+}
+int dm_mount_aoc_stat_probe(dm_mount *m, int index, const char *path, dm_mount_entry *out) {
+    layer_t *layer = aoc_layer(m, index);
+    if (!layer) { errno = ENOENT; return -1; }
+    return layer_stat(m, layer, path, out, 0);
 }
 int dm_mount_aoc_list(dm_mount *m, int index, const char *dir,
                       int (*cb)(void *, const char *, int, uint64_t), void *ctx) {
     layer_t *layer = aoc_layer(m, index);
     if (!layer) { errno = ENOENT; return -1; }
-    return layer_list(layer, dir, cb, ctx);
+    return layer_list(m, layer, dir, cb, ctx, 1);
 }
 dm_mount_file *dm_mount_aoc_open_file(dm_mount *m, int index, const char *path, uint64_t *size_out) {
     layer_t *layer = aoc_layer(m, index);
     if (!layer) { errno = ENOENT; return NULL; }
-    return layer_open_file(m, layer, path, size_out);
+    return layer_open_file(m, layer, path, size_out, 1);
 }
 
 // ---- ExeFS index -------------------------------------------------------------------
@@ -1711,9 +1795,10 @@ uint64_t dm_mount_aoc_work_size(const dm_mount *m, int index) {
 }
 void dm_mount_info(const dm_mount *m, char *buf, size_t n) {
     if (!m || !m->program) { snprintf(buf, n, "mount: not open"); return; }
-    int control = 0, other = 0;
+    int control = 0, meta = 0, other = 0;
     for (int i = 0; i < m->n_ncas; i++) {
         if (m->ncas[i].content_type == 2) control++;
+        else if (m->ncas[i].content_type == 1) meta++;
         else if (&m->ncas[i] != m->program &&
                  !(m->update_layer && &m->ncas[i] == m->update_layer->nca) &&
                  m->ncas[i].content_type != 4) other++;
@@ -1724,7 +1809,7 @@ void dm_mount_info(const dm_mount *m, char *buf, size_t n) {
         snprintf(aoc + strlen(aoc), sizeof aoc - strlen(aoc), "%s%d", i ? "," : "", m->aoc[i].index);
     snprintf(buf, n,
              "mount: title %016llX from %s%s, RomFS %llu files in %llu dirs%s, ExeFS %d modules%s, "
-             "block cache %llu MB (hits %llu, misses %llu, prefetched %llu); DLC mounted {%s}, %d control, %d other NCA(s) catalogued",
+             "block cache %llu MB (hits %llu, misses %llu, prefetched %llu); DLC mounted {%s}, %d control, %d meta, %d other NCA(s) catalogued; selection: %s",
              (unsigned long long)m->program->title_id, m->dumps[m->program->dump].path,
              m->has_update ? " + update" : "",
              (unsigned long long)(rom ? rom->n_files : 0), (unsigned long long)(rom ? rom->n_dirs : 0),
@@ -1734,7 +1819,8 @@ void dm_mount_info(const dm_mount *m, char *buf, size_t n) {
              (unsigned long long)(m->cache_cap >> 20),
              (unsigned long long)m->cache_hits, (unsigned long long)m->cache_misses,
              (unsigned long long)m->cache_prefetched,
-             aoc, control, other);
+             aoc, control, meta, other,
+             m->selection[0] ? m->selection : "not recorded");
 }
 static void layer_free(layer_t *layer) {
     if (!layer) return;
@@ -1744,6 +1830,9 @@ static void layer_free(layer_t *layer) {
 }
 void dm_mount_close(dm_mount *m) {
     if (!m) return;
+    if (m->rom_failures > 1)
+        mlog("mount: rom failure summary at close: %lu failures, first: %s",
+             m->rom_failures, m->first_fail);
     if (m->pf_started) {
         pthread_mutex_lock(&m->pf_mu); m->pf_stop = 1; pthread_cond_signal(&m->pf_cv); pthread_mutex_unlock(&m->pf_mu);
         pthread_join(m->pf_thread, NULL); m->pf_started = 0;
@@ -1753,11 +1842,13 @@ void dm_mount_close(dm_mount *m) {
         while (c) { cent_t *next = c->hnext; free(c->data); free(c); c = next; }
     }
     pthread_mutex_destroy(&m->cache_mu);
+    pthread_mutex_destroy(&m->fail_mu);
     layer_free(m->base_layer);
     layer_free(m->update_layer);
     for (int i = 0; i < m->n_aoc; i++) layer_free(m->aoc[i].layer);
     free(m->aoc);
     for (int i = 0; i < m->n_ncas; i++) {
+        free(m->ncas[i].entry_name);
         free(m->ncas[i].ncz_comp_off);
         if (m->ncas[i].ncz_secs) { wipe(m->ncas[i].ncz_secs, (size_t)m->ncas[i].n_ncz_secs * sizeof *m->ncas[i].ncz_secs); free(m->ncas[i].ncz_secs); }
         for (int s = 0; s < 4; s++) wipe(m->ncas[i].sec[s].key, 16);
@@ -1802,6 +1893,343 @@ static int layer_open(dm_mount *m, layer_t *layer, const char *name, char *err, 
     }
     return 0;
 }
+
+// ---- base/update selection (CNMT first, section shape as fallback) -------------
+// A real update's program NCA carries the base title ID, so the header
+// title alone cannot tell base from update (nx_extract Program.cs says
+// exactly this and selects merged dumps from the content metas). The
+// CNMT inside each meta NCA (content_type 1) names its title, type
+// (0x80 Application, 0x81 Patch, 0x82 AddOnContent), version and content
+// entries (0x38 bytes: hash, content ID, size, type, id offset); the
+// content ID is the entry file name. When no usable CNMT names the
+// program NCAs, the section shape decides: BKTR/AesCtrEx RomFS
+// (enc_type 4) is the patch (LibHac IsPatchSection), the non-patch
+// program of the same title is the base, GameCard-vs-Download
+// distribution and dump order break ties (a plain full-RomFS update).
+static const char *content_type_name(unsigned t) {
+    switch (t) {
+        case 0: return "program"; case 1: return "meta";
+        case 2: return "control"; case 3: return "manual";
+        case 4: return "data"; case 5: return "public-data";
+        default: return "unknown";
+    }
+}
+static int nca_has_bktr_romfs(const nca_t *nca) {
+    for (int i = 0; i < 4; i++)
+        if (nca->sec[i].end > nca->sec[i].start &&
+            nca->sec[i].fs_type == 0 && nca->sec[i].enc_type == 4) return 1;
+    return 0;
+}
+static int nca_is_patch_program(const nca_t *nca) {
+    return nca->content_type == 0 &&
+           (nca_has_bktr_romfs(nca) || (nca->title_id & 0xFFF) == 0x800);
+}
+typedef struct {
+    uint64_t title_id;
+    uint32_t version;
+    uint8_t type;               // 0x80 application, 0x81 patch, 0x82 add-on
+    nca_t *meta;                // the meta NCA it was read from
+    nca_t *program;             // program entry matched by content ID, or NULL
+    int program_listed;         // a program entry exists but matched no NCA
+} cnmt_t;
+static int entry_id_matches(const nca_t *nca, const uint8_t id[16]) {
+    if (!nca->entry_name) return 0;
+    char hex[33];
+    for (int i = 0; i < 16; i++) snprintf(hex + i * 2, 3, "%02x", id[i]);
+    size_t n = strlen(nca->entry_name);
+    if (n < 32) return 0;
+    for (int i = 0; i < 32; i++) {
+        char c = nca->entry_name[i];
+        if (c >= 'A' && c <= 'Z') c += 32;
+        if (c != hex[i]) return 0;
+    }
+    return nca->entry_name[32] == '.' || nca->entry_name[32] == 0;
+}
+typedef struct { dm_mount *m; layer_t *layer; char prefix[1024]; char found[1024]; int depth; } cnmt_find;
+static int cnmt_find_cb(void *vctx, const char *name, int is_dir, uint64_t size);
+static int cnmt_find_cb(void *vctx, const char *name, int is_dir, uint64_t size) {
+    (void)size;
+    cnmt_find *ctx = vctx;
+    char path[1024];
+    if (snprintf(path, sizeof path, "%s/%s", ctx->prefix, name) >= (int)sizeof path) return 0;
+    if (is_dir) {
+        if (ctx->depth >= 4 || ctx->found[0]) return 0;
+        cnmt_find sub = *ctx;
+        snprintf(sub.prefix, sizeof sub.prefix, "%s", path);
+        sub.depth++;
+        layer_list(ctx->m, ctx->layer, path, cnmt_find_cb, &sub, 0);
+        if (sub.found[0]) snprintf(ctx->found, sizeof ctx->found, "%s", sub.found);
+        return ctx->found[0] != 0;
+    }
+    if (ends_with_ci(name, ".cnmt")) {
+        snprintf(ctx->found, sizeof ctx->found, "%s", path);
+        return 1;
+    }
+    return 0;
+}
+// Read every meta NCA's CNMT. A meta that cannot be read is logged and
+// skipped (the section-shape fallback still selects); it never fails
+// the mount by itself, and hash verification is the section opener's,
+// unchanged.
+static cnmt_t *read_cnmts(dm_mount *m, int *n_out) {
+    cnmt_t *list = NULL;
+    int n = 0, cap = 0;
+    for (int i = 0; i < m->n_ncas; i++) {
+        nca_t *meta = &m->ncas[i];
+        if (meta->content_type != 1) continue;
+        layer_t *layer = layer_new(meta);
+        char err[512] = "";
+        if (!layer || layer->romfs_sec < 0 ||
+            layer_open(m, layer, "meta", err, sizeof err)) {
+            mlog("mount: catalogue: meta NCA %s (title %016llX) has no readable CNMT section: %s",
+                 meta->entry_name ? meta->entry_name : "?", (unsigned long long)meta->title_id,
+                 err[0] ? err : "no RomFS section");
+            layer_free(layer);
+            continue;
+        }
+        cnmt_find ctx = {m, layer, "", "", 0};
+        layer_list(m, layer, "/", cnmt_find_cb, &ctx, 0);
+        uint64_t size = 0;
+        dm_mount_file *f = ctx.found[0] ? layer_open_file(m, layer, ctx.found, &size, 0) : NULL;
+        uint8_t *data = NULL;
+        if (f && size >= 0x20 && size <= (16ull << 20)) {
+            data = malloc((size_t)size);
+            if (data && dm_mount_file_pread(f, 0, data, (size_t)size) != (ssize_t)size) {
+                free(data); data = NULL;
+            }
+        }
+        if (f) dm_mount_file_close(f);
+        if (!data) {
+            mlog("mount: catalogue: meta NCA %s (title %016llX) holds no readable .cnmt file",
+                 meta->entry_name ? meta->entry_name : "?", (unsigned long long)meta->title_id);
+            layer_free(layer);
+            continue;
+        }
+        cnmt_t c;
+        memset(&c, 0, sizeof c);
+        c.title_id = rd64(data);
+        c.version = rd32(data + 8);
+        c.type = data[0xC];
+        c.meta = meta;
+        unsigned ext = data[0xE] | data[0xF] << 8;
+        unsigned count = data[0x10] | data[0x11] << 8;
+        uint64_t entries = 0x20ull + ext;
+        int best_offset = 256;
+        if (entries + (uint64_t)count * 0x38 <= size) {
+            for (unsigned e = 0; e < count; e++) {
+                const uint8_t *rec = data + entries + (uint64_t)e * 0x38;
+                if (rec[0x36] != 1) continue;   // NcmContentType Program
+                c.program_listed = 1;
+                int id_offset = rec[0x37];
+                for (int j = 0; j < m->n_ncas; j++) {
+                    nca_t *cand = &m->ncas[j];
+                    if (cand->content_type != 0 || !entry_id_matches(cand, rec + 0x20)) continue;
+                    // Program 0 wins in a multi-program title (lowest id
+                    // offset, then lowest title ID, as nx_extract picks).
+                    if (!c.program || id_offset < best_offset ||
+                        (id_offset == best_offset && cand->title_id < c.program->title_id)) {
+                        c.program = cand;
+                        best_offset = id_offset;
+                    }
+                }
+            }
+        } else {
+            mlog("mount: catalogue: CNMT %016llX in %s is truncated (%u entries past its %llu bytes); ignored for selection",
+                 (unsigned long long)c.title_id, meta->entry_name ? meta->entry_name : "?",
+                 count, (unsigned long long)size);
+            free(data);
+            layer_free(layer);
+            continue;
+        }
+        free(data);
+        layer_free(layer);
+        mlog("mount: content meta %016llX type %s (0x%02X) version %u, program %s",
+             (unsigned long long)c.title_id,
+             c.type == 0x80 ? "Application" : c.type == 0x81 ? "Patch" :
+             c.type == 0x82 ? "AddOnContent" : "other", c.type, c.version,
+             c.program ? (c.program->entry_name ? c.program->entry_name : "?") :
+             c.program_listed ? "listed but not in the catalogue" : "none listed");
+        if (n == cap) {
+            cap = cap ? cap * 2 : 8;
+            cnmt_t *grown = realloc(list, (size_t)cap * sizeof *grown);
+            if (!grown) { free(list); *n_out = 0; return NULL; }
+            list = grown;
+        }
+        list[n++] = c;
+    }
+    *n_out = n;
+    return list;
+}
+// Choose base and update; fills m->selection and each program NCA's
+// role/reason. Returns 0 with *base set, or -1 when there is no base
+// (*update then names a patch-only dump, for the honest refusal).
+static int select_base_update(dm_mount *m, const cnmt_t *cnmts, int n_cnmts,
+                              nca_t **base_out, nca_t **update_out) {
+    const cnmt_t *app = NULL, *patch = NULL;
+    for (int i = 0; i < n_cnmts; i++) {
+        const cnmt_t *c = &cnmts[i];
+        if (c->type != 0x80 || !c->program) continue;
+        if (!app || c->title_id < app->title_id ||
+            (c->title_id == app->title_id && c->version > app->version)) app = c;
+    }
+    nca_t *base = app ? app->program : NULL;
+    const char *base_how = app ? "CNMT" : NULL;
+    if (!base) {
+        // Non-patch program; a GameCard base beats a Download plain
+        // update in a merged card whatever their order, else the
+        // lowest title (program 0), else first given (separate dumps
+        // are given base first).
+        int any_card = 0;
+        for (int i = 0; i < m->n_ncas; i++)
+            if (m->ncas[i].content_type == 0 && !nca_is_patch_program(&m->ncas[i]) &&
+                m->ncas[i].distribution == 1) any_card = 1;
+        for (int i = 0; i < m->n_ncas; i++) {
+            nca_t *cand = &m->ncas[i];
+            if (cand->content_type != 0 || nca_is_patch_program(cand)) continue;
+            if (any_card && cand->distribution != 1) continue;
+            if (!base || cand->title_id < base->title_id) base = cand;
+        }
+        if (base) base_how = any_card ? "GameCard program" : "non-patch program";
+    }
+    nca_t *update = NULL;
+    const char *update_how = NULL;
+    uint32_t patch_version = 0;
+    const cnmt_t *patch_missing = NULL;
+    if (base) {
+        uint64_t app_title = app ? app->title_id : base->title_id;
+        for (int i = 0; i < n_cnmts; i++) {
+            const cnmt_t *c = &cnmts[i];
+            if (c->type != 0x81 || c->title_id != (app_title | 0x800)) continue;
+            if (c->program) { if (!patch || c->version > patch->version) patch = c; }
+            else if (c->program_listed &&
+                     (!patch_missing || c->version > patch_missing->version))
+                patch_missing = c;
+        }
+        if (patch && patch->program != base) {
+            update = patch->program;
+            update_how = "CNMT";
+            patch_version = patch->version;
+        }
+    }
+    if (base && !update) {
+        // Section-shape fallback: a patch program of this title (BKTR
+        // RomFS, or the legacy ...800 header), else a plain program of
+        // the same title beside the base (full-RomFS update). Last
+        // given wins among equals (the newest update dump is last).
+        nca_t *plain = NULL;
+        for (int i = 0; i < m->n_ncas; i++) {
+            nca_t *cand = &m->ncas[i];
+            if (cand->content_type != 0 || cand == base) continue;
+            if (cand->title_id != base->title_id &&
+                cand->title_id != (base->title_id | 0x800)) continue;
+            if (nca_is_patch_program(cand)) update = cand;
+            else if (cand->title_id == base->title_id) plain = cand;
+        }
+        if (update) update_how = nca_has_bktr_romfs(update) ? "BKTR section" : "patch title";
+        else if (plain) { update = plain; update_how = "plain program beside the base"; }
+    }
+    if (base && patch_missing &&
+        (!patch || patch_missing->version > patch->version) &&
+        (!update || (update_how && !strcmp(update_how, "CNMT")))) {
+        // The dump claims an update whose program NCA is not in it:
+        // serving the base RomFS under update modules is the Wonder
+        // crash, so refuse and let the provider fall back to the
+        // extracted folder. (Renamed entries still select by BKTR
+        // above; this is only when no update program exists at all.)
+        snprintf(m->selection, sizeof m->selection,
+                 "patch CNMT v%u lists a program NCA that is not in the dump",
+                 patch_missing->version);
+        *base_out = base;
+        *update_out = NULL;
+        return -2;
+    }
+    if (!base) {
+        for (int i = 0; i < m->n_ncas && !update; i++)
+            if (nca_is_patch_program(&m->ncas[i])) update = &m->ncas[i];
+        *base_out = NULL;
+        *update_out = update;
+        return -1;
+    }
+    if (update && patch)
+        snprintf(m->selection, sizeof m->selection,
+                 "base by %s, update by %s patch v%u", base_how, update_how,
+                 patch_version);
+    else if (update)
+        snprintf(m->selection, sizeof m->selection,
+                 "base by %s, update by %s", base_how, update_how);
+    else
+        snprintf(m->selection, sizeof m->selection,
+                 "base by %s, no update program for this title", base_how);
+    if (!patch && update)
+        snprintf(m->selection + strlen(m->selection),
+                 sizeof m->selection - strlen(m->selection), " (no usable patch CNMT)");
+    // Roles and the reason every other program NCA was not chosen.
+    for (int i = 0; i < m->n_ncas; i++) {
+        nca_t *nca = &m->ncas[i];
+        if (nca == base) { nca->role = "base"; continue; }
+        if (nca == update) { nca->role = "update"; continue; }
+        switch (nca->content_type) {
+            case 1: nca->role = "meta"; break;
+            case 2: nca->role = "control";
+                    snprintf(nca->reason, sizeof nca->reason, "catalogued only");
+                    break;
+            case 4: case 5: nca->role = "data"; break;   // DLC loop refines
+            case 0: {
+                nca->role = "other";
+                int same_family = nca->title_id == base->title_id ||
+                                  nca->title_id == (base->title_id | 0x800);
+                if (nca_is_patch_program(nca) && !same_family)
+                    snprintf(nca->reason, sizeof nca->reason,
+                             "patch program for another title, ignored");
+                else if (nca_is_patch_program(nca))
+                    snprintf(nca->reason, sizeof nca->reason,
+                             "patch program not selected (older or duplicate update)");
+                else if (same_family)
+                    snprintf(nca->reason, sizeof nca->reason,
+                             "plain program of this title not selected (duplicate base or older update)");
+                else if (nca->title_id > base->title_id &&
+                         nca->title_id < (base->title_id | 0x800))
+                    snprintf(nca->reason, sizeof nca->reason,
+                             "additional program index, not program 0");
+                else
+                    snprintf(nca->reason, sizeof nca->reason,
+                             "program for another title, ignored");
+                break;
+            }
+            default: nca->role = "other";
+                     snprintf(nca->reason, sizeof nca->reason, "catalogued only");
+                     break;
+        }
+    }
+    *base_out = base;
+    *update_out = update;
+    return 0;
+}
+// One log line per catalogued NCA: the next selection failure must be
+// visible in the log, not guessed from a file count.
+static void log_catalogue(dm_mount *m) {
+    for (int i = 0; i < m->n_ncas; i++) {
+        nca_t *nca = &m->ncas[i];
+        char secs[256] = "";
+        for (int sidx = 0; sidx < 4; sidx++) {
+            section_t *sec = &nca->sec[sidx];
+            if (sec->end <= sec->start) continue;
+            snprintf(secs + strlen(secs), sizeof secs - strlen(secs),
+                     "%s%d:fs%u/enc%u%s", secs[0] ? " " : "", sidx,
+                     sec->fs_type, sec->enc_type,
+                     sec->fs_type == 0 && sec->enc_type == 4 ? "(BKTR)" : "");
+        }
+        mlog("mount: catalogue[%d] %s dump=%d title=%016llX content=%s(%u) distribution=%s sections=[%s] role=%s%s%s%s",
+             i, nca->entry_name ? nca->entry_name : "?", nca->dump,
+             (unsigned long long)nca->title_id,
+             content_type_name(nca->content_type), nca->content_type,
+             nca->distribution == 1 ? "GameCard" : nca->distribution == 0 ? "Download" : "?",
+             secs[0] ? secs : "none", nca->role ? nca->role : "other",
+             nca->reason[0] ? " (" : "", nca->reason[0] ? nca->reason : "",
+             nca->reason[0] ? ")" : "");
+    }
+}
+
 dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *keys_path,
                         char *err, size_t errn) {
     struct timespec t0, t1;
@@ -1816,6 +2244,7 @@ dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *k
     dm_mount *m = calloc(1, sizeof *m);
     if (!m) { fail(err, errn, ENOMEM, "mount: out of memory"); return NULL; }
     pthread_mutex_init(&m->cache_mu, NULL);
+    pthread_mutex_init(&m->fail_mu, NULL);
     pthread_mutex_init(&m->pf_mu, NULL);
     pthread_cond_init(&m->pf_cv, NULL);
     // Sistema Dual Fase 3: DM_MOUNT_BLOCK_CACHE_MB explicit wins; unset, the cap
@@ -1853,29 +2282,29 @@ dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *k
         if (read_container(&m->dumps[i], err, errn)) { dm_mount_close(m); return NULL; }
     }
     if (catalogue(m, err, errn)) { dm_mount_close(m); return NULL; }
-    // Layers by title ID (Fase 6): the base program (…000), its update
-    // program (…800, the last one given wins -- the porter passes only the
-    // newest), and DLC data NCAs (base + 0x1000 + aoc index). A merged dump
-    // carries several of them in one file; separate dumps are given base
-    // first. An update alone cannot serve: its RomFS is BKTR against the
-    // base.
+    // Base/update selection (see select_base_update): CNMT first, then
+    // the BKTR section shape -- a real update program carries the base
+    // title ID, so the old title-...800 rule mounted Wonder's base RomFS
+    // under its update modules. DLC data NCAs follow below. An update
+    // alone cannot serve: its RomFS is BKTR against the base.
+    int n_cnmts = 0;
+    cnmt_t *cnmts = read_cnmts(m, &n_cnmts);
     nca_t *update = NULL;
-    for (int i = 0; i < m->n_ncas; i++) {
-        nca_t *nca = &m->ncas[i];
-        if (nca->content_type != 0) continue;
-        if ((nca->title_id & 0xFFF) == 0 && !m->program) m->program = nca;
-        else if ((nca->title_id & 0xFFF) == 0x800) update = nca;
+    int selected = select_base_update(m, cnmts, n_cnmts, &m->program, &update);
+    free(cnmts);
+    log_catalogue(m);
+    if (selected == -2) {
+        fail(err, errn, EINVAL,
+             "mount: %s; the update cannot be mounted from this dump",
+             m->selection);
+        dm_mount_close(m); return NULL;
     }
-    if (!m->program) {
+    if (selected || !m->program) {
         if (update) fail(err, errn, EOPNOTSUPP,
                          "mount: only an update program NCA (title %016llX) was given; its RomFS is BKTR against the base game -- give the base dump too",
                          (unsigned long long)update->title_id);
         else fail(err, errn, EINVAL, "mount: no base program NCA in the dump(s) given");
         dm_mount_close(m); return NULL;
-    }
-    if (update && (update->title_id & ~0xFFFull) != m->program->title_id) {
-        mlog("mount: ignoring an update program NCA for another title (%016llX)", (unsigned long long)update->title_id);
-        update = NULL;
     }
     m->base_layer = layer_new(m->program);
     if (!m->base_layer) { fail(err, errn, ENOMEM, "mount: out of memory"); dm_mount_close(m); return NULL; }
@@ -1903,7 +2332,11 @@ dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *k
         if (nca->content_type != 4) continue;   // DLC data NCA
         uint64_t app = (nca->title_id & ~0xFFFull) - 0x1000;
         int index = (int)(nca->title_id & 0xFFF);
-        if (app != m->program->title_id || index == 0) continue;
+        if (app != m->program->title_id || index == 0) {
+            snprintf(nca->reason, sizeof nca->reason,
+                     "data NCA for another title or index 0, not mounted");
+            continue;
+        }
         int dup = 0;
         for (int j = 0; j < m->n_aoc; j++) if (m->aoc[j].index == index) dup = 1;
         if (dup) {
@@ -1912,17 +2345,23 @@ dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *k
             // is said here rather than faked.
             mlog("mount: DLC index %d has another data NCA (%016llX); only the first is mounted for that index",
                  index, (unsigned long long)nca->title_id);
+            snprintf(nca->reason, sizeof nca->reason,
+                     "second data NCA for DLC index %d, not mounted", index);
             continue;
         }
         layer_t *layer = layer_new(nca);
         if (!layer) { fail(err, errn, ENOMEM, "mount: out of memory"); dm_mount_close(m); return NULL; }
-        if (layer->romfs_sec < 0) { layer_free(layer); continue; }
+        if (layer->romfs_sec < 0) {
+            snprintf(nca->reason, sizeof nca->reason, "DLC data NCA without a RomFS section");
+            layer_free(layer); continue;
+        }
         char name[64];
         snprintf(name, sizeof name, "DLC %d", index);
         if (layer_open(m, layer, name, err, errn)) { layer_free(layer); dm_mount_close(m); return NULL; }
         void *p = realloc(m->aoc, (size_t)(m->n_aoc + 1) * sizeof *m->aoc);
         if (!p) { layer_free(layer); fail(err, errn, ENOMEM, "mount: out of memory"); dm_mount_close(m); return NULL; }
         m->aoc = p;
+        nca->role = "dlc";
         m->aoc[m->n_aoc].index = index;
         m->aoc[m->n_aoc].layer = layer;
         m->n_aoc++;
@@ -1933,6 +2372,16 @@ dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *k
         int j = i - 1;
         while (j >= 0 && m->aoc[j].index > tmp.index) { m->aoc[j + 1] = m->aoc[j]; j--; }
         m->aoc[j + 1] = tmp;
+    }
+    for (int i = 0; i < m->n_ncas; i++) {
+        nca_t *nca = &m->ncas[i];
+        if (nca->content_type != 4 && nca->content_type != 5) continue;
+        mlog("mount: catalogue[%d] %s title=%016llX role=%s%s%s%s", i,
+             nca->entry_name ? nca->entry_name : "?",
+             (unsigned long long)nca->title_id,
+             nca->role ? nca->role : "data",
+             nca->reason[0] ? " (" : "", nca->reason,
+             nca->reason[0] ? ")" : "");
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     char info[1024];

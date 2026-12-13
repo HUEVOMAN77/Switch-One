@@ -161,6 +161,31 @@ static int g_rom_prov_tried;
 static const char *envdir(const char *var, const char *rel, char *buf, size_t n);   // below
 static dm_mount_file *g_mf[65536];        // fd -> mounted file (the fd itself is a /dev/null placeholder)
 static uint64_t g_mf_size[65536];
+static char *g_mf_path[65536];            // fd -> guest path, so a failed read names its file
+// Rom failure diagnostics (mounted dump and folder rom alike): a game
+// that dereferences null after a failed load must leave the failing
+// path in the log. First 8 failures in full, then a summary at each
+// power of two -- games probe with not-found, so never one line each.
+// (The mount reader logs its own failures too, with the same bound;
+// this layer adds the guest path and covers the folder route.)
+static _Atomic unsigned long g_rom_failures;
+static void rom_fail_log(const char *op, const char *path, const char *reason,
+                         long long off, unsigned long long want,
+                         long long got, unsigned long long size) {
+    unsigned long n = atomic_fetch_add(&g_rom_failures, 1) + 1;
+    if (n <= 8)
+        LOG("[RED] fs rom %s failed: %s (%s) off=%lld want=%llu got=%lld size=%llu [rom failure #%lu]",
+            op, path ? path : "?", reason, off, want, got, size, n);
+    else if ((n & (n - 1)) == 0)
+        LOG("[RED] fs rom failure summary: %lu failures so far, latest %s %s (%s) [further failures summarized, not logged one by one]",
+            n, op, path ? path : "?", reason);
+}
+static int is_rom_guest_path(const char *path) {
+    // rom: and the add-on mounts (aoc<N>:) are the read-only game data;
+    // save/temp probes are the game's own business, not rom failures.
+    return path && (!strncmp(path, "rom:", 4) ||
+                    (!strncmp(path, "aoc", 3) && (path[3] == ':' || (path[3] >= '0' && path[3] <= '9'))));
+}
 static dm_rom_provider *rom_provider_for(const char *fallback_dir) {
     if (g_rom_prov_tried) return g_rom_prov;
     g_rom_prov_tried = 1;
@@ -464,7 +489,14 @@ static int set_guest_name(const char *hp, const char *path) {
     return -1;
 }
 static Result err_res(const char *op, const char *path) {
-    if (errno == ENOENT || errno == ENOTDIR) { if (g_flag.fs) LOG("fs %s not found: %s", op, path); return RES_PATH_NOT_FOUND; }   // Logged under DM_FS=1 (the game often probes with "not found", not logged by default)
+    if (errno == ENOENT || errno == ENOTDIR) {
+        if (g_flag.fs) LOG("fs %s not found: %s", op, path);
+#if defined(__ANDROID__)
+        else if (is_rom_guest_path(path))
+            rom_fail_log(op, path, strerror(errno), 0, 0, -1, 0);
+#endif
+        return RES_PATH_NOT_FOUND;
+    }   // not-found probes: DM_FS=1 logs each; rom ones are always recorded, bounded (rom_fail_log)
     if (errno == EEXIST) return RES_PATH_EXISTS;
     LOG("fs %s %s failed errno=%d", op, path, errno); return RES_FAIL;
 }
@@ -476,6 +508,12 @@ static Result err_res(const char *op, const char *path) {
 #define RW_CREATE() if (ro) { if (!access(hp, F_OK)) return RES_PATH_EXISTS; LOG("fs write to a read-only mount: %s", hp); return RES_FAIL; }
 
 #if defined(__ANDROID__)
+// A mounted-rom failure the reader already logged with path and reason
+// (dm_mount.c, same bound): answer without logging it a second time.
+static Result mounted_err_res(const char *op, const char *path) {
+    if (errno == ENOENT || errno == ENOTDIR) return RES_PATH_NOT_FOUND;
+    return err_res(op, path);
+}
 // The mounted provider behind a guest path, or NULL for the classic folder
 // route. The mount table is a static array and a rom provider is set once
 // at mount and never freed, so the pointers stay valid after the lock.
@@ -841,14 +879,15 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2); mou
       char ov[1024];
       if (prov && !overlay_resolve(mm, rest, ov, sizeof ov)) {
         dm_mount_entry e;
-        if (dm_rom_provider_stat(prov, rest, &e)) return err_res("path", path);   // missing first, as the folder path answers
+        if (dm_rom_provider_stat(prov, rest, &e)) return mounted_err_res("path", path);   // missing first, as the folder path answers; the reader logged it
         if (mode & (MODE_WRITE | MODE_APPEND)) { LOG("fs write to a read-only mount: %s", path); return RES_FAIL; }
-        if (e.is_dir) return RES_PATH_NOT_FOUND;   // as opening a directory on the folder
+        if (e.is_dir) { rom_fail_log("open", path, "is a directory", 0, 0, -1, 0); return RES_PATH_NOT_FOUND; }   // as opening a directory on the folder
         uint64_t size; dm_mount_file *mf = dm_rom_provider_open_file(prov, rest, &size);
-        if (!mf) return err_res("open", path);
+        if (!mf) return mounted_err_res("open", path);
         int fd = open("/dev/null", O_RDONLY);   // the handle is an fd, as every file handle here; the bytes come from the mount
         if (fd < 0 || fd >= (int)sizeof g_fmode) { if (fd >= 0) close(fd); dm_mount_file_close(mf); errno = EMFILE; return err_res("open", path); }
-        g_fmode[fd] = (uint8_t)mode; g_fsave[fd] = 0; g_mf[fd] = mf; g_mf_size[fd] = size; *out = (uint64_t)fd;
+        g_fmode[fd] = (uint8_t)mode; g_fsave[fd] = 0; g_mf[fd] = mf; g_mf_size[fd] = size;
+        free(g_mf_path[fd]); g_mf_path[fd] = strdup(path); *out = (uint64_t)fd;
         fslog_init();
         if (g_fslog && fd < 4096) { pthread_mutex_lock(&g_fslog_lock); free(g_fdpath[fd]); g_fdpath[fd] = strdup(path); pthread_mutex_unlock(&g_fslog_lock); }
         if (g_flag.fs) LOG("fs open [%.2fs] %s mode=%d → fd %d (mounted)", (now_ns() - g_t0_ns) / 1e9, path, mode, fd);
@@ -884,7 +923,9 @@ HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", "fsp-srv → pread(2)", 
     if (g_mf[h & 0xffff]) {   // a mounted RomFS file (Modo Montaje): decrypted in user space, faults as a guest write does, like the packed file below
         if (off < 0) { errno = EINVAL; return err_res("mounted read", "fd"); }
         ssize_t r = dm_mount_file_pread(g_mf[h & 0xffff], (uint64_t)off, buf, sz);
-        if (r < 0) return err_res("mounted read", "fd");   // the reader logs the block that failed; the game gets the same failure a folder read error gives
+        // A reader error or a short read before EOF is already logged
+        // by dm_mount_file_pread with the file's path and reason.
+        if (r < 0) return mounted_err_res("mounted read", g_mf_path[h & 0xffff] ?: "fd");
         got = (size_t)r; sz = got;   // short only at the end of the file; the loop below does nothing more
     } else if (zon() && ZF(h)) {   // a packed RomFS file: decompressed in user space, so a page protected again meanwhile faults into the tracker's handler as any guest write does
         if (zf_read(ZF(h), (int)h, (uint64_t)off, buf, sz, &got)) { LOG("[RED] fs ReadFile: packed RomFS file fd %d at %#llx+%#zx could not be read or decompressed", (int)h, (long long)off, sz); errno = EIO; return err_res("packed read", "fd"); }
@@ -972,7 +1013,7 @@ HLE_FORCE("_ZN2nn2fs9CloseFileENS0_10FileHandleE", "fsp-srv → close(2)", void,
     if (!h) return;   // the null handle after a failed open (see ReadFile): do not touch fd 0
     g_fmode[(int)h & 0xffff] = 0; g_fsave[(int)h & 0xffff] = 0; if (zon()) zf_close((int)h);
 #if defined(__ANDROID__)
-    if (g_mf[(int)h & 0xffff]) { dm_mount_file_close(g_mf[(int)h & 0xffff]); g_mf[(int)h & 0xffff] = NULL; g_mf_size[(int)h & 0xffff] = 0; }
+    if (g_mf[(int)h & 0xffff]) { dm_mount_file_close(g_mf[(int)h & 0xffff]); g_mf[(int)h & 0xffff] = NULL; g_mf_size[(int)h & 0xffff] = 0; free(g_mf_path[(int)h & 0xffff]); g_mf_path[(int)h & 0xffff] = NULL; }
 #endif
     close((int)h); }
 HLE_FORCE("_ZN2nn2fs15GetFileOpenModeENS0_10FileHandleE", "fsp-srv; the open mode is recorded by the host", int, h_fs_GetFileOpenMode, uint64_t h) { return g_fmode[(int)h & 0xffff]; }
@@ -1056,7 +1097,7 @@ HLE_FORCE("_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc", "fsp-srv → 
       char ov[1024];
       if (prov && !overlay_resolve(mm, rest, ov, sizeof ov)) {
         dm_mount_entry e;
-        if (dm_rom_provider_stat(prov, rest, &e)) return err_res("stat", path);
+        if (dm_rom_provider_stat(prov, rest, &e)) return mounted_err_res("stat", path);
         *out = e.is_dir ? ENT_DIR : ENT_FILE; return RES_OK;
       } }
 #endif
@@ -1179,7 +1220,7 @@ HLE_FORCE("_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", "fsp-srv → o
         dirh_t *h = calloc(1, sizeof *h);
         if (!h) die("directory handle allocation failed");
         strlcpy(h->path, path, sizeof h->path); h->mode = mode; h->ro = 1;
-        if (mounted_snapshot(h, mm, prov, rest)) { int e = errno; free(h->snap); free(h); errno = e; return err_res("opendir", path); }
+        if (mounted_snapshot(h, mm, prov, rest)) { int e = errno; free(h->snap); free(h); errno = e; return mounted_err_res("opendir", path); }
         *out = (uint64_t)h; return RES_OK;
       } }
 #endif
@@ -1223,7 +1264,17 @@ HLE_FORCE("_ZN2nn2fs8MountRomEPKc", "fsp-srv; rom → host RomFS directory (over
 HLE_FORCE("_ZN2nn2fs8ReadFileENS0_10FileHandleElPvm", "fsp-srv → pread(2), must read in full", Result, h_fs_ReadFileExact, uint64_t h, int64_t off, void *buf, size_t sz) {
     size_t got = 0; Result r = h_fs_ReadFile(&got, h, off, buf, sz);
     if (r != RES_OK) return r;
-    if (got != sz) { LOG("fs ReadFile short read: fd %d offset %lld wanted %zu got %zu", (int)h, (long long)off, sz, got); return RES_FAIL; }
+    if (got != sz) {
+#if defined(__ANDROID__)
+        if (g_mf[h & 0xffff])
+            rom_fail_log("read", g_mf_path[h & 0xffff],
+                         "short read (full read demanded)", (long long)off, sz,
+                         (long long)got, g_mf_size[h & 0xffff]);
+        else
+#endif
+        LOG("fs ReadFile short read: fd %d offset %lld wanted %zu got %zu", (int)h, (long long)off, sz, got);
+        return RES_FAIL;
+    }
     return RES_OK;
 }
 HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvmRKNS0_10ReadOptionE", "fsp-srv → pread(2) (overload with read options, which the host ignores)", Result, h_fs_ReadFileOpt,

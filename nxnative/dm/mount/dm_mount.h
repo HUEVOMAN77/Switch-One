@@ -12,6 +12,12 @@
 //
 // Fase 6 adds the layered overlay: given the base dump plus its update
 // dump (or one merged dump carrying both), rom is the update's RomFS --
+// Base/update selection is CNMT-first with a BKTR-section fallback: a
+// real update program NCA carries the BASE title ID in its header (only
+// the patch CNMT is titled base|0x800), as nx_extract/LibHac select.
+// Every catalogued NCA is logged with title, content type, distribution,
+// sections and role/reason, and failed rom operations are logged with
+// path and reason (first failures in full, then summaries).
 // BKTR (AesCtrEx + indirect bucket trees) virtual section over the base,
 // patch ranges winning, original ranges read from the base dump, the same
 // precedence the porter's merged extraction packs -- and ExeFS is the
@@ -65,6 +71,8 @@ void dm_mount_info(const dm_mount *m, char *buf, size_t n);
 // "data/x.bin"; "/" is the root. Names match exactly (case-sensitive).
 // Return 0 on success, -1 with errno (ENOENT for a missing entry).
 int dm_mount_stat(dm_mount *m, const char *path, dm_mount_entry *out);
+// Existence probe without spending the rom-failure log budget on a miss.
+int dm_mount_stat_probe(dm_mount *m, const char *path, dm_mount_entry *out);
 // List a directory's children (subdirectories first, then files, each in the
 // RomFS table's own order). The callback returns nonzero to stop early.
 int dm_mount_list(dm_mount *m, const char *dir,
@@ -84,6 +92,7 @@ ssize_t dm_mount_pread(dm_mount *m, const char *path, uint64_t off, void *buf, s
 int dm_mount_aoc_indices(const dm_mount *m, int *out, int max);
 uint64_t dm_mount_aoc_work_size(const dm_mount *m, int index);
 int dm_mount_aoc_stat(dm_mount *m, int index, const char *path, dm_mount_entry *out);
+int dm_mount_aoc_stat_probe(dm_mount *m, int index, const char *path, dm_mount_entry *out);
 int dm_mount_aoc_list(dm_mount *m, int index, const char *dir,
                       int (*cb)(void *ctx, const char *name, int is_dir, uint64_t size), void *ctx);
 dm_mount_file *dm_mount_aoc_open_file(dm_mount *m, int index, const char *path, uint64_t *size_out);

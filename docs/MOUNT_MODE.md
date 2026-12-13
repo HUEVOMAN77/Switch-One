@@ -464,9 +464,22 @@ después entra; sin capturas, el segundo arranque no prepara nada.
 
 - **Capas en el lector C** (`nxnative/dm/mount/dm_mount.c`): el montaje
   acepta una lista de dumps (base, actualización más nueva, DLC; un
-  fusionado es lista de uno) y arma capas por title ID: programa base
-  (…000), programa update (…800, el último dado gana; el porter pasa solo
-  el más nuevo) y datos DLC (content 4, índice = title ID & 0xFFF). El
+  fusionado es lista de uno) y arma las capas como `nx_extract`/LibHac:
+  el programa (y el control) de un update llevan el title ID **base**
+  (…000) en su header — solo el content meta (CNMT) del patch se titula
+  …800 — así que la selección es por CNMT (meta Application = base,
+  meta Patch más nuevo = update, entradas por content ID = nombre de
+  entrada) con fallback por forma de sección (RomFS BKTR/`enc_type` 4 =
+  patch sobre el programa no-patch del mismo título; distribución
+  GameCard/Download y orden de dumps desempatan un update plano). La
+  regla anterior (update = título …800) nunca matcheó un dump real:
+  Wonder v1.2.1 fusionado montó el RomFS base (19012 archivos) bajo los
+  módulos del update y cayó en `main+0x9386b0` sin frames, mientras la
+  extracción por CNMT del porter fusiona 19034. Cada NCA catalogado se
+  registra (título, content type, distribución, secciones, rol/motivo)
+  y cada fallo de lectura rom se registra con archivo y motivo (primeros
+  en detalle, luego resumen). Datos DLC: content 4, índice =
+  title ID & 0xFFF. El
   RomFS y el ExeFS que se sirven son los del update cuando los trae, si
   no los de la base: la misma precedencia que la extracción fusionada del
   porter (`nx_extract` fusiona base+update y los módulos salen del

@@ -8,6 +8,7 @@
 //   t_mount exefs-list <keys> <dump>
 //   t_mount exefs-cat  <keys> <dump> <name>
 //   t_mount bench  <keys> <dump> <iters>      mean open+close time, ms
+//   t_mount fail-probe <keys> <dump> <n>      stat a missing rom path n times (failure-log bound)
 //   t_mount prov-info  <keys> <dump|-> <fallback 0|1>   the Fase 4 provider decision
 //   t_mount prov-list  <keys> <dump> [dir]    recursive listing via the provider
 //   t_mount prov-cat   <keys> <dump> <path>   file bytes via the provider
@@ -215,6 +216,18 @@ int main(int argc, char **argv) {
     if (!strncmp(mode, "prov-", 5)) return provider_main(mode, argc, argv);
     dm_mount *m = open_or_die(argv[2], argv[3]);
     int rc = 0;
+    if (!strcmp(mode, "fail-probe") && argc > 4) {
+        int n = atoi(argv[4]);
+        for (int i = 0; i < n; i++) {
+            dm_mount_entry e;
+            char path[64];
+            snprintf(path, sizeof path, "/missing/probe-%d.bin", i);
+            if (!dm_mount_stat(m, path, &e)) rc = 1;
+        }
+        printf("probed %d\n", n);
+        dm_mount_close(m);
+        return rc;
+    }
     if (!strcmp(mode, "list")) {
         walk_ctx ctx = {m, "", 0};
         const char *dir = argc > 4 ? argv[4] : "/";

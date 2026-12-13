@@ -140,7 +140,10 @@ dm_mount_file *dm_rom_provider_open_file(dm_rom_provider *p, const char *rest,
 int dm_rom_provider_write_errno(dm_rom_provider *p, const char *rest, int create) {
     if (create && p && rest) {
         dm_mount_entry e;
-        if (!dm_rom_provider_stat(p, rest, &e)) return EEXIST;
+        int found = p->aoc_index >= 0
+            ? !dm_mount_aoc_stat_probe(p->mount, p->aoc_index, rest, &e)
+            : !dm_mount_stat_probe(p->mount, rest, &e);
+        if (found) return EEXIST;  // probe: a miss is not a failed rom read
     }
     return EROFS;
 }

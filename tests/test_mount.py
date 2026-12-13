@@ -226,7 +226,7 @@ def fs_header(fs_type, hash_type, enc_type, hash_data, generation, secure, patch
 
 
 def build_nca(title_id, content_type, sections, rights_id=b'\0' * 16,
-              key_area_kek=KEY_AREA_KEK, corrupt=None):
+              key_area_kek=KEY_AREA_KEK, corrupt=None, distribution=0):
     """sections: [(fs_type, plaintext, hash_type, hash_data, enc_type)] in
     order; section 0 starts at 0xC00 like a real program NCA. Returns
     (nca_bytes, plaintext_nca_bytes, section_ranges)."""
@@ -253,6 +253,7 @@ def build_nca(title_id, content_type, sections, rights_id=b'\0' * 16,
         headers.append(bytes(0x200))
     header = bytearray(0xC00)
     header[0x200:0x204] = b'NCA3'
+    header[0x204] = distribution  # 0=Download, 1=GameCard (Switchbrew NCA)
     header[0x205] = content_type
     header[0x206] = GENERATION
     header[0x207] = 0  # key area: application
@@ -386,6 +387,44 @@ def nca_entry(nca):
     return (hashlib.sha256(nca).hexdigest()[:32] + '.nca', nca)
 
 
+def build_cnmt(title_id, version, meta_type, entries):
+    """A CNMT as LibHac/Switchbrew lay it out: 0x20 header (title,
+    version, type 0x80 Application / 0x81 Patch, extended-header size,
+    content count), extended header (0x10 application, 0x18 patch),
+    then 0x38 content records (hash, content ID = first 16 hash bytes =
+    the NCA entry file name, 6-byte size, NcmContentType, id offset),
+    then the trailing 0x20 digest. entries: [(nca_bytes, ncm_type)]."""
+    ext_size = 0x10 if meta_type == 0x80 else 0x18
+    ext = bytearray(ext_size)
+    if meta_type == 0x80:
+        struct.pack_into('<Q', ext, 0, title_id | 0x800)   # patch id
+    else:
+        struct.pack_into('<Q', ext, 0, title_id & ~0xFFF)  # application id
+    header = bytearray(0x20)
+    struct.pack_into('<QI', header, 0, title_id, version)
+    header[0xC] = meta_type
+    struct.pack_into('<HH', header, 0xE, ext_size, len(entries))
+    body = bytearray(header) + ext
+    for nca, ncm_type in entries:
+        digest = hashlib.sha256(nca).digest()
+        rec = bytearray(0x38)
+        rec[0:0x20] = digest
+        rec[0x20:0x30] = digest[:16]
+        rec[0x30:0x36] = len(nca).to_bytes(6, 'little')
+        rec[0x36] = ncm_type      # 1=Program, 3=Control
+        rec[0x37] = 0             # id offset (program index)
+        body += rec
+    return bytes(body) + hashlib.sha256(bytes(body)).digest()
+
+
+def meta_nca(title_id, cnmt, distribution=0):
+    """A meta NCA (content type 1) whose RomFS holds the .cnmt file."""
+    sections = program_sections({f'{title_id:016x}.cnmt': cnmt},
+                                {'main': b'x'})[1:]
+    nca, _, _ = build_nca(title_id, 1, sections, distribution=distribution)
+    return nca
+
+
 def build_ticket(rights_id):
     t = bytearray(0x2C0)
     t[0x180:0x190] = AES.new(TITLEKEK, AES.MODE_ECB).encrypt(SECTION_KEY)
@@ -498,7 +537,7 @@ class MountReader(unittest.TestCase):
         # Update alone: BKTR RomFS section (no patch_info: refused for
         # having no base, before the tables are even looked at).
         update_sections = program_sections(ROMFS_FILES, MODULES, enc_romfs=4)
-        update_nca, _, _ = build_nca(TITLE_ID | 0x800, 0, update_sections)
+        update_nca, _, _ = build_nca(TITLE_ID, 0, update_sections)
         cls.update_nsp = d / 'update.nsp'
         cls.update_nsp.write_bytes(build_pfs0([nca_entry(update_nca)]))
         # ---- Fase 6: layered base + BKTR update + DLC -------------------
@@ -522,7 +561,7 @@ class MountReader(unittest.TestCase):
         upd_sections = [(1, upd_exefs_section, 2, upd_exefs_hd, 3),
                         (0, bktr_sec, 3, bktr_hd, 4,
                          {'patch_info': patch_info, 'start': romfs_start})]
-        upd_nca, upd_plain, upd_ranges = build_nca(TITLE_ID | 0x800, 0, upd_sections)
+        upd_nca, upd_plain, upd_ranges = build_nca(TITLE_ID, 0, upd_sections)
         cls.bktr_update_nsp = d / 'update-bktr.nsp'
         cls.bktr_update_nsp.write_bytes(build_pfs0([nca_entry(upd_nca)]))
         # The same update as an NSZ: the expanded section is plaintext
@@ -535,7 +574,7 @@ class MountReader(unittest.TestCase):
             [(hashlib.sha256(upd_nca).hexdigest()[:32] + '.ncz', upd_ncz)]))
         # A plain full-RomFS update (no BKTR): its RomFS wins whole.
         plain_upd_sections = program_sections(cls.merged_files, cls.update_modules)
-        plain_upd_nca, _, _ = build_nca(TITLE_ID | 0x800, 0, plain_upd_sections)
+        plain_upd_nca, _, _ = build_nca(TITLE_ID, 0, plain_upd_sections)
         cls.plain_update_nsp = d / 'update-plain.nsp'
         cls.plain_update_nsp.write_bytes(build_pfs0([nca_entry(plain_upd_nca)]))
         # DLC index 3 (data NCA, RomFS only) and a merged dump with all.
@@ -604,7 +643,7 @@ class MountReader(unittest.TestCase):
             upd_sections2 = [(1, upd_exefs, 2, upd_exefs_hd2, 3),
                              (0, bktr_sec2, 3, bktr_hd2, 4,
                               {'patch_info': patch_info2, 'start': ivfc_romfs_start})]
-            upd_nca2, _, _ = build_nca(TITLE_ID | 0x800, 0, upd_sections2)
+            upd_nca2, _, _ = build_nca(TITLE_ID, 0, upd_sections2)
             cls.ivfc_bktr_nsp[levels] = d / f'ivfc{levels}-update-bktr.nsp'
             cls.ivfc_bktr_nsp[levels].write_bytes(build_pfs0([nca_entry(upd_nca2)]))
         # num_levels past the 6 level headers the struct holds: refused.
@@ -620,6 +659,71 @@ class MountReader(unittest.TestCase):
         cls.merged_xci = d / 'merged.xci'
         cls.merged_xci.write_bytes(build_xci(
             [nca_entry(cls.program_nca), nca_entry(upd_nca)]))
+        # ---- The Wonder shape, exactly: a merged XCI whose update
+        # program/control NCAs carry the BASE title ID (only the patch
+        # CNMT is titled base|0x800, version 327680 = v1.2.1's), base on
+        # GameCard distribution, update on Download, both metas and both
+        # controls beside them. The old reader selected by title ...800,
+        # matched nothing, and served the base RomFS under update
+        # modules (19012 files mounted vs 19034 merged, crash at
+        # main+0x9386b0, 0 frames). Entry order puts the update first.
+        base_card_nca, _, _ = build_nca(TITLE_ID, 0, sections, distribution=1)
+        upd_control_sections = program_sections(
+            {'control.nacp': b'nacp-update' * 100}, {'main': b'x'})
+        upd_control_nca, _, _ = build_nca(TITLE_ID, 2,
+                                          upd_control_sections[1:])
+        app_cnmt = build_cnmt(TITLE_ID, 0, 0x80,
+                              [(base_card_nca, 1), (control_nca, 3)])
+        patch_cnmt = build_cnmt(TITLE_ID | 0x800, 327680, 0x81,
+                                [(upd_nca, 1), (upd_control_nca, 3)])
+        manual_nca, _, _ = build_nca(TITLE_ID, 3, control_sections[1:],
+                                     distribution=1)
+        cls.wonder_xci = d / 'wonder-merged.xci'
+        cls.wonder_xci.write_bytes(build_xci([
+            nca_entry(upd_nca), nca_entry(meta_nca(TITLE_ID | 0x800, patch_cnmt)),
+            nca_entry(upd_control_nca), nca_entry(base_card_nca),
+            nca_entry(meta_nca(TITLE_ID, app_cnmt, distribution=1)),
+            nca_entry(control_nca), nca_entry(manual_nca)]))
+        # Two patch versions in one card, the older update LAST: only
+        # the CNMT version (not catalogue order) can pick the newest.
+        cls.merged_files_v2 = dict(cls.merged_files)
+        cls.merged_files_v2['data/small.txt'] = b'hola actualizacion v2\n'
+        cls.merged_files_v2['update/added2.txt'] = b'solo en v2\n' * 40
+        bktr_sec_v2, _p, bktr_hd_v2, patch_info_v2, _s = build_bktr_section(
+            base_section, cls.merged_files_v2, romfs_start)
+        upd_v2_sections = [(1, upd_exefs_section, 2, upd_exefs_hd, 3),
+                           (0, bktr_sec_v2, 3, bktr_hd_v2, 4,
+                            {'patch_info': patch_info_v2, 'start': romfs_start})]
+        upd_v2_nca, _, _ = build_nca(TITLE_ID, 0, upd_v2_sections)
+        cls.two_patches_xci = d / 'two-patches.xci'
+        cls.two_patches_xci.write_bytes(build_xci([
+            nca_entry(base_card_nca),
+            nca_entry(meta_nca(TITLE_ID, app_cnmt, distribution=1)),
+            nca_entry(upd_v2_nca),
+            nca_entry(meta_nca(TITLE_ID | 0x800, build_cnmt(
+                TITLE_ID | 0x800, 200, 0x81, [(upd_v2_nca, 1)]))),
+            nca_entry(upd_nca),
+            nca_entry(meta_nca(TITLE_ID | 0x800, build_cnmt(
+                TITLE_ID | 0x800, 100, 0x81, [(upd_nca, 1)])))]))
+        # A patch CNMT listing a program NCA that is not in the dump:
+        # serving base-only is the Wonder crash, so the mount refuses.
+        ghost_cnmt = build_cnmt(TITLE_ID | 0x800, 400, 0x81,
+                                [(upd_v2_nca, 1)])
+        cls.missing_patch_xci = d / 'missing-patch.xci'
+        cls.missing_patch_xci.write_bytes(build_xci([
+            nca_entry(base_card_nca),
+            nca_entry(meta_nca(TITLE_ID, app_cnmt, distribution=1)),
+            nca_entry(meta_nca(TITLE_ID | 0x800, ghost_cnmt))]))
+        # A plain full-RomFS update merged into a card, no metas at all:
+        # GameCard base + Download plain program of the same title.
+        cls.plain_merged_xci = d / 'plain-merged.xci'
+        cls.plain_merged_xci.write_bytes(build_xci(
+            [nca_entry(plain_upd_nca), nca_entry(base_card_nca)]))
+        # A BKTR patch program for ANOTHER title beside the base.
+        other_sections = program_sections(ROMFS_FILES, MODULES, enc_romfs=4)
+        other_upd_nca, _, _ = build_nca(0x0100ABCD99990000, 0, other_sections)
+        cls.other_update_nsp = d / 'other-title-update.nsp'
+        cls.other_update_nsp.write_bytes(build_pfs0([nca_entry(other_upd_nca)]))
         # Key area encrypted with the generation-suffix KEK (0a), and a keys
         # file whose 09 entry is wrong but 0a is right: candidate fallback.
         alt_nca, _, _ = build_nca(TITLE_ID, 0, sections, key_area_kek=KEY_AREA_KEK_ALT)
@@ -829,6 +933,89 @@ class MountReader(unittest.TestCase):
         # RomFS serves, ExeFS is the update's.
         self.assert_merged(str(self.merged_xci))
 
+
+    def test_wonder_merged_xci_update_carries_base_title(self):
+        # Regression (Wonder v1.2.1 merged XCI on the Nova 10): the
+        # update program header carries the base title ID; selection by
+        # title ...800 mounted the base RomFS (19012 files) and the
+        # update modules crashed before frame 1. CNMT selection must
+        # serve the merged RomFS: updated file wins, update-only file
+        # exists, deleted base file is gone, count is the merged count.
+        self.assert_merged(str(self.wonder_xci))
+        r = self.run_harness('info', str(self.keys), str(self.wonder_xci))
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        out, err = r.stdout.decode(), r.stderr.decode()
+        self.assertIn('+ update', out)
+        self.assertIn('BKTR overlay', out)
+        self.assertIn(f'RomFS {len(self.merged_files)} files', out)
+        self.assertIn('selection: base by CNMT, update by CNMT patch v327680', out)
+        self.assertIn('2 control, 2 meta', out)
+        # Permanent catalogue diagnostics: every NCA with its role, the
+        # BKTR section and the distributions visible without guessing.
+        self.assertIn('content meta %016X type Patch' % (TITLE_ID | 0x800), err)
+        self.assertIn('version 327680', err)
+        self.assertIn('role=base', err)
+        self.assertIn('role=update', err)
+        self.assertIn('distribution=GameCard', err)
+        self.assertIn('enc4(BKTR)', err)
+        self.assertIn('content=manual(3)', err)
+
+    def test_cnmt_newest_patch_wins_over_catalogue_order(self):
+        # Older patch last in the card: version, not order, decides.
+        r = self.run_harness('cat', str(self.keys), str(self.two_patches_xci),
+                             '/data/small.txt')
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        self.assertEqual(r.stdout, self.merged_files_v2['data/small.txt'])
+        r = self.run_harness('cat', str(self.keys), str(self.two_patches_xci),
+                             '/update/added2.txt')
+        self.assertEqual(r.stdout, self.merged_files_v2['update/added2.txt'])
+        r = self.run_harness('info', str(self.keys), str(self.two_patches_xci))
+        self.assertIn('update by CNMT patch v200', r.stdout.decode())
+        self.assertIn('patch program not selected (older or duplicate update)',
+                      r.stderr.decode())
+
+    def test_patch_cnmt_listing_missing_program_is_refused(self):
+        r = self.run_harness('info', str(self.keys),
+                             str(self.missing_patch_xci))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('lists a program NCA that is not in the dump',
+                      r.stderr.decode())
+
+    def test_plain_update_merged_card_without_meta(self):
+        # No CNMT: GameCard base + Download plain program, same title.
+        self.assert_merged(str(self.plain_merged_xci))
+        r = self.run_harness('info', str(self.keys), str(self.plain_merged_xci))
+        self.assertIn('plain program beside the base', r.stdout.decode())
+
+    def test_update_for_another_title_is_ignored_with_reason(self):
+        dumps = f'{self.base_nsp}:{self.other_update_nsp}'
+        r = self.run_harness('info', str(self.keys), str(self.base_nsp),
+                             str(self.other_update_nsp))
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        self.assertNotIn('+ update', r.stdout.decode())
+        self.assertIn('patch program for another title, ignored',
+                      r.stderr.decode())
+        r = self.run_harness('cat', str(self.keys), dumps, '/data/small.txt')
+        self.assertEqual(r.stdout, ROMFS_FILES['data/small.txt'])
+
+    def test_rom_failure_is_logged_with_path_and_reason(self):
+        # A missing rom file must leave its path in the log (the Wonder
+        # crash left no fs failure at all), bounded against probe floods.
+        r = self.run_harness('cat', str(self.keys), str(self.wonder_xci),
+                             '/update/no-existe.bin')
+        self.assertNotEqual(r.returncode, 0)
+        err = r.stderr.decode()
+        self.assertIn('rom stat failed: /update/no-existe.bin', err)  # harness stats before opening
+        self.assertIn('rom failure #1', err)
+        r = self.run_harness('fail-probe', str(self.keys),
+                             str(self.wonder_xci), '40')
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        err = r.stderr.decode()
+        self.assertIn('rom failure #1', err)
+        self.assertIn('rom failure summary: 16 failures so far', err)
+        self.assertIn('rom failure summary at close: 40 failures', err)
+        # Bounded: 8 full lines + summaries, never 40 lines.
+        self.assertLess(err.count('rom stat failed'), 12)
 
     # ---- Fase 6: update/DLC overlay -------------------------------------
 
