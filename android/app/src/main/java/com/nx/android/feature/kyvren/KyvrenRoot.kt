@@ -62,7 +62,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.VideogameAsset
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.Wifi
@@ -143,8 +142,8 @@ import java.util.Locale
  * KYVREN: la interfaz de consola moderna (negro y rojo, en horizontal) que Edward aprobó,
  * fiel a su referencia: barra superior con logo, KYVREN, hora, wifi, batería y avatar; menú
  * lateral de seis opciones sin Emuladores con la pastilla roja brillante; juego destacado
- * grande con borde rojo y botón Jugar; fila de portadas; Juegos Recientes; barra inferior con
- * A Aceptar y B Atrás.
+ * grande con borde rojo y botón Jugar; fila de portadas; Juegos Recientes. Sin pie de
+ * leyendas A/B: Edward lo pidió fuera (2026-12-12); la navegación no cambia.
  *
  * No es decorado: consume la misma biblioteca y el mismo motor que Switch One (LibraryState,
  * PortService por AppActions, Player por onRun) y todo juego que agrega o rehace va por la
@@ -1452,7 +1451,6 @@ fun KyvrenRoot(
                     }
                 }
             }
-            KyvrenBottomBar()
         }
 
         // Cola de fondo: indicador discreto con cancelar, sin bloquear la
@@ -1860,37 +1858,6 @@ private fun KyvrenSideMenu(section: KyvSection, onSelect: (KyvSection) -> Unit) 
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun KyvrenBottomBar() {
-    Column {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Filled.VideogameAsset, contentDescription = null, tint = KyvWhite, modifier = Modifier.size(26.dp))
-            Spacer(Modifier.weight(1f))
-            KyvrenHint("A", "Aceptar")
-            Spacer(Modifier.width(26.dp))
-            KyvrenHint("B", "Atrás")
-        }
-    }
-}
-
-@Composable
-private fun KyvrenHint(button: String, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.size(24.dp).clip(CircleShape).background(KyvWhite),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(button, color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Black)
-        }
-        Spacer(Modifier.width(8.dp))
-        Text(label, color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Medium)
     }
 }
 

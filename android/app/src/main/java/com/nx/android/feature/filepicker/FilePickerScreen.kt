@@ -167,15 +167,15 @@ private fun PickerTopBar(title: String, current: File, volumes: List<Pair<String
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.picker_up), Modifier.size(22.dp),
-                tint = if (!atVolumeRoot(current, volumes)) MaterialTheme.colorScheme.onBackground
+                tint = if (!atVolumeRoot(current, volumes)) NxPalette.Cream
                 else NxPalette.Unbuilt)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Bold)
+                color = NxPalette.Cream, fontWeight = FontWeight.Bold)
             Text(current.path, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = NxPalette.Cream.copy(alpha = 0.75f),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (volumes.size > 1) {
@@ -189,10 +189,10 @@ private fun PickerTopBar(title: String, current: File, volumes: List<Pair<String
                     Text(
                         currentVolume?.first ?: stringResource(R.string.picker_section_storage),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onBackground,
+                        color = NxPalette.Cream,
                     )
                     Icon(Icons.Filled.ArrowDropDown, stringResource(R.string.picker_switch_volume), Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onBackground)
+                        tint = NxPalette.Cream)
                 }
                 DropdownMenu(expanded = volumeMenu, onDismissRequest = { volumeMenu = false }) {
                     volumes.forEach { (label, root) ->
@@ -201,7 +201,7 @@ private fun PickerTopBar(title: String, current: File, volumes: List<Pair<String
                             text = {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (on) Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = NxPalette.Ready)
-                                    Text(label, color = if (on) NxPalette.Cream else MaterialTheme.colorScheme.onBackground)
+                                    Text(label, color = NxPalette.Cream)
                                 }
                             },
                             onClick = {
@@ -244,7 +244,7 @@ private fun PickerTile(
             }
         }
         Text(label, style = MaterialTheme.typography.bodySmall,
-            color = if (actionable) MaterialTheme.colorScheme.onBackground else NxPalette.Unbuilt,
+            color = if (actionable) NxPalette.Cream else NxPalette.Unbuilt,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
