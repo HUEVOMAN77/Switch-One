@@ -36,7 +36,7 @@ struct mavc {
 
 // ---- AVCC → Annex B ----------------------------------------------------------------------------------
 static void csd_append(uint8_t **b, size_t *n, size_t *cap, const uint8_t *nal, size_t len) {
-    if (*n + 4 + len > *cap) { *cap = (*n + 4 + len) * 2; *b = realloc(*b, *cap); }
+    if (*n + 4 + len > *cap) { *cap = (*n + 4 + len) * 2; *b = realloc(*b, *cap); if (!*b) abort();   // die() (dm.h) is not visible in this TU }
     memcpy(*b + *n, "\x00\x00\x00\x01", 4); *n += 4;
     memcpy(*b + *n, nal, len); *n += len;
 }
@@ -176,7 +176,7 @@ int mavc_take(mavc *a, int flush, uint8_t *dst, int w, int h, int64_t *pts_us) {
         int dw = same ? w : f->width, dh = same ? h : f->height;
         size_t out_bytes = a->rgba ? (size_t)dw * dh * 4 : (size_t)dw * dh * 3 / 2;
         uint8_t *out = dst;
-        if (!same) { if (a->rgba_cap < out_bytes) { a->rgba_scratch = realloc(a->rgba_scratch, out_bytes); a->rgba_cap = out_bytes; } out = a->rgba_scratch; }
+        if (!same) { if (a->rgba_cap < out_bytes) { a->rgba_scratch = realloc(a->rgba_scratch, out_bytes); if (!a->rgba_scratch) { av_frame_free(&f); return 1; } a->rgba_cap = out_bytes; } out = a->rgba_scratch; }
         sws_freeContext(a->sws);
         a->sws = sws_getContext(f->width, f->height, (enum AVPixelFormat)f->format, dw, dh, to, SWS_BILINEAR, NULL, NULL, NULL);
         if (!a->sws) { SAY_ONCE("no sws context (%dx%d %d → %dx%d %d)\n", f->width, f->height, f->format, dw, dh, to); av_frame_free(&f); return 1; }

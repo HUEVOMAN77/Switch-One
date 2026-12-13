@@ -5,6 +5,7 @@
 //   nothing mapped (1)     no protection changes, no mprotect call, every state as before (a pool not whole host pages: its range is rounded up, remap cannot take it)
 //   a part mapped (-1)     as after a success: the writable runs it made read-only are writable again
 //   restore fails          a run mprotect cannot make writable again stays read-only and is PROT (its next write is let through), never NONE and read-only
+int t_mprotect(void *, unsigned long, int);   // declared before the rename: nvn_dirty.c calls it (implicit declaration is an error in clang)
 #define mprotect t_mprotect
 #include "../nvn/nvn_dirty.c"
 #undef mprotect

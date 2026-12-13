@@ -196,7 +196,8 @@ static void *keyrace_thread(void *unused) {
 void dm_host_preload_start(int argc, char **argv) {
     if (atomic_exchange(&g_pre.started, 1)) return;
     g_pre.argc = argc; g_pre.argv = calloc((size_t)argc + 1, sizeof(char *));
-    for (int i = 0; i < argc; i++) g_pre.argv[i] = strdup(argv[i]);
+    if (!g_pre.argv) die("dm_host_preload_start: out of memory");
+    for (int i = 0; i < argc; i++) if (!(g_pre.argv[i] = strdup(argv[i]))) die("dm_host_preload_start: out of memory");
     pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 8 << 20);
     if (pthread_create(&g_pre.th, &a, preload_thread, NULL)) die("dm_host_preload_start: cannot start the thread");
 }

@@ -8,7 +8,9 @@
 // this in Python, nx_extract in .NET), and no new dependency is taken for
 // them. Reference for every format detail: porter/mount_meta.py (control NCA
 // chain, verified against real dumps) and porter/dumps.py (containers, NCZ).
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "dm_mount.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -470,11 +472,20 @@ static int read_fs_table(int fd, uint64_t at, int esize, centry **out, int *n_ou
         const uint8_t *e = ent + (size_t)i * esize;
         uint64_t off = rd64(e), size = rd64(e + 8);
         uint32_t name_off = rd32(e + 16);
-        if (name_off >= st && st) { free(ent); return fail(err, errn, EINVAL, "mount: container name past its string table in %s", path); }
+        if (name_off >= st && st) {
+            for (uint32_t j = 0; j < i; j++) free(entries[j].name);
+            free(entries); free(ent);
+            return fail(err, errn, EINVAL, "mount: container name past its string table in %s", path);
+        }
         const char *name = st ? strs + name_off : "";
-        size_t maxlen = st - name_off, len = 0;
+        size_t maxlen = st ? st - name_off : 0, len = 0;
         while (len < maxlen && name[len]) len++;
         entries[i].name = strndup(name, len);
+        if (!entries[i].name) {
+            for (uint32_t j = 0; j < i; j++) free(entries[j].name);
+            free(entries); free(ent);
+            return fail(err, errn, ENOMEM, "mount: out of memory");
+        }
         entries[i].off = data + off;
         entries[i].size = size;
     }
@@ -594,6 +605,8 @@ static int parse_ncz_head(dm_mount *m, nca_t *nca, char *err, size_t errn) {
     uint64_t expanded = rd64(block + 16);
     if (exp < 14 || exp > 24)
         return fail(err, errn, EINVAL, "mount: NCZBLOCK block size 2^%u in %s is outside what the mount reads (2^14..2^24)", exp, d->path);
+    if (expanded > UINT64_MAX - NCZ_HEAD)
+        return fail(err, errn, EINVAL, "mount: NCZ expanded size overflows in %s", d->path);
     nca->ncz_block_size = 1u << exp;
     nca->ncz_nblocks = nblocks;
     nca->nca_size = NCZ_HEAD + expanded;
@@ -604,10 +617,13 @@ static int parse_ncz_head(dm_mount *m, nca_t *nca, char *err, size_t errn) {
         uint8_t sz[4];
         if (pread_full(d->fd, sz, 4, at + 24 + (uint64_t)i * 4)) { free(nca->ncz_comp_off); nca->ncz_comp_off = NULL;
             return fail(err, errn, EIO, "mount: %s ends inside an NCZ block table", d->path); }
+        if (rd32(sz) > UINT64_MAX - nca->ncz_comp_off[i]) { free(nca->ncz_comp_off); nca->ncz_comp_off = NULL;
+            return fail(err, errn, EINVAL, "mount: NCZ block sizes overflow in %s", d->path); }
         nca->ncz_comp_off[i + 1] = nca->ncz_comp_off[i] + rd32(sz);
     }
     nca->ncz_data_off = at + 24 + (uint64_t)nblocks * 4;
-    if (nca->ncz_data_off + nca->ncz_comp_off[nblocks] > nca->entry_off + nca->entry_size)
+    if (nca->ncz_comp_off[nblocks] > nca->entry_size ||
+        nca->ncz_data_off - nca->entry_off > nca->entry_size - nca->ncz_comp_off[nblocks])
         return fail(err, errn, EINVAL, "mount: NCZ blocks run past their entry in %s (damaged dump?)", d->path);
     return 0;
 }
@@ -751,9 +767,11 @@ static int fill_plain_block(dm_mount *m, void *vctx, uint8_t **out, uint32_t *le
     section_t *sec = &nca->sec[ctx->sec];
     dump_t *d = &m->dumps[nca->dump];
     uint64_t raw_off = ctx->bktr ? sec->start + ctx->block_off : ctx->block_off;
+    if (raw_off > nca->nca_size) { errno = EIO; return -1; }
     uint64_t want = CACHE_BLOCK;
-    if (raw_off + want > nca->nca_size) want = nca->nca_size - raw_off;
-    if (nca->is_ncz && raw_off + want > NCZ_HEAD) want = NCZ_HEAD - raw_off;
+    if (want > nca->nca_size - raw_off) want = nca->nca_size - raw_off;
+    if (nca->is_ncz && raw_off < NCZ_HEAD && want > NCZ_HEAD - raw_off) want = NCZ_HEAD - raw_off;
+    if (nca->is_ncz && raw_off >= NCZ_HEAD) want = 0;
     uint8_t *data = malloc(CACHE_BLOCK);
     if (!data) { errno = ENOMEM; return -1; }
     memset(data, 0, CACHE_BLOCK);
@@ -816,6 +834,7 @@ typedef struct { nca_t *nca; uint32_t block; } ncz_fill_ctx;
 static int fill_ncz_block(dm_mount *m, void *vctx, uint8_t **out, uint32_t *len) {
     ncz_fill_ctx *ctx = vctx;
     nca_t *nca = ctx->nca;
+    if (ctx->block >= nca->ncz_nblocks) { errno = EIO; return -1; }
     dump_t *d = &m->dumps[nca->dump];
     uint64_t comp_off = nca->ncz_comp_off[ctx->block];
     uint64_t comp_len = nca->ncz_comp_off[ctx->block + 1] - comp_off;
@@ -826,7 +845,7 @@ static int fill_ncz_block(dm_mount *m, void *vctx, uint8_t **out, uint32_t *len)
     uint8_t *comp = malloc(comp_len ? (size_t)comp_len : 1);
     if (!data || !comp) { free(data); free(comp); errno = ENOMEM; return -1; }
     int bad = pread_full(d->fd, comp, (size_t)comp_len, nca->ncz_data_off + comp_off);
-    if (!bad && comp_len == want) memcpy(data, comp, want);   // stored as it is (nsz: compression did not help)
+    if (!bad && comp_len >= want) memcpy(data, comp, want);   // stored as it is (nsz: compression did not help; porter/dumps.py _Blocks takes len >= want as stored)
     else if (!bad) {
         size_t r = ZSTD_decompress(data, want, comp, (size_t)comp_len);
         if (ZSTD_isError(r) || r != want) {
@@ -1136,7 +1155,8 @@ static int section_fs_range(dm_mount *m, layer_t *layer, int sec_idx, char *err,
         if (layers != 2) return fail(err, errn, EINVAL, "mount: ExeFS hash tree with %u layers", layers);
         uint64_t first_off = rd64(hd + 0x28), first_size = rd64(hd + 0x30);
         uint64_t last_off = rd64(hd + 0x38), last_size = rd64(hd + 0x40);
-        if (first_off + first_size > sec_size || last_off + last_size > sec_size)
+        if (first_off > sec_size || first_size > sec_size - first_off ||
+            last_off > sec_size || last_size > sec_size - last_off)
             return fail(err, errn, EINVAL, "mount: an ExeFS hash layer runs past its section");
         sha256_ctx sc; sha256_init(&sc);
         uint64_t at = first_off, left = first_size;
@@ -1240,8 +1260,9 @@ static int parse_bktr(dm_mount *m, layer_t *layer, int sec_idx, char *err, size_
     uint64_t indirect_off = rd64(patch), indirect_size = rd64(patch + 8);
     uint64_t aes_off = rd64(patch + 0x20), aes_size = rd64(patch + 0x28);
     uint64_t sec_size = sec->end - sec->start;
-    if (!indirect_size || !aes_size || indirect_off + indirect_size > aes_off ||
-        aes_off + aes_size > sec_size || !indirect_off)
+    if (!indirect_size || !aes_size || indirect_off > aes_off ||
+        indirect_size > aes_off - indirect_off ||
+        aes_off > sec_size || aes_size > sec_size - aes_off || !indirect_off)
         return fail(err, errn, EINVAL,
                     "mount: the update's BKTR layout is broken (indirect %#llx+%#llx, aes-ctr-ex %#llx+%#llx, section %#llx)",
                     (unsigned long long)indirect_off, (unsigned long long)indirect_size,
@@ -1439,7 +1460,8 @@ static int romfs_file_at(layer_t *layer, uint32_t at, romfs_file *out, const cha
     out->off = rd64(p + 8); out->size = rd64(p + 16);
     out->hash_next = rd32(p + 24); out->name_size = rd32(p + 28);
     if ((uint64_t)at + 0x20 + out->name_size > layer->file_table_size || out->name_size > 0x300) return -1;
-    if (layer->romfs_data_off + out->off + out->size > layer->romfs_size) return -1;
+    if (out->off > layer->romfs_size || layer->romfs_data_off > layer->romfs_size - out->off ||
+        out->size > layer->romfs_size - layer->romfs_data_off - out->off) return -1;
     *name = (const char *)p + 0x20;
     return 0;
 }
@@ -1453,7 +1475,8 @@ static int parse_romfs(dm_mount *m, layer_t *layer, char *err, size_t errn) {
     uint64_t file_off = rd64(header + 56), file_size = rd64(header + 64);
     layer->romfs_data_off = rd64(header + 72);
     layer->romfs_size = sec->fs_size;
-    if (dir_off + dir_size > sec->fs_size || file_off + file_size > sec->fs_size ||
+    if (dir_off > sec->fs_size || dir_size > sec->fs_size - dir_off ||
+        file_off > sec->fs_size || file_size > sec->fs_size - file_off ||
         dir_size > MAX_TABLE_BYTES || file_size > MAX_TABLE_BYTES || layer->romfs_data_off > sec->fs_size)
         return fail(err, errn, EINVAL, "mount: RomFS tables run past their section");
     layer->dir_table = malloc(dir_size ? (size_t)dir_size : 1);
@@ -1731,11 +1754,12 @@ static int parse_exefs(dm_mount *m, layer_t *layer, char *err, size_t errn) {
         uint32_t name_off = rd32(e + 16);
         if (name_off >= st && st) { free(table); return fail(err, errn, EINVAL, "mount: ExeFS name past its string table"); }
         const char *name = st ? (const char *)table + (size_t)n * 0x18 + name_off : "";
-        size_t maxlen = st - name_off, len = 0;
+        size_t maxlen = st ? st - name_off : 0, len = 0;
         while (len < maxlen && name[len]) len++;
         if (len >= sizeof layer->exefs[0].name) len = sizeof layer->exefs[0].name - 1;
         memcpy(layer->exefs[i].name, name, len); layer->exefs[i].name[len] = 0;
-        if (data + off + size > base + sec->fs_size) { free(table); return fail(err, errn, EINVAL, "mount: ExeFS module %s runs past its section", layer->exefs[i].name); }
+        if (off > sec->fs_size || size > sec->fs_size - off ||
+            data - base > sec->fs_size - off - size) { free(table); return fail(err, errn, EINVAL, "mount: ExeFS module %s runs past its section", layer->exefs[i].name); }
         layer->exefs[i].off = data + off;
         layer->exefs[i].size = size;
         layer->n_exefs++;
@@ -1843,6 +1867,8 @@ void dm_mount_close(dm_mount *m) {
     }
     pthread_mutex_destroy(&m->cache_mu);
     pthread_mutex_destroy(&m->fail_mu);
+    pthread_mutex_destroy(&m->pf_mu);
+    pthread_cond_destroy(&m->pf_cv);
     layer_free(m->base_layer);
     layer_free(m->update_layer);
     for (int i = 0; i < m->n_aoc; i++) layer_free(m->aoc[i].layer);
@@ -2235,7 +2261,9 @@ dm_mount *dm_mount_open(const char *const *dump_paths, int ndumps, const char *k
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     if (err && errn) err[0] = 0;
-    if (!dump_paths || ndumps < 1) { fail(err, errn, EINVAL, "mount: no dump file given"); return NULL; }
+    if (!dump_paths || ndumps < 1 || ndumps > 1024) { fail(err, errn, EINVAL, "mount: no dump file given"); return NULL; }
+    for (int i = 0; i < ndumps; i++)
+        if (!dump_paths[i] || !*dump_paths[i]) { fail(err, errn, EINVAL, "mount: empty dump path"); return NULL; }
     if (!keys_path || !*keys_path) keys_path = getenv("DM_MOUNT_KEYS");
     if (!keys_path || !*keys_path) {
         fail(err, errn, ENOENT, "mount: no prod.keys given (DM_MOUNT_KEYS is unset); the mount cannot read NCA headers without the player's keys");

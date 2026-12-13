@@ -45,7 +45,8 @@ static uint64_t write_ns(uint8_t *p, size_t n) {        // sequential + scattere
     return best ? best : 1;
 }
 static double gb_s(uint64_t ns, size_t n) { return ns ? (double)n / (double)ns : 0; }
-#define CHECK(x) do { if (!x) { printf("[FAIL] %s at %d\n", #x, __LINE__); return 1; } } while (0)
+// !(x), not !x: CHECK(a == b) must not parse as (!a) == b (the mmap == game check could never fail)
+#define CHECK(x) do { if (!(x)) { printf("[FAIL] %s at %d\n", #x, __LINE__); return 1; } } while (0)
 
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);

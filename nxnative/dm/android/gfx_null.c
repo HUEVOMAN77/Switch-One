@@ -22,7 +22,7 @@ static pool_ent *g_pools; static int g_npool, g_poolcap;
 static pthread_rwlock_t g_pool_mu = PTHREAD_RWLOCK_INITIALIZER;
 void mtl_pool_add(const void *mem, uint64_t size) {
     pthread_rwlock_wrlock(&g_pool_mu);
-    if (g_npool == g_poolcap) { g_poolcap = g_poolcap ? 2 * g_poolcap : 256; g_pools = realloc(g_pools, g_poolcap * sizeof *g_pools); }
+    if (g_npool == g_poolcap) { g_poolcap = g_poolcap ? 2 * g_poolcap : 256; g_pools = realloc(g_pools, g_poolcap * sizeof *g_pools); if (!g_pools) die("[null] pool table allocation failed"); }
     g_pools[g_npool++] = (pool_ent){(uint64_t)(uintptr_t)mem, (uint64_t)(uintptr_t)mem + size};
     pthread_rwlock_unlock(&g_pool_mu);
 }
@@ -44,7 +44,7 @@ void mtl_alias_drop_pool(const void *pool) { (void)pool; }
 typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; } post_op;   // kind 1 event, 2 counter
 static post_op *g_post; static int g_npost, g_postcap;
 static uint64_t g_fence;
-static void post(post_op o) { if (g_npost == g_postcap) { g_postcap = g_postcap ? 2 * g_postcap : 64; g_post = realloc(g_post, g_postcap * sizeof *g_post); } g_post[g_npost++] = o; }
+static void post(post_op o) { if (g_npost == g_postcap) { g_postcap = g_postcap ? 2 * g_postcap : 64; g_post = realloc(g_post, g_postcap * sizeof *g_post); if (!g_post) die("[null] post list allocation failed"); } g_post[g_npost++] = o; }
 
 void mtl_init(void) {}
 void mtl_sub_begin(void) { g_npost = 0; }

@@ -276,7 +276,7 @@ static size_t slot_of(const struct dm_cfdict *d, const void *key) {
 }
 CFMutableDictionaryRef CFDictionaryCreateMutable(CFAllocatorRef a, CFIndex cap, const void *kcb, const void *vcb) {
     (void)a; (void)cap; (void)kcb; (void)vcb;
-    struct dm_cfdict *d = calloc(1, sizeof *d); d->cap = 64; d->k = calloc(d->cap, sizeof *d->k); d->v = calloc(d->cap, sizeof *d->v); return d;
+    struct dm_cfdict *d = calloc(1, sizeof *d); if (!d) return NULL; d->cap = 64; d->k = calloc(d->cap, sizeof *d->k); d->v = calloc(d->cap, sizeof *d->v); if (!d->k || !d->v) { free(d->k); free(d->v); free(d); return NULL; } return d;
 }
 static size_t find(const struct dm_cfdict *d, const void *key) {   // the key's slot, or cap when absent
     for (size_t i = slot_of(d, key), n = 0; n < d->cap; i = (i + 1) & (d->cap - 1), n++) { if (!d->k[i]) return d->cap; if (d->k[i] == key) return i; }
@@ -293,6 +293,7 @@ void CFDictionarySetValue(CFMutableDictionaryRef d, const void *key, const void 
     if (2 * (d->n + 1) > d->cap) {   // grow (tombstones are dropped)
         size_t oc = d->cap; const void **ok = d->k, **ov = d->v;
         d->cap *= 2; d->n = 0; d->k = calloc(d->cap, sizeof *d->k); d->v = calloc(d->cap, sizeof *d->v);
+        if (!d->k || !d->v) abort();   // die() (dm.h) is not visible in this TU
         for (size_t j = 0; j < oc; j++) if (ok[j] && ok[j] != TOMB) put(d, ok[j], ov[j]);
         free(ok); free(ov);
     }

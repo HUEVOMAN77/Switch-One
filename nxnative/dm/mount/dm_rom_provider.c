@@ -1,7 +1,9 @@
 // Modo Montaje (KYVREN), Fase 4: see dm_rom_provider.h. The provider owns
 // one dm_mount for the process's life in the host (hle_fs.c never closes
 // it, as the mount table is permanent); the test harness closes its own.
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "dm_rom_provider.h"
 #include <errno.h>
 #include <stdio.h>
@@ -32,11 +34,19 @@ dm_rom_provider *dm_rom_provider_open(const char *dump_path, const char *keys_pa
     char *list = strdup(dump_path);
     const char *paths[64];
     int npaths = 0;
+    int too_many = 0;
     if (list) {
         char *save = NULL;
-        for (char *tok = strtok_r(list, ":", &save); tok && npaths < 64;
+        for (char *tok = strtok_r(list, ":", &save); tok;
              tok = strtok_r(NULL, ":", &save))
-            if (*tok) paths[npaths++] = tok;
+            if (*tok) { if (npaths < 64) paths[npaths++] = tok; else too_many = 1; }
+    }
+    if (too_many) {   // never silently drop the update/DLC at the end of the list
+        free(list);
+        say(reason, reasonn, "mount: more than 64 dump files given");
+        if (state) *state = fallback_exists ? DM_ROM_FALLBACK : DM_ROM_FAILED;
+        errno = EINVAL;
+        return NULL;
     }
     dm_mount *m = npaths ? dm_mount_open(paths, npaths, keys_path, err, sizeof err) : NULL;
     if (!npaths) snprintf(err, sizeof err, "mount: no dump file given");

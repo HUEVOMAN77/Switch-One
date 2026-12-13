@@ -21,10 +21,10 @@ static inline dispatch_time_t dispatch_time(dispatch_time_t when, int64_t delta)
     if (when == DISPATCH_TIME_NOW) { struct timespec t; clock_gettime(CLOCK_REALTIME, &t); when = (uint64_t)t.tv_sec * NSEC_PER_SEC + (uint64_t)t.tv_nsec; }
     return when + (uint64_t)delta;
 }
-static inline dispatch_semaphore_t dispatch_semaphore_create(long v) { sem_t *s = malloc(sizeof *s); sem_init(s, 0, (unsigned)v); return s; }
+static inline dispatch_semaphore_t dispatch_semaphore_create(long v) { sem_t *s = malloc(sizeof *s); if (!s) return NULL; if (sem_init(s, 0, (unsigned)v)) { free(s); return NULL; } return s; }
 static inline long dispatch_semaphore_signal(dispatch_semaphore_t s) { sem_post(s); return 0; }
 static inline long dispatch_semaphore_wait(dispatch_semaphore_t s, dispatch_time_t t) {
-    if (t == DISPATCH_TIME_FOREVER) { while (sem_wait(s) && errno == EINTR) ; return 0; }
+    if (t == DISPATCH_TIME_FOREVER) { while (sem_wait(s) && errno == EINTR) {} return 0; }
     struct timespec ts = {(time_t)(t / NSEC_PER_SEC), (long)(t % NSEC_PER_SEC)};
     for (;;) { if (!sem_timedwait(s, &ts)) return 0; if (errno != EINTR) return 1; }
 }

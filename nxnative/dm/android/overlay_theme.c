@@ -117,7 +117,7 @@ const ov_theme *dm_overlay_theme(int layout) {
                 int c = ctl_index(ctl), s = !strcmp(st, "idle") ? OVT_IDLE : !strcmp(st, "held") ? OVT_HELD : !strcmp(st, "knob") ? OVT_KNOB : !strcmp(st, "decor") ? OVT_DECOR : -1;
                 int d = !strcmp(dir, "right") ? 0 : !strcmp(dir, "left") ? 1 : !strcmp(dir, "down") ? 2 : !strcmp(dir, "up") ? 3 : -1;
                 if (c < 0 || s < 0) { LOG("[RED] [overlay] gamepad theme: a sprite of an unknown control or state (%s %s): left out", ctl, st); continue; }
-                if (t->n == cap) { cap = cap ? 2 * cap : 64; t->sp = realloc(t->sp, (size_t)cap * sizeof *t->sp); }
+                if (t->n == cap) { cap = cap ? 2 * cap : 64; t->sp = realloc(t->sp, (size_t)cap * sizeof *t->sp); if (!t->sp) { LOG("[RED] [overlay] gamepad theme sprite table allocation failed: drawn without a theme"); bad = 1; break; } }
                 t->sp[t->n++] = (ov_tsprite){c, d, s, f[0], f[1], f[2], f[3], f[4], f[5]};
             }
         }

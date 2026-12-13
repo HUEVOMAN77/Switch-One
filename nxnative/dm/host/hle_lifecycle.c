@@ -39,6 +39,7 @@ void dm_host_shutdown(const char *why) {
 static void *term_wait(void *a) {   // Android port: SIGTERM is blocked in every thread created after dm_term_install and taken here with sigwait
     sigset_t *s = a; int sig;
     for (;;) if (!sigwait(s, &sig) && sig == SIGTERM) dm_host_shutdown("SIGTERM");
+    return NULL;   // unreachable: dm_host_shutdown _exit()s; keeps -Wreturn-type quiet
 }
 #endif
 void dm_term_install(void) {

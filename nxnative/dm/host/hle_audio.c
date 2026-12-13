@@ -310,6 +310,7 @@ HLE_FORCE("_ZN2nn5audio13ListAudioOutsEPNS0_12AudioOutInfoEi", "audio output dev
 }
 static Result au_open_at(void *g, void *ev, const char *name, const uint8_t *param, void *lr) {
     static _Atomic int nopen;
+    if (!g || !param) return RES_FAIL;
     int ch = *(const uint16_t *)(param + 4); int rate = *(const int32_t *)param;
     if (!ch) ch = 2;
     if (!rate) rate = RATE;
@@ -318,6 +319,7 @@ static Result au_open_at(void *g, void *ev, const char *name, const uint8_t *par
         return RES_FAIL;
     }
     aout *a = calloc(1, sizeof *a);
+    if (!a) return RES_FAIL;
     pthread_mutex_init(&a->m, NULL); a->event = ev; a->ch = ch; a->rate = rate;
     atomic_init(&a->state, STATE_STOPPED); atomic_init(&a->vol, 0x3f800000u); atomic_init(&a->backend, BK_NONE);
     atomic_init(&a->q_head, 0); atomic_init(&a->q_tail, 0);

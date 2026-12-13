@@ -41,9 +41,11 @@ static void settings_path(char *out, int cap) {
 
 // growable append; returns 0 when out of memory
 static int buf_append(char **buf, size_t *cap, size_t *len, const char *s, size_t slen) {
+    if (slen > (size_t)-1 - *len - 1) return 0;
     if (*len + slen + 1 > *cap) {
         size_t ncap = *cap ? *cap * 2 : 512;
-        while (ncap < *len + slen + 1) ncap *= 2;
+        if (ncap < *cap) return 0;
+        while (ncap < *len + slen + 1) { if (ncap > (size_t)-1 / 2) return 0; ncap *= 2; }
         char *nb = realloc(*buf, ncap);
         if (!nb) return 0;
         *buf = nb;

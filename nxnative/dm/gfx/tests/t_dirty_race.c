@@ -5,6 +5,7 @@
 // How it is staged: the mprotect in nvn_dirty.c is replaced by t_mprotect here -- before the call with which A sets read-only lands, B is let in and given 100 ms, so the order is deterministic.
 // Expected values do not depend on the implementation under test: after B's prep_write returns, this page must really be writable (reading 16 bytes into it gives 16; writing one byte directly does not hang and reads back as written),
 // and this write must be recorded as dirty (nvn_dirty_since returns 1 for a stamp taken before the page was set read-only).
+int t_mprotect(void *, unsigned long, int);   // declared before the rename: nvn_dirty.c calls it (implicit declaration is an error in clang)
 #define mprotect t_mprotect
 #include "../nvn/nvn_dirty.c"
 #undef mprotect

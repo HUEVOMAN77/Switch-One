@@ -3,6 +3,7 @@
 #include "dm.h"
 #include "dm_pacing.h"   // the frame-pacing policy
 #include <TargetConditionals.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -372,7 +373,7 @@ static void register_gates(module_t *m, const char *dir) {
             if (sscanf(line, "%lx %15s %d %lx", &ret, kind, &arg, &orig) == 4) { gate_register((uint64_t)m->base + ret, kind, arg, orig); ng++; }
         fclose(f);
     }
-    LOG("%s: gates %d patch_off %#llx keys %lu/%lu/%lu/%lu", m->name, ng, m->patch_off, g_key18, g_keytls, g_keytlr, g_keygate);
+    LOG("%s: gates %d patch_off %#llx keys %lu/%lu/%lu/%lu", m->name, ng, (unsigned long long)m->patch_off, g_key18, g_keytls, g_keytlr, g_keygate);
 }
 
 // The places a cheat must not write: the rewriter changed them or hooked them. It leaves three tables: sites.tsv (the
@@ -400,7 +401,7 @@ static void read_avoid(module_t *m, const char *dir) {
             if (sscanf(line, "%lx %15s", &off, kind) != 2) continue;
             if (!strcmp(kind, "W")) {   // a window it filled: start \t W \t end
                 unsigned long end = 0;
-                if (sscanf(line, "%*lx %*s %lx", &end) == 1 && end > off) avoid_add(m, (uint32_t)off, (uint32_t)(end - off));
+                if (sscanf(line, "%*s %*s %lx", &end) == 1 && end > off) avoid_add(m, (uint32_t)off, (uint32_t)(end - off));
                 continue;
             }
             avoid_add(m, (uint32_t)off, 4);
@@ -714,9 +715,15 @@ static void map_image(module_t *m, const char *dir) {
 static uint8_t *slurp(const char *path, size_t *n) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) die("open %s", path);
-    struct stat st; fstat(fd, &st);
-    uint8_t *p = malloc(st.st_size);
-    if (read(fd, p, st.st_size) != st.st_size) die("read %s", path);
+    struct stat st; if (fstat(fd, &st) || st.st_size < 0) die("stat %s", path);
+    uint8_t *p = malloc(st.st_size ? (size_t)st.st_size : 1);
+    if (!p) die("out of memory reading %s (%lld bytes)", path, (long long)st.st_size);
+    for (off_t done = 0; done < st.st_size;) {
+        ssize_t r = read(fd, p + done, (size_t)(st.st_size - done));
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) die("read %s", path);
+        done += r;
+    }
     close(fd); *n = st.st_size; return p;
 }
 
