@@ -88,7 +88,8 @@ def romfs(files):
 
 
 def control_section(files, encryption=3):
-    """(sección en claro, FsHeader) con IVFC de 6 niveles como el real."""
+    """(sección en claro, FsHeader) con IVFC real: num_levels=7 (el maestro
+    cuenta como nivel 0) y 6 cabeceras de nivel, como un RomFS de verdad."""
     image = romfs(files)
     level_sizes = [0x20] * 5 + [len(image)]
     offsets = []
@@ -101,7 +102,7 @@ def control_section(files, encryption=3):
     hash_data = bytearray(0xF8)
     hash_data[0:4] = b'IVFC'
     struct.pack_into('<II', hash_data, 4, 0x10000, 0x20)
-    struct.pack_into('<I', hash_data, 0xC, 6)
+    struct.pack_into('<I', hash_data, 0xC, 7)
     for i, (logical, size) in enumerate(zip(offsets, level_sizes)):
         struct.pack_into('<QQI', hash_data, 0x10 + i * 0x18, logical, size, 14)
     fs_header = bytearray(0x200)

@@ -144,36 +144,41 @@ def build_romfs(files):
     return bytes(image) + bytes(data)
 
 
-def wrap_ivfc(romfs, levels=2):
-    """RomFS -> section plaintext + FsHeader hash_data (IVFC)."""
+def wrap_ivfc(romfs, levels=7):
+    """RomFS -> section plaintext + FsHeader hash_data (IVFC), real layout.
+
+    `levels` is the header's num_levels, which counts the master hash
+    itself as level 0: a real RomFS reports 7 and carries 6 level headers
+    (5 hash levels + the data level). Level headers sit at hash_data+0x10
+    (0x18 each), 0x20 bytes of salt/reserved follow at +0xA0, and the
+    master hash -- SHA-256 of the first hash level's first block, the
+    level zero-padded to the block size -- is at +0xC0, as hactool/LibHac
+    lay ivfc_hdr_t out. The old builder invented num_levels = header
+    count with the master hash at +0xA0 over the whole first level, the
+    reader matched the invention, and every real RomFS (Wonder's, 7
+    levels) was refused at open."""
+    assert 3 <= levels <= 7
     block = 0x4000
-    hashes = b''.join(hashlib.sha256(romfs[i:i + block]).digest()
-                      for i in range(0, len(romfs), block))
-    if levels == 3:
-        hashes2 = b''.join(hashlib.sha256(hashes[i:i + block]).digest()
-                           for i in range(0, len(hashes), block))
-        l0, l1 = hashes2, hashes
-        off0 = 0
-        off1 = align(len(l0), 0x200)
-        off2 = align(off1 + len(l1), 0x200)
-        section = bytearray(off2)
-        section[off0:off0 + len(l0)] = l0
-        section[off1:off1 + len(l1)] = l1
-        level_rows = [(off0, len(l0)), (off1, len(l1)), (off2, len(romfs))]
-        master_src = l0
-    else:
-        off0 = 0
-        off1 = align(len(hashes), 0x200)
-        section = bytearray(off1)
-        section[off0:off0 + len(hashes)] = hashes
-        level_rows = [(off0, len(hashes)), (off1, len(romfs))]
-        master_src = hashes
+    # Hash levels from the data up: each hashes the next level's blocks
+    # (a short last block zero-padded) and is stored padded to a block
+    # multiple, as Nintendo writes them.
+    chain = [romfs]
+    for _ in range(levels - 2):
+        below = chain[0]
+        hashes = b''.join(hashlib.sha256(below[i:i + block].ljust(block, b'\0')).digest()
+                          for i in range(0, len(below), block)) or hashlib.sha256(b'\0' * block).digest()
+        chain.insert(0, hashes.ljust(align(len(hashes), block), b'\0'))
+    level_rows = []
+    section = bytearray()
+    for data in chain:
+        level_rows.append((len(section), len(data)))
+        section += data
     hash_data = bytearray(0xF8)
-    struct.pack_into('<4sIII', hash_data, 0, b'IVFC', 0x20000, 0x20, len(level_rows))
+    struct.pack_into('<4sIII', hash_data, 0, b'IVFC', 0x20000, 0x20, levels)
     for i, (off, size) in enumerate(level_rows):
         struct.pack_into('<QQII', hash_data, 0x10 + i * 0x18, off, size, 14, 0)
-    hash_data[0xA0:0xC0] = hashlib.sha256(master_src).digest()
-    return bytes(section) + romfs, bytes(hash_data)
+    hash_data[0xC0:0xE0] = hashlib.sha256(chain[0][:block].ljust(block, b'\0')).digest()
+    return bytes(section), bytes(hash_data)
 
 
 def build_pfs0(entries):
@@ -281,7 +286,7 @@ def build_nca(title_id, content_type, sections, rights_id=b'\0' * 16,
     return bytes(nca), bytes(plain_nca), ranges
 
 
-def program_sections(romfs_files, modules, enc_romfs=3, ivfc_levels=2):
+def program_sections(romfs_files, modules, enc_romfs=3, ivfc_levels=7):
     romfs = build_romfs(romfs_files)
     romfs_section, romfs_hd = wrap_ivfc(romfs, ivfc_levels)
     exefs_section, exefs_hd = wrap_sha256(build_pfs0(sorted(modules.items())))
@@ -318,7 +323,8 @@ def build_bucket_table(raw_entries, entry_size, end_offset):
     return bytes(node) + bytes(body), header
 
 
-def build_bktr_section(base_section, merged_files, section_start, secure=0x11223345):
+def build_bktr_section(base_section, merged_files, section_start, secure=0x11223345,
+                       ivfc_levels=7):
     """An update RomFS section (AesCtrEx/BKTR) whose virtual section is the
     merged RomFS, over the base section's plaintext. Virtual 0x4000 blocks
     identical to the base at the same offset become original ranges; the
@@ -326,7 +332,7 @@ def build_bktr_section(base_section, merged_files, section_start, secure=0x11223
     one not-encrypted), then the indirect and aes-ctr-ex bucket tables
     encrypted with the plain section CTR. Returns (section_bytes_for_nca,
     section_plaintext_for_ncz, hash_data, patch_info, stats)."""
-    virtual, hash_data = wrap_ivfc(build_romfs(merged_files))
+    virtual, hash_data = wrap_ivfc(build_romfs(merged_files), ivfc_levels)
     block = 0x4000
     reloc = []          # (virt, phys, is_patch)
     patch = bytearray()
@@ -571,6 +577,45 @@ class MountReader(unittest.TestCase):
         damaged[0xC00 + 0x10] ^= 0xFF
         cls.bad_exefs_hash = d / 'bad-exefs-hash.nsp'
         cls.bad_exefs_hash.write_bytes(build_pfs0([nca_entry(bytes(damaged))]))
+        # Real-layout IVFC at 6 and 7 levels (num_levels counts the master
+        # hash; 7 is what a real RomFS like Wonder's reports), base and
+        # BKTR update, plus a damaged first hash level at each count: the
+        # master hash must still refuse it by name.
+        cls.ivfc_files = {'data/small.txt': b'hola ivfc\n',
+                          'data/blob.bin': bytes(range(256)) * 300}
+        cls.ivfc_merged = dict(cls.ivfc_files)
+        cls.ivfc_merged['data/small.txt'] = b'hola ivfc actualizado\n'
+        cls.ivfc_merged['update/added.txt'] = b'nuevo\n' * 40
+        cls.ivfc_base_nsp, cls.ivfc_bktr_nsp, cls.ivfc_bad_nsp = {}, {}, {}
+        for levels in (6, 7):
+            ivfc_sections = program_sections(cls.ivfc_files, {'main': b'm' * 100},
+                                             ivfc_levels=levels)
+            ivfc_nca, _, _ = build_nca(TITLE_ID, 0, ivfc_sections)
+            cls.ivfc_base_nsp[levels] = d / f'ivfc{levels}-base.nsp'
+            cls.ivfc_base_nsp[levels].write_bytes(build_pfs0([nca_entry(ivfc_nca)]))
+            bad_nca, _, _ = build_nca(TITLE_ID, 0, ivfc_sections, corrupt='ivfc')
+            cls.ivfc_bad_nsp[levels] = d / f'ivfc{levels}-bad-hash.nsp'
+            cls.ivfc_bad_nsp[levels].write_bytes(build_pfs0([nca_entry(bad_nca)]))
+            upd_exefs, upd_exefs_hd2 = wrap_sha256(build_pfs0([('main', b'u' * 100)]))
+            ivfc_romfs_start = align(0xC00 + len(upd_exefs), 0x200)
+            bktr_sec2, _plain2, bktr_hd2, patch_info2, _stats2 = build_bktr_section(
+                ivfc_sections[1][1], cls.ivfc_merged, ivfc_romfs_start,
+                ivfc_levels=levels)
+            upd_sections2 = [(1, upd_exefs, 2, upd_exefs_hd2, 3),
+                             (0, bktr_sec2, 3, bktr_hd2, 4,
+                              {'patch_info': patch_info2, 'start': ivfc_romfs_start})]
+            upd_nca2, _, _ = build_nca(TITLE_ID | 0x800, 0, upd_sections2)
+            cls.ivfc_bktr_nsp[levels] = d / f'ivfc{levels}-update-bktr.nsp'
+            cls.ivfc_bktr_nsp[levels].write_bytes(build_pfs0([nca_entry(upd_nca2)]))
+        # num_levels past the 6 level headers the struct holds: refused.
+        over_sections = program_sections(cls.ivfc_files, {'main': b'm' * 100},
+                                         ivfc_levels=7)
+        over_hd = bytearray(over_sections[1][3])
+        struct.pack_into('<I', over_hd, 0xC, 8)
+        over_sections[1] = (0, over_sections[1][1], 3, bytes(over_hd), 3)
+        over_nca, _, _ = build_nca(TITLE_ID, 0, over_sections)
+        cls.ivfc8_nsp = d / 'ivfc8-base.nsp'
+        cls.ivfc8_nsp.write_bytes(build_pfs0([nca_entry(over_nca)]))
         # Merged XCI: base + BKTR update in one secure partition.
         cls.merged_xci = d / 'merged.xci'
         cls.merged_xci.write_bytes(build_xci(
@@ -730,6 +775,54 @@ class MountReader(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('ExeFS', r.stderr.decode())
         self.assertIn('master hash', r.stderr.decode())
+
+    def test_ivfc_builder_pins_real_header_layout(self):
+        # Pin the offsets hactool/LibHac use, so builder and reader cannot
+        # drift into a shared invention again: num_levels counts the
+        # master hash, level headers at +0x10, salt/reserved at +0xA0,
+        # master hash at +0xC0 over the first level's first block.
+        romfs = build_romfs(self.ivfc_files)
+        for levels in (6, 7):
+            section, hash_data = wrap_ivfc(romfs, levels)
+            self.assertEqual(struct.unpack_from('<4sIII', hash_data, 0),
+                             (b'IVFC', 0x20000, 0x20, levels))
+            rows = [struct.unpack_from('<QQII', hash_data, 0x10 + i * 0x18)
+                    for i in range(levels - 1)]
+            self.assertEqual(rows[-1][1], len(romfs))          # data level last
+            self.assertEqual(section[rows[-1][0]:rows[-1][0] + len(romfs)], romfs)
+            self.assertEqual(hash_data[0xA0:0xC0], b'\0' * 0x20)
+            self.assertEqual(hash_data[0xC0:0xE0],
+                             hashlib.sha256(section[:0x4000]).digest())
+
+    def test_ivfc_6_and_7_levels_base_and_bktr(self):
+        # Regression (Wonder on the Nova 10): a real RomFS reports IVFC
+        # with 7 levels and was refused by the guard. Base and BKTR
+        # update must open and serve at 6 and 7, a damaged first hash
+        # level must still be refused by the master hash, and 8 levels
+        # (past the struct's 6 headers) must be refused by name.
+        for levels in (6, 7):
+            r = self.run_harness('list', str(self.keys),
+                                 str(self.ivfc_base_nsp[levels]))
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
+            for path, want in self.ivfc_files.items():
+                r = self.run_harness('cat', str(self.keys),
+                                     str(self.ivfc_base_nsp[levels]), '/' + path)
+                self.assertEqual(r.returncode, 0, r.stderr.decode())
+                self.assertEqual(r.stdout, want, (levels, path))
+            dumps = f'{self.ivfc_base_nsp[levels]}:{self.ivfc_bktr_nsp[levels]}'
+            r = self.run_harness('list', str(self.keys), dumps)
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
+            for path, want in self.ivfc_merged.items():
+                r = self.run_harness('cat', str(self.keys), dumps, '/' + path)
+                self.assertEqual(r.returncode, 0, r.stderr.decode())
+                self.assertEqual(r.stdout, want, (levels, path))
+            r = self.run_harness('info', str(self.keys),
+                                 str(self.ivfc_bad_nsp[levels]))
+            self.assertNotEqual(r.returncode, 0, levels)
+            self.assertIn('master hash', r.stderr.decode(), levels)
+        r = self.run_harness('info', str(self.keys), str(self.ivfc8_nsp))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('IVFC with 8 levels', r.stderr.decode())
 
     def test_merged_xci_base_plus_update(self):
         # One merged card image carrying base + BKTR update: the merged

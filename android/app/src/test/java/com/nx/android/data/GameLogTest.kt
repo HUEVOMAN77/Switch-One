@@ -139,6 +139,51 @@ class GameLogTest {
     }
 
     @Test
+    fun aPrepareFailureWithoutPackStillSharesAFile() {
+        // Ori detenido en «rewrite»: sin paquete no hay log del host, pero
+        // el botón debe producir un archivo con el motivo y los stage logs.
+        val work = tmp()
+        val logs = File(File(work, "01008DD013200000_build"), "logs")
+        logs.mkdirs()
+        File(logs, "rewrite.log").writeText("[RED] rewrite stopped\n")
+        val dest = tmp()
+        val zip = GameLog.failureBundle(
+            "device: test\n", "Ori", GameLog.facts("Ori", "01008DD013200000", "", ""),
+            "No se pudo preparar. Motivo:\nSe detuvo en: rewrite.\n",
+            null, work, "01008DD013200000", dest,
+        )
+        assertNotNull("a visible failure always produces a file", zip)
+        val in_ = entries(zip!!)
+        assertTrue(in_.containsKey("motivo.txt"))
+        assertTrue(in_["motivo.txt"]!!.contains("rewrite"))
+        assertTrue(
+            "stage logs travel: ${in_.keys}",
+            in_.containsKey("stage-logs/01008DD013200000_build/rewrite.log"),
+        )
+    }
+
+    @Test
+    fun theFailureBundleCarriesLogsRunSummaryAndMountMarker() {
+        val pack = packWithLog("[dm] mount failed\n")
+        File(pack, "run-summary.json").writeText("{\"mode\":\"package\",\"frames\":383}")
+        File(pack, "kyvren-montaje-fallo.txt")
+            .writeText("huella\nmount: IVFC with 7 levels\n")
+        val dest = tmp()
+        val zip = GameLog.failureBundle(
+            "device: test\n", "Wonder",
+            GameLog.facts("Wonder", "0100F2C0115B6000", "1.2.1", ""),
+            "Motivo del lector: mount: IVFC with 7 levels\n",
+            pack, null, "0100F2C0115B6000", dest,
+        )
+        assertNotNull(zip)
+        val in_ = entries(zip!!)
+        assertTrue(in_.containsKey("log.txt"))
+        assertTrue(in_["run-summary.json"]!!.contains("383"))
+        assertTrue(in_["kyvren-montaje-fallo.txt"]!!.contains("IVFC"))
+        assertTrue(in_["motivo.txt"]!!.contains("IVFC"))
+    }
+
+    @Test
     fun theGamesFactsSayWhoItIs() {
         val facts = GameLog.facts("歧路旅人0", "01001300232F4000", "1.0.5", "playable")
         assertTrue(facts.contains("game: 歧路旅人0"))

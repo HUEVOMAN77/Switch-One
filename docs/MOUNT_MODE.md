@@ -251,6 +251,19 @@ independiente y barata.
   contra la tabla de la cabecera NCA, y hash maestro IVFC / jerárquico
   SHA-256 contra su primer nivel (eso además prueba la clave candidata). El
   árbol RomFS entero se recorre una vez validando cadenas, nombres y rangos.
+- Layout IVFC real (corrección tras Wonder en el Nova 10, «IVFC with 7
+  levels»): `num_levels` cuenta el hash maestro como nivel 0, así que un
+  RomFS real reporta 7 y trae 6 cabeceras de nivel en `hash_data+0x10`
+  (0x18 cada una), 0x20 bytes de sal/reservado en `+0xA0` y el hash maestro
+  en `+0xC0`, sobre el primer bloque del primer nivel de hashes (con ceros
+  si el nivel es más corto), como lo disponen hactool/LibHac. El lector y
+  el builder sintético compartían una forma inventada (niveles = cantidad
+  de cabeceras, hash maestro en `+0xA0` sobre el nivel entero) y todo
+  RomFS real quedaba rechazado antes de verificar su hash. Ahora 6 y 7 niveles abren
+  en base y en la capa BKTR (el IVFC se valida en espacio
+  virtual), 8 o más se rechaza por nombre, y un primer nivel dañado sigue
+  cayendo por el hash maestro. Fixtures de 6/7 niveles, base y BKTR, con
+  hash dañado rechazado, en `tests/test_mount.py`.
 - NSZ/XCZ: el NCZ en modo bloques (NCZBLOCK, lo que nsz escribe hoy) se lee
   por bloques con el zstd vendorizado que el host ya linkea; el plaintext
   descomprimido es lo que se sirve, y la cabeza cifrada de 0x4000 se descifra

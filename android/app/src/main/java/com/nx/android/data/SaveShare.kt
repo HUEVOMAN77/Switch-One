@@ -1,6 +1,7 @@
 package com.nx.android.data
 
 import android.content.Context
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
@@ -31,11 +32,24 @@ object SaveShare {
     fun uri(context: Context, file: File): Uri =
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
 
-    /** the share of one package */
-    fun intent(context: Context, file: File): Intent =
-        Intent(Intent.ACTION_SEND)
+    /**
+     * The share of one package. The ClipData carries the same URI: several
+     * receivers (and EMUI's chooser) only honour the read grant that travels
+     * in the clip, and without it the shared zip arrives unreadable or the
+     * chooser does not open at all.
+     */
+    fun intent(context: Context, file: File): Intent {
+        val uri = uri(context, file)
+        return Intent(Intent.ACTION_SEND)
             .setType("application/zip")
-            .putExtra(Intent.EXTRA_STREAM, uri(context, file))
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .setClipData(ClipData.newRawUri(file.name, uri))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    /** The chooser for one package, with the read grant on the chooser too. */
+    fun chooser(context: Context, file: File, title: String): Intent =
+        Intent.createChooser(intent(context, file), title)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
     /** the share of one text file (a game's log): a file as well, so a long log arrives whole */

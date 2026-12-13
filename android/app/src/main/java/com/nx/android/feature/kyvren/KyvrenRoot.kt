@@ -10,6 +10,10 @@ import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -583,18 +587,35 @@ fun KyvrenRoot(
      * al lanzar, como con cualquier paquete preparado.
      */
     fun classicBackup(entry: GameEntry, current: Ported): Ported? {
-        val fromVolumes = library.packsOf(entry).mapNotNull { library.portFromPack(it) }
-        val imported = games
+        // Todas las fuentes, no solo la lista visible: `games` ya viene
+        // deduplicada por clave (un clásico importado del mismo juego que
+        // el montado quedaba fuera y era invisible), y packsOf no mira
+        // importados. Se escanean los volúmenes enteros y la biblioteca
+        // sin deduplicar; la validez la decide el propio paquete (su
+        // env.txt / su RomFS), no el marcador compartido por title ID que
+        // la preparación montada reescribe (romfsMissing según ese
+        // marcador escondía clásicos válidos tras actualizar).
+        val scanned = library.portsDirs().flatMap { dir ->
+            (dir.listFiles() ?: emptyArray())
+                .filter { it.isDirectory && it.name.endsWith("-data") }
+                .mapNotNull { library.portFromPack(it) }
+        }
+        val known = library.games
             .filter { it.titleId.equals(entry.titleId, ignoreCase = true) }
-            .filter { !it.isImported || it.romfsInside }
             .mapNotNull { it.pack }
-        return (fromVolumes + imported)
-            .filter {
-                it.romfsMount.isBlank() &&
-                    it.pack.absolutePath != current.pack.absolutePath &&
-                    !it.romfsMissing
-            }
-            .maxByOrNull { it.pack.lastModified() }
+        val all = (scanned + known + library.packsOf(entry)
+            .mapNotNull { library.portFromPack(it) })
+            .distinctBy { it.pack.absolutePath }
+        val picked = MountLaunchGuard.pickClassicBackup(
+            all.map {
+                MountLaunchGuard.ClassicCandidate(
+                    it.pack, it.titleId, it.romfsMount, it.romfsAt,
+                )
+            },
+            entry.titleId,
+            current.pack,
+        ) ?: return null
+        return all.firstOrNull { it.pack.absolutePath == picked.pack.absolutePath }
     }
 
     fun play(entry: GameEntry) {
@@ -952,35 +973,66 @@ fun KyvrenRoot(
         context.startActivity(Intent.createChooser(intent, title))
     }
 
-    fun shareLog(entry: GameEntry) {
-        val pack = entry.pack
-        if (pack == null) {
-            shareText(
-                "Registro de ${entry.label}",
-                "Juego: ${entry.label}\nID: ${entry.titleId}\n" +
-                    "Estado: sin paquete en KYVREN todavía (no hay corrida que registrar).\n",
-            )
-            return
-        }
+    /**
+     * Compartir el registro de verdad: un zip con los logs del paquete, el
+     * run-summary, los stage logs del porter y el motivo, en la caché
+     * compartida (cacheDir/shared-logs, la ruta que el FileProvider ya
+     * declara). Antes iba a Download/nx2android vía SaveShare.packagesDir:
+     * sin permiso de escritura ahí el zip no se creaba, bundle() devolvía
+     * null y el botón caía a un texto que decía «todavía no hay registro»
+     * habiendo registro; y sin paquete (Ori, detenido en la preparación)
+     * solo compartía el motivo como texto, sin ningún archivo. Ahora el
+     * zip se produce siempre; si ni eso se puede, se comparte el texto y
+     * se avisa: nunca un botón muerto ni silencio.
+     */
+    fun shareFailureLog(
+        name: String,
+        titleId: String,
+        facts: String,
+        reason: String,
+        pack: File?,
+    ) {
         scope.launch {
             val bundle = withContext(Dispatchers.IO) {
-                GameLog.bundle(
-                    LogBundle.deviceText(context), entry.label,
-                    GameLog.facts(entry.label, entry.titleId, pack.display, pack.status),
-                    pack.pack, SaveShare.packagesDir(context),
-                )
+                runCatching {
+                    GameLog.failureBundle(
+                        LogBundle.deviceText(context), name, facts, reason,
+                        pack, File(context.filesDir, "work"), titleId,
+                        File(context.cacheDir, "shared-logs"),
+                    )
+                }.getOrNull()
             }
-            if (bundle == null) {
-                shareText(
-                    "Registro de ${entry.label}",
-                    "Juego: ${entry.label}\nID: ${entry.titleId}\n" +
-                        "Versión: ${pack.display}\nEstado: ${pack.status}\n" +
-                        "Todavía no hay registro de corrida en el paquete.\n",
+            val shared = bundle != null && runCatching {
+                context.startActivity(
+                    SaveShare.chooser(context, bundle, "Compartir el registro")
                 )
-            } else context.startActivity(
-                Intent.createChooser(SaveShare.intent(context, bundle), "Compartir el registro")
-            )
+            }.isSuccess
+            if (!shared) {
+                actions.onToast(
+                    "No pude crear el archivo del registro: te comparto el motivo como texto"
+                )
+                shareText("Registro de $name", facts + "\n" + reason + "\n")
+            }
         }
+    }
+
+    fun shareLog(entry: GameEntry) {
+        val pack = entry.pack
+        shareFailureLog(
+            name = entry.label,
+            titleId = entry.titleId,
+            facts = GameLog.facts(
+                entry.label, entry.titleId,
+                pack?.display.orEmpty(), pack?.status.orEmpty(),
+            ),
+            reason = if (pack == null) {
+                "Sin paquete en KYVREN todavía: van los registros de la " +
+                    "preparación (stage logs) si los hay.\n"
+            } else {
+                "Registro compartido desde KYVREN.\n"
+            },
+            pack = pack?.pack,
+        )
     }
 
     fun pickFirmware() {
@@ -1121,7 +1173,40 @@ fun KyvrenRoot(
                                     )
                                 }
                             }
-                            if (job.autoLaunch) actions.onRun(File(port.dataPath), job.name)
+                            if (job.autoLaunch) {
+                                // No auto-lanzar a ciegas un montado que ya
+                                // se sabe que falla: mismo blindaje que el
+                                // Jugar de la biblioteca (respaldo clásico
+                                // o aviso con salidas), no pantalla negra.
+                                val packFile = File(port.dataPath)
+                                val failure = withContext(Dispatchers.IO) {
+                                    val dumpList = MountLaunchGuard.envValue(
+                                        packFile, "DM_ROMFS_MOUNT",
+                                    )
+                                    if (dumpList.isNullOrBlank()) null else {
+                                        MountLaunchGuard.knownFailure(
+                                            packFile, dumpList,
+                                            MountLaunchGuard.envValue(
+                                                packFile, "DM_MOUNT_KEYS",
+                                            ),
+                                            File(
+                                                context.filesDir,
+                                                "runtimes/${job.titleId.lowercase()}" +
+                                                    "/libdmhost.so",
+                                            ).absolutePath,
+                                        )
+                                    }
+                                }
+                                val entry = games.firstOrNull {
+                                    kyvPrepareKey(it) == job.key
+                                }
+                                if (failure != null && entry != null) {
+                                    library.rescan()
+                                    mountFailureNotice = entry to failure
+                                } else {
+                                    actions.onRun(packFile, job.name)
+                                }
+                            }
                         }
                         port.phase == PortPhase.CANCELLED -> {
                             // Edward lo canceló: ni diálogo ni marca de error.
@@ -1234,6 +1319,36 @@ fun KyvrenRoot(
             showFolderPrompt -> store.updateFolderPromptDismissed(true)
             section != KyvSection.INICIO -> section = KyvSection.INICIO
         }
+    }
+
+    // Pedido de la pantalla de bloqueo de :play («Preparar paquete
+    // clásico y jugar»): quedó en disco y se recoge al volver a la
+    // biblioteca (y al abrirla). Actúa de verdad: encola el clásico al
+    // frente y auto-lanza al terminar, como si Edward lo hubiera tocado.
+    DisposableEffect(context) {
+        fun takeClassicRequest() {
+            val request = MountLaunchGuard.takeClassicRequest(
+                File(context.filesDir, "nx2a")
+            ) ?: return
+            val base = File(request.basePath)
+            if (!base.isFile) {
+                actions.onToast("No encuentro el archivo base de ${request.name}")
+                return
+            }
+            actions.onToast("Preparo el paquete clásico de ${request.name} y juego")
+            prepare(
+                base, thenPlay = true,
+                keyOverride = request.titleId.ifBlank { null },
+                nameOverride = request.name.ifBlank { null },
+            )
+        }
+        takeClassicRequest()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) takeClassicRequest()
+        }
+        val lifecycle = (context as? ComponentActivity)?.lifecycle
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
     }
 
     Box(Modifier.fillMaxSize().background(KyvBlack)) {
@@ -1485,6 +1600,7 @@ fun KyvrenRoot(
                     if (base != null) prepare(base, thenPlay = true)
                     else actions.onToast("No encuentro el archivo base del juego")
                 },
+                onShareLog = { shareLog(entry) },
                 onRetryMounted = {
                     // Elección explícita: probar el montado de nuevo aunque
                     // la evidencia diga que falla (p. ej. tras actualizar el
@@ -1560,17 +1676,16 @@ fun KyvrenRoot(
                     )
                 },
                 onShareLog = {
-                    val entry = error.entry
-                    if (entry?.pack != null) {
-                        shareLog(entry)
-                    } else {
-                        shareText(
-                            "Registro de ${error.name}",
-                            "Juego: ${error.name}\nID: ${error.titleId}\n" +
-                                "Archivo: ${error.basePath}\n" +
-                                "No se pudo preparar. Motivo:\n${error.reason}\n",
-                        )
-                    }
+                    // Aunque no haya paquete (Ori detenido en «rewrite»):
+                    // zip con motivo + stage logs + run-summary si existe.
+                    shareFailureLog(
+                        name = error.name,
+                        titleId = error.titleId,
+                        facts = GameLog.facts(error.name, error.titleId, "", "") +
+                            "archivo: ${error.basePath}\n",
+                        reason = "No se pudo preparar. Motivo:\n${error.reason}\n",
+                        pack = error.entry?.pack?.pack,
+                    )
                 },
             )
         }
@@ -2901,7 +3016,9 @@ private fun KyvrenPrepareErrorDialog(
         contentAlignment = Alignment.Center,
     ) {
         Column(
-            Modifier.width(560.dp)
+            Modifier.padding(horizontal = 16.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
                 .background(KyvPanel)
                 .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
@@ -3261,13 +3378,16 @@ private fun KyvrenMountFailureNotice(
     onClose: () -> Unit,
     onPrepareClassic: () -> Unit,
     onRetryMounted: () -> Unit,
+    onShareLog: () -> Unit,
 ) {
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
         contentAlignment = Alignment.Center,
     ) {
         Column(
-            Modifier.width(560.dp)
+            Modifier.padding(horizontal = 16.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
                 .background(KyvPanel)
                 .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
@@ -3302,6 +3422,8 @@ private fun KyvrenMountFailureNotice(
                         .padding(horizontal = 16.dp, vertical = 13.dp),
                 )
             }
+            Spacer(Modifier.height(12.dp))
+            KyvrenChip("Compartir registro", false) { onShareLog() }
         }
     }
 }

@@ -54,7 +54,33 @@ object GameLog {
         rebuildInPack(pack)?.let { REBUILD_FILE to it },
         File(pack, SUMMARY_FILE).takeIf { it.isFile }?.let { SUMMARY_FILE to it },
         File(pack, PREV_SUMMARY_FILE).takeIf { it.isFile }?.let { PREV_SUMMARY_FILE to it },
+        // El marcador del guardián de montaje: el motivo del lector, en el
+        // paquete, para que el registro compartido lo lleve siempre.
+        File(pack, "kyvren-montaje-fallo.txt").takeIf { it.isFile }
+            ?.let { "kyvren-montaje-fallo.txt" to it },
     )
+
+    /**
+     * The porter's stage logs of this game (<work>/<title ID>_build/logs):
+     * where a preparation that stopped (Ori en «rewrite») left its reason.
+     * A game with no pack yet has no host log, but it has these.
+     */
+    fun stageLogs(workRoot: File, titleId: String): List<Pair<String, File>> {
+        if (titleId.isBlank()) return emptyList()
+        val folders = listOf(
+            File(workRoot, "${titleId.uppercase()}_build"),
+            File(workRoot, "${titleId.lowercase()}_build"),
+        ).distinctBy { it.absolutePath }
+        val out = mutableListOf<Pair<String, File>>()
+        for (folder in folders) {
+            val logs = File(folder, "logs")
+            val files = logs.listFiles()
+                ?.filter { it.isFile && it.length() > 0 }
+                ?.sortedBy { it.name } ?: continue
+            for (f in files) out.add("stage-logs/${folder.name}/${f.name}" to f)
+        }
+        return out
+    }
 
     /**
      * The bundle in dest: the device, the game and the logs of that pack.
@@ -66,4 +92,29 @@ object GameLog {
      */
     fun bundle(device: String, game: String, facts: String, pack: File, dest: File): File? =
         LogBundle.gameBundle(device, facts, logs(pack), dest, shareName(game))
+
+    /**
+     * The bundle of a visible failure: always a file. The pack's logs and
+     * run summary when there is a pack, the porter's stage logs of this
+     * game, the app's own log, and the failure's reason as motivo.txt.
+     * [pack] may be null (the game never got prepared) and [workRoot] may
+     * not exist: the zip still carries device, game and reason.
+     */
+    fun failureBundle(
+        device: String,
+        game: String,
+        facts: String,
+        reason: String,
+        pack: File?,
+        workRoot: File?,
+        titleId: String,
+        dest: File,
+    ): File? {
+        val logs = mutableListOf<Pair<String, File>>()
+        if (pack != null) logs += logs(pack)
+        if (workRoot != null) logs += stageLogs(workRoot, titleId)
+        AppLog.logFile()?.takeIf { it.isFile && it.length() > 0 }
+            ?.let { logs += "app-log.txt" to it }
+        return LogBundle.failureBundle(device, facts, reason, logs, dest, shareName(game))
+    }
 }

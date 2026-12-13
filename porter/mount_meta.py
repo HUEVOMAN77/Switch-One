@@ -235,18 +235,20 @@ def _romfs_range(fs_header, section_size):
     hash_data = fs_header[8:8 + 0xF8]
     if hash_data[:4] != b'IVFC':
         raise MetaError('corrupt', 'the control section has no IVFC header')
+    # Layout real IVFC: num_levels cuenta el hash maestro como nivel 0, así
+    # que un RomFS real reporta 7 y trae 6 cabeceras de nivel en +0x10.
     max_layers = struct.unpack_from('<I', hash_data, 0xC)[0]
-    if not 1 <= max_layers <= 6:
+    if not 2 <= max_layers <= 7:
         raise MetaError('corrupt', f'IVFC with {max_layers} layers')
     levels = []
-    for i in range(max_layers):
+    for i in range(max_layers - 1):
         logical, size, _block_log = struct.unpack_from('<QQI', hash_data, 0x10 + i * 0x18)
         levels.append((logical, size))
     data_levels = [(o, s) for o, s in levels if s > 0]
     if not data_levels:
         raise MetaError('corrupt', 'IVFC without a data level')
     offset, size = data_levels[-1]
-    if offset + size > section_size:
+    if offset > section_size or size > section_size - offset:
         raise MetaError('corrupt', 'the IVFC data level runs past the section')
     return offset, size
 

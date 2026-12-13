@@ -233,6 +233,93 @@ class MountLaunchGuardTest {
     }
 
     @Test
+    fun `a valid classic backup is found even when the shared marker lies`() {
+        // El clásico válido: su env.txt nombra la extracción presente. El
+        // romfsAt que trae (marcador compartido reescrito por la
+        // preparación montada) apunta a una carpeta que ya no está: antes
+        // romfsMissing lo escondía y el guardián decía que no había
+        // respaldo teniéndolo en disco.
+        val romfs = tmp.newFolder("extraido")
+        val classic = tmp.newFolder("Wonder-data")
+        File(classic, "env.txt").writeText("DM_ROMFS=${romfs.absolutePath}\n")
+        val mounted = tmp.newFolder("WonderMontado-data")
+        val candidate = MountLaunchGuard.ClassicCandidate(
+            classic, "0100F2C0115B6000", "", "/ya/no/esta/RomFS",
+        )
+        val picked = MountLaunchGuard.pickClassicBackup(
+            listOf(candidate), "0100f2c0115b6000", mounted,
+        )
+        assertEquals(classic.absolutePath, picked?.pack?.absolutePath)
+        assertEquals(
+            romfs.absolutePath,
+            MountLaunchGuard.classicRomfsFolder(classic, "/ya/no/esta")?.absolutePath,
+        )
+    }
+
+    @Test
+    fun `a classic whose romfs was pruned is not a playable backup`() {
+        val classic = tmp.newFolder("Wonder-data")
+        File(classic, "env.txt").writeText("DM_ROMFS=/podado/RomFS\n")
+        val mounted = tmp.newFolder("WonderMontado-data")
+        assertNull(
+            MountLaunchGuard.pickClassicBackup(
+                listOf(
+                    MountLaunchGuard.ClassicCandidate(
+                        classic, "0100F2C0115B6000", "", "",
+                    )
+                ),
+                "0100F2C0115B6000", mounted,
+            )
+        )
+        // Ni el propio paquete montado ni otro juego cuentan como respaldo.
+        val romfs = tmp.newFolder("romfs-ok")
+        File(mounted, "env.txt").writeText("DM_ROMFS=${romfs.absolutePath}\n")
+        assertNull(
+            MountLaunchGuard.pickClassicBackup(
+                listOf(
+                    MountLaunchGuard.ClassicCandidate(
+                        mounted, "0100F2C0115B6000", "", "",
+                    ),
+                    MountLaunchGuard.ClassicCandidate(
+                        classic, "0100000000010000", "", romfs.absolutePath,
+                    ),
+                ),
+                "0100F2C0115B6000", mounted,
+            )
+        )
+    }
+
+    @Test
+    fun `the classic request from the blocked screen round trips once`() {
+        val dir = tmp.newFolder("nx2a")
+        assertNull(MountLaunchGuard.takeClassicRequest(dir))
+        assertTrue(
+            MountLaunchGuard.writeClassicRequest(
+                dir,
+                MountLaunchGuard.ClassicRequest(
+                    "0100F2C0115B6000", "Wonder", "/juegos/wonder.xci",
+                ),
+            )
+        )
+        val request = MountLaunchGuard.takeClassicRequest(dir)
+        assertEquals("0100F2C0115B6000", request?.titleId)
+        assertEquals("Wonder", request?.name)
+        assertEquals("/juegos/wonder.xci", request?.basePath)
+        // Consumido: no se reprepara en cada vuelta a la biblioteca.
+        assertNull(MountLaunchGuard.takeClassicRequest(dir))
+    }
+
+    @Test
+    fun `blocked text never claims there is no backup when there is one`() {
+        val withBackup = MountLaunchGuard.blockedText("mount: IVFC with 7 levels", true)
+        assertTrue(withBackup.contains("IVFC with 7 levels"))
+        assertTrue(withBackup.contains("paquete clásico"))
+        assertFalse(withBackup.contains("no hay paquete clásico de respaldo"))
+        val without = MountLaunchGuard.blockedText("mount: IVFC with 7 levels", false)
+        assertTrue(without.contains("no hay paquete clásico de respaldo"))
+    }
+
+    @Test
     fun `player texts are one clear Spanish line or message`() {
         assertTrue(MountLaunchGuard.classicFallbackText().contains("paquete clásico"))
         assertTrue(MountLaunchGuard.folderFallbackText().contains("carpeta extraída"))

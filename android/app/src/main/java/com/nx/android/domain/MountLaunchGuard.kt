@@ -196,6 +196,109 @@ object MountLaunchGuard {
     fun folderFallbackText(): String =
         "El montaje desde el archivo original falló: juego desde la carpeta extraída."
 
+    // ---- respaldo clásico: un paquete válido existente nunca invisible ----
+
+    /**
+     * Un paquete candidato a respaldo clásico, con lo que su manifiesto dice.
+     * [romfsAt] puede venir del marcador compartido por title ID
+     * (runtimes/<id>/build.json): tras preparar el montado ese marcador dice
+     * otra cosa (o nada) y NO describe a este paquete, así que la validez se
+     * decide con el propio paquete ([classicRomfsFolder]), no con ese dato.
+     */
+    data class ClassicCandidate(
+        val pack: File,
+        val titleId: String,
+        val romfsMount: String,
+        val romfsAt: String,
+    )
+
+    /**
+     * La carpeta RomFS desde la que este paquete clásico leería rom, o null
+     * si no está en disco: la de adentro del paquete (importado/PC), la que
+     * su propio env.txt nombra (DM_ROMFS, la extracción del workspace) o la
+     * que el manifiesto/marcador declara. Un paquete cuyo RomFS ya no está
+     * (la preparación montada podó la extracción) no es respaldo jugable:
+     * se ofrece preparar el clásico, no se lanza a un rom ausente.
+     */
+    fun classicRomfsFolder(pack: File, romfsAt: String = ""): File? {
+        val named = listOfNotNull(
+            File(pack, "RomFS"),
+            envValue(pack, "DM_ROMFS")?.let { File(it) },
+            romfsAt.takeIf { it.isNotBlank() }?.let { File(it) },
+            File(pack, "romfs"),
+        )
+        return named.firstOrNull { it.isDirectory }
+    }
+
+    /**
+     * El respaldo clásico de este juego entre [candidates], venga de donde
+     * venga (otro volumen, copia importada, la misma carpeta de paquetes):
+     * mismo title ID, clásico (sin romfs_mount), distinto del paquete
+     * montado actual y con su RomFS presente. El más nuevo gana. Antes esto
+     * solo miraba la lista ya deduplicada de la biblioteca y exigía
+     * !romfsMissing según el marcador compartido: un clásico válido
+     * importado (misma clave que el montado, fuera de la lista visible) o
+     * con el marcador reescrito por la preparación montada quedaba
+     * invisible y el guardián decía «no hay paquete clásico de respaldo»
+     * teniéndolo en disco.
+     */
+    fun pickClassicBackup(
+        candidates: List<ClassicCandidate>,
+        titleId: String,
+        currentPack: File,
+    ): ClassicCandidate? = candidates
+        .filter {
+            it.titleId.equals(titleId, ignoreCase = true) &&
+                it.romfsMount.isBlank() &&
+                it.pack.absolutePath != currentPack.absolutePath &&
+                it.pack.isDirectory &&
+                classicRomfsFolder(it.pack, it.romfsAt) != null
+        }
+        .maxByOrNull { it.pack.lastModified() }
+
+    // ---- pedido de preparar el clásico desde la pantalla de bloqueo ----
+
+    /** Pedido que :play deja en disco y la biblioteca recoge al volver. */
+    const val CLASSIC_REQUEST_FILE = "kyvren-clasico-pedido.txt"
+
+    /** Preparar el paquete clásico de este juego y jugar (pedido de :play). */
+    data class ClassicRequest(val titleId: String, val name: String, val basePath: String)
+
+    fun writeClassicRequest(dir: File, request: ClassicRequest): Boolean = runCatching {
+        dir.mkdirs()
+        File(dir, CLASSIC_REQUEST_FILE).writeText(
+            "${request.titleId}\n${request.name}\n${request.basePath}\n"
+        )
+        true
+    }.getOrDefault(false)
+
+    /** El pedido pendiente, o null; leerlo lo consume (una sola vez). */
+    fun takeClassicRequest(dir: File): ClassicRequest? {
+        val file = File(dir, CLASSIC_REQUEST_FILE)
+        if (!file.isFile) return null
+        val lines = runCatching { file.readLines() }.getOrNull()
+        runCatching { file.delete() }
+        if (lines == null || lines.size < 3) return null
+        val request = ClassicRequest(lines[0].trim(), lines[1].trim(), lines[2].trim())
+        return request.takeIf { it.basePath.isNotBlank() }
+    }
+
+    /**
+     * El mensaje de la pantalla de bloqueo de :play, que no conoce la
+     * biblioteca entera: nunca afirma «no hay respaldo» sin haberlo
+     * buscado. Con respaldo encontrado se ofrece jugar desde él; sin
+     * respaldo, preparar el clásico y jugar.
+     */
+    fun blockedText(reason: String, hasClassicBackup: Boolean): String =
+        if (hasClassicBackup) {
+            "No lancé el juego desde el archivo original: el montaje falla, " +
+                "así que entraría a pantalla negra. Motivo del lector: " +
+                "${reason.ifBlank { "sin motivo registrado" }}. " +
+                "Tu paquete clásico preparado sigue ahí: podés jugar desde él."
+        } else {
+            failureText(reason)
+        }
+
     /** El mensaje claro cuando no hay respaldo: qué pasó y qué se ofrece. */
     fun failureText(reason: String): String =
         "No lancé el juego: el montaje desde el archivo original falla y no hay " +

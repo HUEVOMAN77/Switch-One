@@ -75,14 +75,47 @@ object LogBundle {
         return pack(out, name, listOf("device.txt" to device, "game.txt" to game), files)
     }
 
+    /**
+     * The failure bundle: a visible failure ALWAYS produces a file to share.
+     * The device's and game's facts and the failure's own reason travel as
+     * texts, plus every log that exists (host log, run summary, stage logs,
+     * the app's log). Unlike [gameBundle] this never answers "nothing to
+     * share" for a pack without logs yet (a preparation that stopped before
+     * any run, Ori's rewrite): the reason and the stage logs are the log.
+     * Null only when the zip itself cannot be written.
+     */
+    fun failureBundle(
+        device: String,
+        game: String,
+        reason: String,
+        logs: List<Pair<String, File>>,
+        out: File,
+        name: String,
+    ): File? {
+        val files = logs
+            .filter { it.second.isFile && it.second.length() > 0 }
+            .distinctBy { it.first }
+            .map { Triple(it.first, it.second, MAIN_LIMIT) }
+        return pack(
+            out, name,
+            listOf(
+                "device.txt" to device,
+                "game.txt" to game,
+                "motivo.txt" to reason.ifBlank { "Sin motivo registrado.\n" },
+            ),
+            files,
+        )
+    }
+
     /** Writes the zip: the texts as they are, the files capped (a big one gives its tail) */
     private fun pack(out: File, name: String, texts: List<Pair<String, String>>, files: List<Triple<String, File, Long>>): File? {
         out.mkdirs()
         val zip = File(out, name)
         return try {
             ZipOutputStream(zip.outputStream().buffered()).use { zos ->
-                for ((n, t) in texts) putText(zos, n, t)
-                for ((n, f, limit) in files) put(zos, n, f, limit)
+                val seen = HashSet<String>()
+                for ((n, t) in texts) if (seen.add(n)) putText(zos, n, t)
+                for ((n, f, limit) in files) if (seen.add(n)) put(zos, n, f, limit)
             }
             zip
         } catch (e: Exception) {

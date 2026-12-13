@@ -128,6 +128,24 @@ class LogBundleTest {
     }
 
     @Test
+    fun aFailureBundleAlwaysProducesAFile() {
+        val out = tmp("out")
+        val zip = LogBundle.failureBundle(
+            "device: test\n", "game: Ori\n", "Se detuvo en: rewrite.\n",
+            emptyList(), out, "Ori-log.zip",
+        )
+        assertNotNull("even with no logs, the reason travels as a file", zip)
+        val entries = ZipFile(zip!!).use { z ->
+            z.entries().toList().associate {
+                it.name to z.getInputStream(it).readBytes().toString(Charsets.UTF_8)
+            }
+        }
+        assertTrue(entries["motivo.txt"]!!.contains("rewrite"))
+        assertTrue(entries.containsKey("device.txt"))
+        assertTrue(entries.containsKey("game.txt"))
+    }
+
+    @Test
     fun theMemorySnapshotIsTaken() {
         val mem = LogBundle.memoryText()   // no /proc here: it must not throw
         if (File("/proc/meminfo").isFile) assertTrue("the memory is in it: $mem", mem.contains("MemTotal"))

@@ -79,6 +79,8 @@ import com.nx.android.data.AppLocale
 import com.nx.android.data.AppLog
 import com.nx.android.data.AudioSessionFile
 import com.nx.android.data.GameLog
+import com.nx.android.data.LogBundle
+import com.nx.android.data.SaveShare
 import com.nx.android.data.Gamespec
 import com.nx.android.data.ModStore
 import com.nx.android.data.MotionSettings
@@ -163,6 +165,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         internal var preparePhase by mutableStateOf(PreparePhase.IDLE); private set
         internal var prepareStep by mutableStateOf("")       // what the prepare is doing right now (the porter's line)
         internal var prepareReason by mutableStateOf("")     // the failure's own reason (why the rebuild stopped)
+        // KYVREN: el bloqueo del guardián de montaje (motivo del lector y
+        // respaldo clásico encontrado, si hay): la pantalla de fallo ofrece
+        // jugar desde el clásico o preparar el clásico y compartir el
+        // registro, no solo Reintentar/Salir.
+        internal var mountBlockReason by mutableStateOf("")
+        internal var mountClassicBackup by mutableStateOf("")
         /** La generación Adreno leída por el auto-driver (0 = no se leyó); de proceso, como la preparación. */
         @Volatile internal var autoDriverGeneration: Int = 0
         @Volatile private var preparedHostPath = ""          // where the prepared host landed (READY)
@@ -443,12 +451,54 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                              color = Color.White, style = MaterialTheme.typography.bodyMedium,
                              textAlign = TextAlign.Center)
                         Spacer(Modifier.height(22.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(onClick = { startPrepare() }) {   // 重试：重新判断一次并再准备
-                                Text(stringResource(R.string.runtime_retry))
+                        if (mountBlockReason.isNotBlank()) {
+                            // Blindaje de montaje: salidas que actúan. Con
+                            // paquete clásico válido se juega desde él; sin
+                            // respaldo se pide prepararlo (la biblioteca lo
+                            // encola y auto-lanza al volver). El registro
+                            // se comparte de verdad (zip con logs y
+                            // run-summary), también desde acá.
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                if (mountClassicBackup.isNotBlank()) {
+                                    Button(onClick = { playClassicBackup() }) {
+                                        Text("Jugar desde el paquete clásico")
+                                    }
+                                } else {
+                                    Button(onClick = { prepareClassicAndPlay() }) {
+                                        Text("Preparar paquete clásico y jugar")
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Button(onClick = { shareFailureLog() }) {
+                                        Text("Compartir registro")
+                                    }
+                                    Button(onClick = { startPrepare() }) {
+                                        Text("Probar montado de nuevo")
+                                    }
+                                    Button(onClick = { endProcess() }) {
+                                        Text("Salir del juego")
+                                    }
+                                }
                             }
-                            Button(onClick = { endProcess() }) {
-                                Text(stringResource(R.string.drawer_exit))
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Button(onClick = { startPrepare() }) {   // 重试：重新判断一次并再准备
+                                        Text(stringResource(R.string.runtime_retry))
+                                    }
+                                    Button(onClick = { endProcess() }) {
+                                        Text(stringResource(R.string.drawer_exit))
+                                    }
+                                }
+                                Button(onClick = { shareFailureLog() }) {
+                                    Text("Compartir registro")
+                                }
                             }
                         }
                     }
@@ -467,6 +517,8 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         preparePhase = PreparePhase.RUNNING
         prepareStep = ""
         prepareReason = ""
+        mountBlockReason = ""
+        mountClassicBackup = ""
         prepareJob = prepareScope.launch {
             var outcome = prepareRuntime(File(pack))
             // Blindaje del Modo Montaje (KYVREN): con el runtime ya en su
@@ -478,7 +530,17 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             if (outcome.ok) {
                 val verdict = mountGuardVerdict(File(pack), outcome.hostPath)
                 if (verdict.blockedReason != null) {
-                    outcome = PrepareOutcome(reason = verdict.blockedReason)
+                    // La pantalla de bloqueo necesita el motivo y el
+                    // respaldo para ofrecer salidas que actúan; el texto
+                    // no afirma «no hay respaldo» sin haberlo buscado.
+                    mountBlockReason = verdict.blockedReason
+                    mountClassicBackup = verdict.classicBackup
+                    outcome = PrepareOutcome(
+                        reason = MountLaunchGuard.blockedText(
+                            verdict.blockedReason,
+                            verdict.classicBackup.isNotBlank(),
+                        )
+                    )
                 } else if (verdict.folderFallback) {
                     withContext(Dispatchers.Main) {
                         toast(MountLaunchGuard.folderFallbackText())
@@ -600,7 +662,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     // ---- 开跑：加载宿主 → 游戏进视图树 → Native.start（全部在主线程上，SurfaceView 最后进）----
 
     /** El veredicto de la comprobación previa: bloqueado con motivo, o arranca (quizá desde la carpeta). */
-    private data class MountVerdict(val blockedReason: String? = null, val folderFallback: Boolean = false)
+    private data class MountVerdict(
+        val blockedReason: String? = null,
+        val folderFallback: Boolean = false,
+        val classicBackup: String = "",
+    )
 
     /**
      * La comprobación previa del montaje, en la corrutina de preparación y
@@ -633,7 +699,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             verdict.startsWith("failed") -> {
                 MountLaunchGuard.recordFailure(pack, dumpList, keysPath, reason, host)
                 AppLog.line("[RED] mount pre-check failed for ${packTitleId.orEmpty()}: $reason")
-                MountVerdict(blockedReason = MountLaunchGuard.failureText(reason))
+                MountVerdict(
+                    blockedReason = reason.ifBlank {
+                        "el lector del host no pudo montar el archivo original"
+                    },
+                    classicBackup = classicBackupPack(pack)?.absolutePath.orEmpty(),
+                )
             }
             verdict.startsWith("fallback") -> {
                 // No montó, pero la carpeta extraída sirve rom: el juego
@@ -647,6 +718,136 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 MountVerdict()
             }
         }
+    }
+
+
+    /**
+     * El paquete clásico válido de este mismo juego en la carpeta de
+     * paquetes, si existe: mismo title ID, clásico y con su RomFS presente
+     * (la validez la decide el propio paquete, no el marcador compartido).
+     * Antes :play ni lo buscaba: el texto afirmaba «no hay paquete clásico
+     * de respaldo» y los únicos botones eran Reintentar/Salir, aunque el
+     * clásico válido estuviera en disco.
+     */
+    private fun classicBackupPack(current: File): File? {
+        val titleId = packTitleId ?: LibraryFileScanner.manifestTitleId(current)
+            ?: return null
+        val roots = listOfNotNull(paths.ports, current.parentFile)
+            .distinctBy { it.absolutePath }
+        val candidates = roots.flatMap { root ->
+            (root.listFiles() ?: emptyArray())
+                .filter { it.isDirectory && it.name.endsWith("-data") }
+                .mapNotNull { LibraryFileScanner.portFromPack(it, paths.runtimes) }
+        }.distinctBy { it.pack.absolutePath }
+        val picked = MountLaunchGuard.pickClassicBackup(
+            candidates.map {
+                MountLaunchGuard.ClassicCandidate(
+                    it.pack, it.titleId, it.romfsMount, it.romfsAt,
+                )
+            },
+            titleId,
+            current,
+        ) ?: return null
+        return picked.pack
+    }
+
+    /** Jugar desde el paquete clásico encontrado: se reprepara ese paquete. */
+    private fun playClassicBackup() {
+        val backup = mountClassicBackup.takeIf { it.isNotBlank() } ?: return
+        toast(MountLaunchGuard.classicFallbackText())
+        packPath = backup
+        mountBlockReason = ""
+        mountClassicBackup = ""
+        preparePhase = PreparePhase.IDLE
+        startPrepare()
+    }
+
+    /**
+     * Preparar el paquete clásico y jugar: el pedido queda en disco, se
+     * vuelve a la biblioteca y KYVREN lo encola al frente y auto-lanza al
+     * terminar. Actúa de verdad, no es solo el texto del aviso.
+     */
+    private fun prepareClassicAndPlay() {
+        val pack = packPath?.let { File(it) }
+        val base = pack?.let {
+            MountLaunchGuard.envValue(it, "DM_ROMFS_MOUNT")
+                ?.substringBefore(':')?.takeIf { path -> path.isNotBlank() }
+        }
+        if (base == null || !File(base).isFile) {
+            toast("No encuentro el archivo base del juego para preparar el paquete clásico")
+            return
+        }
+        val written = MountLaunchGuard.writeClassicRequest(
+            paths.nxHome,
+            MountLaunchGuard.ClassicRequest(
+                packTitleId.orEmpty(), packName, base,
+            ),
+        )
+        if (!written) {
+            toast("No pude dejar el pedido de preparar el paquete clásico")
+            return
+        }
+        toast("Preparo el paquete clásico y juego")
+        runCatching {
+            startActivity(
+                Intent().setClassName(packageName, "com.nx.android.MainActivity")
+                    .addFlags(
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+            )
+        }
+        endProcess()
+    }
+
+    /**
+     * Compartir el registro desde la pantalla de fallo: zip en la caché
+     * compartida con logs del paquete, run-summary, stage logs y motivo.
+     * Si el zip no se puede crear, el motivo va como texto y se avisa:
+     * nunca silencio.
+     */
+    private fun shareFailureLog() {
+        val pack = packPath?.let { File(it) }
+        val reason = prepareReason.ifBlank { mountBlockReason }
+        Thread {
+            val bundle = runCatching {
+                GameLog.failureBundle(
+                    LogBundle.deviceText(this),
+                    packName.ifBlank { "juego" },
+                    GameLog.facts(packName, packTitleId.orEmpty(), "", ""),
+                    "No se pudo lanzar. Motivo:\n$reason\n",
+                    pack,
+                    paths.work,
+                    packTitleId.orEmpty(),
+                    File(cacheDir, "shared-logs"),
+                )
+            }.getOrNull()
+            runOnUiThread {
+                val shared = bundle != null && runCatching {
+                    startActivity(
+                        SaveShare.chooser(this, bundle, "Compartir el registro")
+                    )
+                }.isSuccess
+                if (!shared) {
+                    toast("No pude crear el archivo del registro: comparto el motivo")
+                    runCatching {
+                        startActivity(
+                            Intent.createChooser(
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(
+                                        Intent.EXTRA_SUBJECT,
+                                        "Registro de $packName",
+                                    )
+                                    putExtra(Intent.EXTRA_TEXT, reason)
+                                },
+                                "Compartir el registro",
+                            )
+                        )
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun startGame(host: String) {

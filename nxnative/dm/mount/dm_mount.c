@@ -1026,19 +1026,45 @@ static int section_fs_range(dm_mount *m, layer_t *layer, int sec_idx, char *err,
     const uint8_t *hd = sec->fs_header + 8;   // hash_data
     if (sec->hash_type == 1) { sec->fs_off = 0; sec->fs_size = sec_size; return 0; }
     if (sec->hash_type == 3) {   // IVFC (RomFS)
+        // Real layout (hactool/LibHac ivfc_hdr_t): num_levels counts the
+        // master hash itself as level 0, so a real RomFS reports 7 and
+        // carries 6 level headers at +0x10 (0x18 each: logical offset,
+        // hash data size, block size log2, reserved); then 0x20 bytes of
+        // salt/reserved at +0xA0 and the master hash at +0xC0. The reader
+        // and the synthetic builder once shared an invented shape (levels
+        // = header count, master hash at +0xA0 over the whole first
+        // level), so every real RomFS -- Wonder's included -- was refused
+        // as "IVFC with 7 levels" before its hash was even checked.
         if (memcmp(hd, "IVFC", 4)) return fail(err, errn, EINVAL, "mount: the RomFS section has no IVFC header (wrong key?)");
         uint32_t levels = rd32(hd + 0xC);
-        if (levels < 1 || levels > 6) return fail(err, errn, EINVAL, "mount: IVFC with %u levels", levels);
+        if (levels < 3 || levels > 7) return fail(err, errn, EINVAL, "mount: IVFC with %u levels", levels);
+        if (rd32(hd + 8) != 0x20)
+            return fail(err, errn, EINVAL, "mount: IVFC master hash size %u", rd32(hd + 8));
         uint64_t first_off = 0, first_size = 0, last_off = 0, last_size = 0;
-        for (uint32_t i = 0; i < levels; i++) {
+        uint32_t first_block_log = 0;
+        int first_idx = -1, last_idx = -1;
+        for (uint32_t i = 0; i + 1 < levels; i++) {   // level headers: levels - 1
             uint64_t off = rd64(hd + 0x10 + i * 0x18), size = rd64(hd + 0x18 + i * 0x18);
             if (!size) continue;
-            if (off + size > sec_size) return fail(err, errn, EINVAL, "mount: an IVFC level runs past its section");
-            if (!first_size) { first_off = off; first_size = size; }
-            last_off = off; last_size = size;
+            if (off > sec_size || size > sec_size - off)
+                return fail(err, errn, EINVAL, "mount: an IVFC level runs past its section");
+            if (first_idx < 0) {
+                first_off = off; first_size = size; first_idx = (int)i;
+                first_block_log = rd32(hd + 0x20 + i * 0x18);
+            }
+            last_off = off; last_size = size; last_idx = (int)i;
         }
-        if (!last_size) return fail(err, errn, EINVAL, "mount: IVFC without a data level");
-        // master hash (at hash_data+0xA0) over the first level's hash data
+        if (last_idx < 0 || first_idx == last_idx)
+            return fail(err, errn, EINVAL, "mount: IVFC without a hash and a data level");
+        // The master hash covers the first hash level's first block
+        // (zero-padded when the level is shorter, as LibHac validates the
+        // superblock); by construction that level fits in one block, so a
+        // larger one is a damaged or crafted header, not a real RomFS.
+        if (first_block_log < 9 || first_block_log > 20)
+            return fail(err, errn, EINVAL, "mount: IVFC hash block size 2^%u", first_block_log);
+        uint64_t block = 1ull << first_block_log;
+        if (first_size > block)
+            return fail(err, errn, EINVAL, "mount: the first IVFC hash level is larger than its block");
         sha256_ctx sc; sha256_init(&sc);
         uint64_t at = first_off, left = first_size;
         while (left) {
@@ -1047,8 +1073,13 @@ static int section_fs_range(dm_mount *m, layer_t *layer, int sec_idx, char *err,
                 return fail(err, errn, EIO, "mount: reading the RomFS hash level failed");
             sha256_update(&sc, buf, take); at += take; left -= take;
         }
+        static const uint8_t zeros[65536] = {0};
+        for (left = block - first_size; left;) {
+            size_t take = left > sizeof zeros ? sizeof zeros : (size_t)left;
+            sha256_update(&sc, zeros, take); left -= take;
+        }
         uint8_t digest[32]; sha256_final(&sc, digest);
-        if (memcmp(digest, hd + 0xA0, 32))
+        if (memcmp(digest, hd + 0xC0, 32))
             return fail(err, errn, EINVAL, "mount: the RomFS section's master hash does not match (wrong key or a damaged dump)");
         sec->fs_off = last_off; sec->fs_size = last_size;
         return 0;
