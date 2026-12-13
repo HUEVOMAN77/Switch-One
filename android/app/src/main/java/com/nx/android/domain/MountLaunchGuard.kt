@@ -210,6 +210,8 @@ object MountLaunchGuard {
         val titleId: String,
         val romfsMount: String,
         val romfsAt: String,
+        /** Campo romfs_kvpk del manifiesto, si el porter lo escribió. */
+        val romfsKvpk: String = "",
     )
 
     /**
@@ -250,6 +252,11 @@ object MountLaunchGuard {
         .filter {
             it.titleId.equals(titleId, ignoreCase = true) &&
                 it.romfsMount.isBlank() &&
+                // Un comprimido no es respaldo clásico, aunque su carpeta
+                // extraída todavía exista: caer a él sería caer al mismo
+                // KVPK que acaba de fallar. La detección mira env/archivo,
+                // no solo el manifiesto.
+                KvpkLibrary.detect(it.pack, it.romfsKvpk).kind == KvpkLibrary.Kind.NONE &&
                 it.pack.absolutePath != currentPack.absolutePath &&
                 it.pack.isDirectory &&
                 classicRomfsFolder(it.pack, it.romfsAt) != null
@@ -261,13 +268,27 @@ object MountLaunchGuard {
     /** Pedido que :play deja en disco y la biblioteca recoge al volver. */
     const val CLASSIC_REQUEST_FILE = "kyvren-clasico-pedido.txt"
 
-    /** Preparar el paquete clásico de este juego y jugar (pedido de :play). */
-    data class ClassicRequest(val titleId: String, val name: String, val basePath: String)
+    /**
+     * Preparar el paquete clásico de este juego y jugar (pedido de :play).
+     * [basePath] puede venir vacío cuando el bloqueo fue de un paquete
+     * comprimido: :play no conoce el dump original (el env del KVPK no lo
+     * nombra) y la biblioteca lo resuelve por title ID desde su carpeta
+     * o su ruta guardada. [fromCompressed] distingue ese caso en el
+     * archivo (cuarta línea, opcional: un pedido viejo de tres líneas se
+     * lee como siempre).
+     */
+    data class ClassicRequest(
+        val titleId: String,
+        val name: String,
+        val basePath: String,
+        val fromCompressed: Boolean = false,
+    )
 
     fun writeClassicRequest(dir: File, request: ClassicRequest): Boolean = runCatching {
         dir.mkdirs()
         File(dir, CLASSIC_REQUEST_FILE).writeText(
-            "${request.titleId}\n${request.name}\n${request.basePath}\n"
+            "${request.titleId}\n${request.name}\n${request.basePath}\n" +
+                if (request.fromCompressed) "comprimido\n" else ""
         )
         true
     }.getOrDefault(false)
@@ -279,8 +300,12 @@ object MountLaunchGuard {
         val lines = runCatching { file.readLines() }.getOrNull()
         runCatching { file.delete() }
         if (lines == null || lines.size < 3) return null
-        val request = ClassicRequest(lines[0].trim(), lines[1].trim(), lines[2].trim())
-        return request.takeIf { it.basePath.isNotBlank() }
+        val request = ClassicRequest(
+            lines[0].trim(), lines[1].trim(), lines[2].trim(),
+            fromCompressed = lines.getOrNull(3)?.trim() == "comprimido",
+        )
+        // Sin base solo vale si la biblioteca puede resolverla por title ID.
+        return request.takeIf { it.basePath.isNotBlank() || it.titleId.isNotBlank() }
     }
 
     /**

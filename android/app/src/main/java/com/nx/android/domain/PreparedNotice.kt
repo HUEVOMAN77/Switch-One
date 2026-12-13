@@ -99,12 +99,37 @@ object PreparedNotice {
         return if (path.isEmpty()) null else File(path)
     }
 
+    /**
+     * El aviso de un paquete comprimido (KVPK) recién hecho: tamaño real
+     * del romfs.kvpk y, si se midió el clásico antes de convertir, los
+     * bytes recuperados exactos. El original ya no hace falta para jugar
+     * (el juego vive en el comprimido), igual que en el clásico.
+     */
+    fun compressedMessage(kvpkBytes: Long, classicBytesBefore: Long = 0): String {
+        val recovered = KvpkLibrary.recoveredBytes(classicBytesBefore, kvpkBytes)
+        return if (classicBytesBefore > 0 && recovered > 0) {
+            "Listo · comprimido: romfs.kvpk de ${formatBytes(kvpkBytes)} · " +
+                "recuperaste ${formatBytes(recovered)}. Tus guardados, módulos " +
+                "y shaders quedan como estaban."
+        } else {
+            "Listo · comprimido: romfs.kvpk de ${formatBytes(kvpkBytes)}. " +
+                "Tus guardados, módulos y shaders quedan como estaban."
+        }
+    }
+
     /** Bytes del paquete más su RomFS referenciado (sin doble conteo). */
     fun packBytes(pack: File): Long {
         var total = treeBytes(pack)
         val romfs = romfsAt(pack)
         if (romfs != null && romfs.isDirectory && !isInside(romfs, pack)) {
             total += treeBytes(romfs)
+        }
+        // Un comprimido puede vivir fuera del paquete (DM_ROMFS_KVPK con
+        // ruta absoluta): su tamaño real también es del juego.
+        val kvpk = KvpkLibrary.detect(pack)
+        val kvpkFile = kvpk.file
+        if (kvpk.ready && kvpkFile != null && !isInside(kvpkFile, pack)) {
+            total += kvpk.bytes
         }
         return total
     }

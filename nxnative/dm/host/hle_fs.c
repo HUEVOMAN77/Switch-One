@@ -149,8 +149,13 @@ static inline int zf_size(int dfd, const char *name, struct stat *st) { (void)df
 // fallback: if the dump does not open -- no keys, a BKTR update alone, a
 // stream NCZ, a damaged file -- rom reads the folder and the log says why;
 // with no folder either, rom reads answer not found and the log says that
-// too. DM_ROMFS_MOUNT unset is the classic route, untouched. A mods
-// overlay (DM_ROMFS_OVERLAY) still wins per file over the mount, and a
+// too. DM_ROMFS_MOUNT unset is the classic route, untouched.
+// DM_ROMFS_KVPK=<romfs.kvpk> (paquete comprimido propio) serves rom from
+// the compressed package through the same provider instead, winning over
+// a dump list when both are named; a package that does not open falls
+// back to the classic folder with the reason logged [RED], exactly as a
+// dump that does not mount. Neither env named is classic, untouched.
+// A mods overlay (DM_ROMFS_OVERLAY) still wins per file over the mount, and a
 // directory listing merges overlay and mount (overlay first), as it
 // merged overlay and folder before. The decision is taken once, at the
 // first rom cache query or mount, whichever the game asks first.
@@ -159,7 +164,7 @@ static inline int zf_size(int dfd, const char *name, struct stat *st) { (void)df
 static dm_rom_provider *g_rom_prov;
 static int g_rom_prov_tried;
 static const char *envdir(const char *var, const char *rel, char *buf, size_t n);   // below
-static dm_mount_file *g_mf[65536];        // fd -> mounted file (the fd itself is a /dev/null placeholder)
+static dm_rom_provider_file *g_mf[65536]; // fd -> provider file, mounted dump or KVPK (the fd itself is a /dev/null placeholder)
 static uint64_t g_mf_size[65536];
 static char *g_mf_path[65536];            // fd -> guest path, so a failed read names its file
 // Rom failure diagnostics (mounted dump and folder rom alike): a game
@@ -189,22 +194,30 @@ static int is_rom_guest_path(const char *path) {
 static dm_rom_provider *rom_provider_for(const char *fallback_dir) {
     if (g_rom_prov_tried) return g_rom_prov;
     g_rom_prov_tried = 1;
+    const char *kvpk = getenv("DM_ROMFS_KVPK");
     const char *dump = getenv("DM_ROMFS_MOUNT");
-    if (!dump || !*dump) return NULL;   // classic: no mount requested
+    int have_kvpk = kvpk && *kvpk;
+    if (!have_kvpk && (!dump || !*dump)) return NULL;   // classic: nothing named
+    const char *named = have_kvpk ? kvpk : dump;
+    const char *env_name = have_kvpk ? "DM_ROMFS_KVPK" : "DM_ROMFS_MOUNT";
     struct stat st;
     int fallback = fallback_dir && !stat(fallback_dir, &st) && S_ISDIR(st.st_mode);
     int state; char reason[512];
     g_rom_prov = dm_rom_provider_open(dump, NULL, fallback, &state, reason, sizeof reason);
     if (state == DM_ROM_MOUNTED) {
         char info[1024]; dm_rom_provider_info(g_rom_prov, info, sizeof info);
-        LOG("fs: rom mounted from the original dump %s -- %s; the extracted folder %s is only the fallback now",
-            dump, info, fallback_dir ? fallback_dir : "(none)");
+        if (have_kvpk)
+            LOG("fs: rom served from the KVPK package %s -- %s; the extracted folder %s is only the fallback now",
+                kvpk, info, fallback_dir ? fallback_dir : "(none)");
+        else
+            LOG("fs: rom mounted from the original dump %s -- %s; the extracted folder %s is only the fallback now",
+                dump, info, fallback_dir ? fallback_dir : "(none)");
     } else if (state == DM_ROM_FALLBACK)
-        LOG("[RED] fs: DM_ROMFS_MOUNT %s could not be mounted: %s -- rom falls back to the extracted folder %s",
-            dump, reason, fallback_dir);
+        LOG("[RED] fs: %s %s could not be opened: %s -- rom falls back to the extracted folder %s",
+            env_name, named, reason, fallback_dir);
     else
-        LOG("[RED] fs: DM_ROMFS_MOUNT %s could not be mounted: %s -- and there is no extracted RomFS folder at %s to fall back to: rom reads will answer not found",
-            dump, reason, fallback_dir ? fallback_dir : "(unset)");
+        LOG("[RED] fs: %s %s could not be opened: %s -- and there is no extracted RomFS folder at %s to fall back to: rom reads will answer not found",
+            env_name, named, reason, fallback_dir ? fallback_dir : "(unset)");
     return g_rom_prov;
 }
 
@@ -882,10 +895,10 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2); mou
         if (dm_rom_provider_stat(prov, rest, &e)) return mounted_err_res("path", path);   // missing first, as the folder path answers; the reader logged it
         if (mode & (MODE_WRITE | MODE_APPEND)) { LOG("fs write to a read-only mount: %s", path); return RES_FAIL; }
         if (e.is_dir) { rom_fail_log("open", path, "is a directory", 0, 0, -1, 0); return RES_PATH_NOT_FOUND; }   // as opening a directory on the folder
-        uint64_t size; dm_mount_file *mf = dm_rom_provider_open_file(prov, rest, &size);
+        uint64_t size; dm_rom_provider_file *mf = dm_rom_provider_open_file(prov, rest, &size);
         if (!mf) return mounted_err_res("open", path);
         int fd = open("/dev/null", O_RDONLY);   // the handle is an fd, as every file handle here; the bytes come from the mount
-        if (fd < 0 || fd >= (int)sizeof g_fmode) { if (fd >= 0) close(fd); dm_mount_file_close(mf); errno = EMFILE; return err_res("open", path); }
+        if (fd < 0 || fd >= (int)sizeof g_fmode) { if (fd >= 0) close(fd); dm_rom_provider_file_close(mf); errno = EMFILE; return err_res("open", path); }
         g_fmode[fd] = (uint8_t)mode; g_fsave[fd] = 0; g_mf[fd] = mf; g_mf_size[fd] = size;
         free(g_mf_path[fd]); g_mf_path[fd] = strdup(path); *out = (uint64_t)fd;
         fslog_init();
@@ -922,10 +935,11 @@ HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", "fsp-srv → pread(2)", 
 #if defined(__ANDROID__)
     if (g_mf[h & 0xffff]) {   // a mounted RomFS file (Modo Montaje): decrypted in user space, faults as a guest write does, like the packed file below
         if (off < 0) { errno = EINVAL; return err_res("mounted read", "fd"); }
-        ssize_t r = dm_mount_file_pread(g_mf[h & 0xffff], (uint64_t)off, buf, sz);
-        // A reader error or a short read before EOF is already logged
-        // by dm_mount_file_pread with the file's path and reason.
-        if (r < 0) return mounted_err_res("mounted read", g_mf_path[h & 0xffff] ?: "fd");
+        ssize_t r = dm_rom_provider_file_pread(g_mf[h & 0xffff], (uint64_t)off, buf, sz);
+        // A mount reader error is already logged by dm_mount_file_pread
+        // with the file's path and reason; a KVPK block failure carries
+        // its exact reason here (damaged package, never corrupt bytes).
+        if (r < 0) { int e = errno; const char *why = dm_rom_provider_file_error(g_mf[h & 0xffff]); if (!strncmp(why, "kvpk:", 5)) LOG("[RED] fs rom read failed: %s (%s)", g_mf_path[h & 0xffff] ?: "fd", why); errno = e; return mounted_err_res("mounted read", g_mf_path[h & 0xffff] ?: "fd"); }
         got = (size_t)r; sz = got;   // short only at the end of the file; the loop below does nothing more
     } else if (zon() && ZF(h)) {   // a packed RomFS file: decompressed in user space, so a page protected again meanwhile faults into the tracker's handler as any guest write does
         if (zf_read(ZF(h), (int)h, (uint64_t)off, buf, sz, &got)) { LOG("[RED] fs ReadFile: packed RomFS file fd %d at %#llx+%#zx could not be read or decompressed", (int)h, (long long)off, sz); errno = EIO; return err_res("packed read", "fd"); }
@@ -1013,7 +1027,7 @@ HLE_FORCE("_ZN2nn2fs9CloseFileENS0_10FileHandleE", "fsp-srv → close(2)", void,
     if (!h) return;   // the null handle after a failed open (see ReadFile): do not touch fd 0
     g_fmode[(int)h & 0xffff] = 0; g_fsave[(int)h & 0xffff] = 0; if (zon()) zf_close((int)h);
 #if defined(__ANDROID__)
-    if (g_mf[(int)h & 0xffff]) { dm_mount_file_close(g_mf[(int)h & 0xffff]); g_mf[(int)h & 0xffff] = NULL; g_mf_size[(int)h & 0xffff] = 0; free(g_mf_path[(int)h & 0xffff]); g_mf_path[(int)h & 0xffff] = NULL; }
+    if (g_mf[(int)h & 0xffff]) { dm_rom_provider_file_close(g_mf[(int)h & 0xffff]); g_mf[(int)h & 0xffff] = NULL; g_mf_size[(int)h & 0xffff] = 0; free(g_mf_path[(int)h & 0xffff]); g_mf_path[(int)h & 0xffff] = NULL; }
 #endif
     close((int)h); }
 HLE_FORCE("_ZN2nn2fs15GetFileOpenModeENS0_10FileHandleE", "fsp-srv; the open mode is recorded by the host", int, h_fs_GetFileOpenMode, uint64_t h) { return g_fmode[(int)h & 0xffff]; }

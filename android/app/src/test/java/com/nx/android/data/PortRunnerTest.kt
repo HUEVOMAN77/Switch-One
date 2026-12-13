@@ -187,4 +187,22 @@ class PortRunnerTest {
         assertFalse(classic.contains("--mount-keep-extracted"))
         assertFalse(args(-1).contains("--mount-keep-extracted"))
     }
+
+    /** Paquete comprimido (KVPK): el flag viaja solo, nunca con montaje */
+    @Test
+    fun `romfs kvpk travels only without a mount request`() {
+        val compressed = PortRunner.portArgs(
+            "/sdcard/game.nsp", "/keys/prod.keys", false, false, false, -1,
+            universal = true, romfsKvpk = true,
+        )
+        assertTrue(compressed.contains("--romfs-kvpk"))
+        assertFalse(compressed.contains("--mount-romfs"))
+        val mounted = PortRunner.portArgs(
+            "/sdcard/game.nsp", "/keys/prod.keys", false, false, false, -1,
+            universal = true, mountRomfs = "/sdcard/game.nsp", romfsKvpk = true,
+        )
+        assertTrue(mounted.contains("--mount-romfs"))
+        assertFalse(mounted.contains("--romfs-kvpk"))
+        assertFalse(args(-1).contains("--romfs-kvpk"))
+    }
 }

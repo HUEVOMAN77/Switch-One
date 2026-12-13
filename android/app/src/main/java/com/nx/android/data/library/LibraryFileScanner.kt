@@ -120,7 +120,11 @@ object LibraryFileScanner {
                       profileH = man.optString("profile_h"),
                       marker = marker,
                       universal = man.optBoolean("universal", false),
-                      romfsMount = man.optString("romfs_mount"))
+                      romfsMount = man.optString("romfs_mount"),
+                      // Paquete comprimido (KVPK): campo del manifiesto si
+                      // el porter lo escribe; sin él, KvpkLibrary detecta
+                      // por DM_ROMFS_KVPK en env.txt o romfs.kvpk adentro.
+                      romfsKvpk = man.optString("romfs_kvpk"))
     }
 
     /** the profile the pack carries (profile/<title id>/android.tsv), or null when it carries none */

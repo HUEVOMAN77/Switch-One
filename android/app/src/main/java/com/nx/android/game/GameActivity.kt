@@ -87,6 +87,7 @@ import com.nx.android.data.MotionSettings
 import com.nx.android.data.PrefsStore
 import com.nx.android.data.FpsCounterSettings
 import com.nx.android.data.TurboSettings
+import com.nx.android.domain.KvpkLibrary
 import com.nx.android.domain.MountLaunchGuard
 import com.nx.android.domain.TurboMode
 import com.nx.android.data.FpsPinSettings
@@ -171,6 +172,10 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         // registro, no solo Reintentar/Salir.
         internal var mountBlockReason by mutableStateOf("")
         internal var mountClassicBackup by mutableStateOf("")
+        // El bloqueo fue de un paquete comprimido (KVPK), no de un montaje:
+        // los botones de la pantalla de fallo lo nombran bien y el pedido
+        // de clásico viaja marcado (la biblioteca resuelve el dump).
+        internal var kvpkBlock by mutableStateOf(false)
         /** La generación Adreno leída por el auto-driver (0 = no se leyó); de proceso, como la preparación. */
         @Volatile internal var autoDriverGeneration: Int = 0
         @Volatile private var preparedHostPath = ""          // where the prepared host landed (READY)
@@ -476,7 +481,10 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         Text("Compartir registro")
                                     }
                                     Button(onClick = { startPrepare() }) {
-                                        Text("Probar montado de nuevo")
+                                        Text(
+                                            if (kvpkBlock) "Probar comprimido de nuevo"
+                                            else "Probar montado de nuevo"
+                                        )
                                     }
                                     Button(onClick = { endProcess() }) {
                                         Text("Salir del juego")
@@ -519,6 +527,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         prepareReason = ""
         mountBlockReason = ""
         mountClassicBackup = ""
+        kvpkBlock = false
         prepareJob = prepareScope.launch {
             var outcome = prepareRuntime(File(pack))
             // Blindaje del Modo Montaje (KYVREN): con el runtime ya en su
@@ -535,15 +544,29 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     // no afirma «no hay respaldo» sin haberlo buscado.
                     mountBlockReason = verdict.blockedReason
                     mountClassicBackup = verdict.classicBackup
+                    kvpkBlock = verdict.fromCompressed
                     outcome = PrepareOutcome(
-                        reason = MountLaunchGuard.blockedText(
-                            verdict.blockedReason,
-                            verdict.classicBackup.isNotBlank(),
-                        )
+                        reason = if (verdict.fromCompressed) {
+                            KvpkLibrary.blockedText(
+                                verdict.blockedReason,
+                                verdict.classicBackup.isNotBlank(),
+                            )
+                        } else {
+                            MountLaunchGuard.blockedText(
+                                verdict.blockedReason,
+                                verdict.classicBackup.isNotBlank(),
+                            )
+                        }
                     )
                 } else if (verdict.folderFallback) {
                     withContext(Dispatchers.Main) {
-                        toast(MountLaunchGuard.folderFallbackText())
+                        toast(
+                            if (verdict.fromCompressed) {
+                                KvpkLibrary.folderFallbackText()
+                            } else {
+                                MountLaunchGuard.folderFallbackText()
+                            }
+                        )
                     }
                 }
             }
@@ -666,6 +689,8 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         val blockedReason: String? = null,
         val folderFallback: Boolean = false,
         val classicBackup: String = "",
+        /** El veredicto es del paquete comprimido (KVPK), no de un montaje. */
+        val fromCompressed: Boolean = false,
     )
 
     /**
@@ -681,6 +706,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
      * compartido no se mueve.
      */
     private fun mountGuardVerdict(pack: File, host: String): MountVerdict {
+        // Paquete comprimido (KVPK): se valida antes que el montaje. Un
+        // paquete es comprimido o montado o clásico; si el env trae
+        // DM_ROMFS_KVPK, ese es el rom que el host va a servir.
+        val kvpk = KvpkLibrary.detect(pack)
+        if (kvpk.compressed) return kvpkGuardVerdict(pack, host, kvpk)
         val dumpList = MountLaunchGuard.envValue(pack, "DM_ROMFS_MOUNT")
             ?: return MountVerdict()
         val keysPath = MountLaunchGuard.envValue(pack, "DM_MOUNT_KEYS")
@@ -722,6 +752,89 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
 
 
     /**
+     * La comprobación previa del paquete comprimido, antes de
+     * [Native.start]: el mismo gancho JNI del montaje
+     * (`Native.mountCheck`, el provider del host extendido a
+     * DM_ROMFS_KVPK por el frente host), con la ruta absoluta del
+     * romfs.kvpk como primer argumento, sin claves (el comprimido no se
+     * descifra con prod.keys) y la carpeta extraída como respaldo. El
+     * protocolo de respuesta es el del montaje: "" leyó bien,
+     * "fallback\n<motivo>" no leyó pero la carpeta sirve, "failed\n<motivo>"
+     * no leyó y no hay respaldo. CONTRATO CON EL FRENTE HOST: mountCheck
+     * debe aceptar esa ruta .kvpk y responder así; si un runtime viejo no
+     * tiene el gancho o no sabe leer KVPK, acá se bloquea con el motivo y
+     * salidas (clásico de respaldo, volver a clásico, compartir registro)
+     * en vez de lanzar a pantalla negra, porque ese host tampoco serviría
+     * el comprimido al jugar. Un KVPK roto en disco (ausente/vacío) ni
+     * llega al JNI: el motivo ya es exacto.
+     */
+    private fun kvpkGuardVerdict(
+        pack: File,
+        host: String,
+        info: KvpkLibrary.Info,
+    ): MountVerdict {
+        val file = info.file
+        if (info.broken || file == null) {
+            val reason = info.reason
+                ?: "el paquete declara un RomFS comprimido que no está en disco"
+            if (file != null) KvpkLibrary.recordFailure(pack, file, host, reason)
+            AppLog.line("[RED] kvpk pre-check broken for ${packTitleId.orEmpty()}: $reason")
+            return MountVerdict(
+                blockedReason = reason,
+                classicBackup = classicBackupPack(pack)?.absolutePath.orEmpty(),
+                fromCompressed = true,
+            )
+        }
+        if (KvpkLibrary.okMatches(pack, file, host)) {
+            return MountVerdict(fromCompressed = true)
+        }
+        val verdict = runCatching {
+            System.load(host)
+            val fallbackDir = MountLaunchGuard.envValue(pack, "DM_ROMFS")
+                ?: File(pack, "romfs").absolutePath
+            Native.mountCheck(file.absolutePath, "", fallbackDir)
+        }.getOrElse {
+            val reason = "esta versión del motor no sabe leer el paquete " +
+                "comprimido (romfs.kvpk): actualizá KYVREN o volvé al " +
+                "paquete clásico"
+            AppLog.line("[RED] kvpk pre-check unavailable in this runtime: ${it.message}")
+            KvpkLibrary.recordFailure(pack, file, host, reason)
+            return MountVerdict(
+                blockedReason = reason,
+                classicBackup = classicBackupPack(pack)?.absolutePath.orEmpty(),
+                fromCompressed = true,
+            )
+        }
+        val reason = verdict.substringAfter('\n', "").trim()
+        return when {
+            verdict.startsWith("failed") -> {
+                KvpkLibrary.recordFailure(pack, file, host, reason)
+                AppLog.line(
+                    "[RED] kvpk pre-check failed for ${packTitleId.orEmpty()}: $reason"
+                )
+                MountVerdict(
+                    blockedReason = reason.ifBlank {
+                        "el lector del host no pudo leer el paquete comprimido"
+                    },
+                    classicBackup = classicBackupPack(pack)?.absolutePath.orEmpty(),
+                    fromCompressed = true,
+                )
+            }
+            verdict.startsWith("fallback") -> {
+                // No leyó el comprimido, pero la carpeta extraída sirve
+                // rom: el juego corre y se avisa en una línea. El fallo
+                // queda registrado por si esa carpeta desaparece después.
+                KvpkLibrary.recordFailure(pack, file, host, reason)
+                MountVerdict(folderFallback = true, fromCompressed = true)
+            }
+            else -> {
+                KvpkLibrary.recordOk(pack, file, host)
+                MountVerdict(fromCompressed = true)
+            }
+        }
+    }
+
+    /**
      * El paquete clásico válido de este mismo juego en la carpeta de
      * paquetes, si existe: mismo title ID, clásico y con su RomFS presente
      * (la validez la decide el propio paquete, no el marcador compartido).
@@ -742,7 +855,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         val picked = MountLaunchGuard.pickClassicBackup(
             candidates.map {
                 MountLaunchGuard.ClassicCandidate(
-                    it.pack, it.titleId, it.romfsMount, it.romfsAt,
+                    it.pack, it.titleId, it.romfsMount, it.romfsAt, it.romfsKvpk,
                 )
             },
             titleId,
@@ -754,10 +867,14 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     /** Jugar desde el paquete clásico encontrado: se reprepara ese paquete. */
     private fun playClassicBackup() {
         val backup = mountClassicBackup.takeIf { it.isNotBlank() } ?: return
-        toast(MountLaunchGuard.classicFallbackText())
+        toast(
+            if (kvpkBlock) KvpkLibrary.classicFallbackText()
+            else MountLaunchGuard.classicFallbackText()
+        )
         packPath = backup
         mountBlockReason = ""
         mountClassicBackup = ""
+        kvpkBlock = false
         preparePhase = PreparePhase.IDLE
         startPrepare()
     }
@@ -773,14 +890,21 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             MountLaunchGuard.envValue(it, "DM_ROMFS_MOUNT")
                 ?.substringBefore(':')?.takeIf { path -> path.isNotBlank() }
         }
-        if (base == null || !File(base).isFile) {
+        // Bloqueo de un comprimido: :play no conoce el dump original (el
+        // env del KVPK no lo nombra). El pedido viaja marcado y sin base;
+        // la biblioteca lo resuelve por title ID desde su carpeta o su
+        // ruta guardada, y si no lo encuentra lo dice ahí.
+        val fromCompressed = kvpkBlock
+        if (!fromCompressed && (base == null || !File(base).isFile)) {
             toast("No encuentro el archivo base del juego para preparar el paquete clásico")
             return
         }
         val written = MountLaunchGuard.writeClassicRequest(
             paths.nxHome,
             MountLaunchGuard.ClassicRequest(
-                packTitleId.orEmpty(), packName, base,
+                packTitleId.orEmpty(), packName,
+                base?.takeIf { File(it).isFile }.orEmpty(),
+                fromCompressed = fromCompressed,
             ),
         )
         if (!written) {

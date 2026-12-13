@@ -21,6 +21,7 @@
 #include <android/native_window_jni.h>
 #include <android/log.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -84,6 +85,9 @@ Java_com_nx_android_game_Native_start(JNIEnv *E, jclass c, jstring pack, jstring
 // whether this pack's mount will open, with the host's own reader -- the
 // same dm_rom_provider_open hle_fs.c runs at the first rom access, over
 // the same dump list, keys and fallback folder the pack's env.txt names.
+// A KVPK pack (DM_ROMFS_KVPK in the env) is covered the same way: the
+// provider opens the package, so a damaged romfs.kvpk answers
+// fallback/failed with its reason instead of a black screen.
 // No second reader and no game started: the provider is opened, the
 // verdict is returned, and it is closed again. "" = mounted (or nothing
 // to mount); "fallback\n<reason>" = the dump did not open but the
@@ -99,7 +103,14 @@ Java_com_nx_android_game_Native_mountCheck(JNIEnv *E, jclass c, jstring dump_lis
     const char *keys = keys_path ? (*E)->GetStringUTFChars(E, keys_path, NULL) : NULL;
     const char *fallback = fallback_dir ? (*E)->GetStringUTFChars(E, fallback_dir, NULL) : NULL;
     char out[600] = "";
-    if (dump && *dump) {
+    // The app's KVPK guard passes the romfs.kvpk path itself as the first
+    // argument (no keys): name it in the env the provider reads, so the
+    // check opens the compressed package and not a dump list.
+    size_t dump_len = dump ? strlen(dump) : 0;
+    if (dump_len > 5 && !strcmp(dump + dump_len - 5, ".kvpk"))
+        setenv("DM_ROMFS_KVPK", dump, 1);
+    const char *kvpk = getenv("DM_ROMFS_KVPK");
+    if ((dump && *dump) || (kvpk && *kvpk)) {
         struct stat st;
         int have_fallback = fallback && *fallback && !stat(fallback, &st) && S_ISDIR(st.st_mode);
         int state = DM_ROM_CLASSIC; char reason[512] = "";

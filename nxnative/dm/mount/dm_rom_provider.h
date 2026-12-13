@@ -8,6 +8,15 @@
 // dumps (tests/test_mount.py); hle_fs.c only maps these answers onto the
 // nn::fs results and handles it already has.
 //
+// The same provider also serves the KVPK compressed package
+// (dm_kvpk.h): when DM_ROMFS_KVPK names a romfs.kvpk, rom comes from the
+// package instead of a dump list, with the same semantics, the same
+// fallback to the classic folder when it does not open, and the same
+// failure state when there is no folder either -- so the JNI pre-check
+// (dm_rom_provider_open) covers a damaged package exactly as it covers a
+// damaged dump. DM_ROMFS_KVPK unset and no dump named is the classic
+// route, untouched. A KVPK carries no DLC: aoc answers as classic.
+//
 // Guest paths here are the part after the mount name ("rom:/data/x" arrives
 // as "/data/x"); names match exactly, "." and ".." walk the RomFS tree as
 // the real filesystem's do, and going above the root is ENOENT -- the same
@@ -19,15 +28,17 @@
 #include "dm_mount.h"
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 typedef struct dm_rom_provider dm_rom_provider;
+typedef struct dm_rom_provider_file dm_rom_provider_file;
 
 // What opening the provider decided; hle_fs.c logs it and serves accordingly.
 enum {
-    DM_ROM_CLASSIC = 0,   // no dump named: the folder serves, as always
-    DM_ROM_MOUNTED = 1,   // the dump opened: its RomFS index serves `rom`
-    DM_ROM_FALLBACK = 2,  // the dump did not open; the folder serves, reason said
-    DM_ROM_FAILED = 3,    // the dump did not open and there is no folder either
+    DM_ROM_CLASSIC = 0,   // no dump or package named: the folder serves, as always
+    DM_ROM_MOUNTED = 1,   // the dump or KVPK opened: it serves `rom`
+    DM_ROM_FALLBACK = 2,  // it did not open; the folder serves, reason said
+    DM_ROM_FAILED = 3,    // it did not open and there is no folder either
 };
 
 // Open the provider for a dump path list (NULL/empty = classic, no mount
@@ -58,10 +69,15 @@ int dm_rom_provider_stat(dm_rom_provider *p, const char *rest, dm_mount_entry *o
 int dm_rom_provider_list(dm_rom_provider *p, const char *rest,
                          int (*cb)(void *ctx, const char *name, int is_dir, uint64_t size),
                          void *ctx);
-// A file for range reads (dm_mount_file_pread, thread-safe). NULL with
-// errno: ENOENT missing, EISDIR the path is a directory.
-dm_mount_file *dm_rom_provider_open_file(dm_rom_provider *p, const char *rest,
-                                         uint64_t *size_out);
+// A file for range reads, whichever backend serves rom (the mounted
+// dump or the KVPK package); thread-safe, short only at end of file.
+// NULL with errno: ENOENT missing, EISDIR the path is a directory. A
+// failed read's exact reason is dm_rom_provider_file_error's.
+dm_rom_provider_file *dm_rom_provider_open_file(dm_rom_provider *p, const char *rest,
+                                                uint64_t *size_out);
+ssize_t dm_rom_provider_file_pread(dm_rom_provider_file *f, uint64_t off, void *buf, size_t n);
+void dm_rom_provider_file_close(dm_rom_provider_file *f);
+const char *dm_rom_provider_file_error(const dm_rom_provider_file *f);
 // The errno a write to this path answers: EEXIST for a create over an
 // existing entry, EROFS for every other write. Never 0.
 int dm_rom_provider_write_errno(dm_rom_provider *p, const char *rest, int create);

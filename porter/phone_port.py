@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from porter import pipeline
-from porter import auto_profile, config, datapack, driver_rules, dumps, fps_auto, fpslocker, install, memory, mount_cache, paths, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal, universal_learn
+from porter import auto_profile, config, datapack, driver_rules, dumps, fps_auto, fpslocker, install, kvpk_pack, memory, mount_cache, paths, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal, universal_learn
 from porter.pipeline import *   # deliberate: pipeline.py stays identical to upstream, so the fork imports it wholesale; the app mode's own constants shadow theirs below
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
@@ -253,6 +253,7 @@ class Options(pipeline.Options):
     romfs_zstd: bool = None            # pack the RomFS with zstd (porter/romfs_pack.py): None = the route's default (on for the universal route, the profile's android.tsv romfs row otherwise); True/False is the player's explicit choice and always wins
     mount_romfs: str = ''              # Modo Montaje Fases 4-6: the original base dump the host mounts rom from (DM_ROMFS_MOUNT + DM_MOUNT_KEYS in the pack's env.txt; Fase 6 adds the newest update and the DLC dumps of the same family to that list, the update's BKTR overlay over the base and DLC by aoc index); '' = the classic extracted folder. The first preparation still extracts once (modules, shaders, game.cfg come from it), then the extracted RomFS (and the extracted DLC, when mounted) is pruned and only the modules stay in cache (porter/mount_cache.py): no zstd RomFS copy, no RomFS in the pack, no extracted fallback folder
     mount_keep_extracted: bool = False # Modo Montaje polish: with mount_romfs, keep the extracted RomFS + zstd copy as the visible classic fallback (DM_ROMFS in env.txt) instead of pruning at pack time; the app offers deleting it only after the mount is verified in play (the host mount check's OK marker) and the player taps delete. Converting a prepared classic pack must not destroy the only working copy before the host reader has proven it mounts. Mounted DLC still prunes (read from its dumps)
+    romfs_kvpk: bool = False           # paquete comprimido propio KVPK (porter/kvpk_pack.py, docs/PAQUETE_COMPRIMIDO.md): tras la preparación clásica, el RomFS extraído se empaqueta en romfs.kvpk dentro de la carpeta del paquete, se verifica byte a byte contra el original y solo con ese OK se poda la extracción (y su copia romfs_zstd); env.txt lleva DM_ROMFS_KVPK=<ruta> y nunca DM_ROMFS_MOUNT (si también se pidió montaje, KVPK gana: el montaje desde el dump falló 5 veces en real y se abandona como ahorro). Sin zstd, sin RomFS o si empaquetar/verificar falla, el paquete clásico queda intacto y el motivo se dice. Guardados, módulos, shaders y DLC no se tocan
     fps_auto: bool = None              # Sistema Dual Fase 1: the automatic FPSLocker lift on the universal route (porter/fps_auto.py): None = automatic there, True = the player asked, False = the player said no and it always wins; the pack's own fps_target=0/30 also wins over the automatic choice
     universal_learn: bool = None       # Sistema Dual Fase 2: learn from a tested profile on the universal route (porter/universal_learn.py): None = on when a profile for this title+build exists, False = the player said no and it always wins (universal_learn=0 in the pack's settings.txt says the same per game)
     universal: bool = False            # the universal layer: no profile, no porting stage -- the survey's deductions go into the pack's game.cfg, the host is the one universal libdmhost.so (build.py --universal), and the shaders are discovered in the game's own files and translated into the pack's bundle with no profile table (Fase 3; shaders() below). A profile in the repository is ignored on purpose: this path proves the game loads without it
@@ -592,7 +593,9 @@ class PhonePort(pipeline.Port):
         and the 60 fps rows need fps_unlock()."""
         rows = list(self.ap.env)
         mount_dumps, _ = mount_request(getattr(self.o, 'mount_romfs', ''), getattr(self, 'fam', {}))
-        if mount_dumps: rows += [f'DM_ROMFS_MOUNT={mount_env_value(mount_dumps)}', f'DM_MOUNT_KEYS={self.o.keys}']   # Modo Montaje: checked early like every other env row
+        if getattr(self.o, 'romfs_kvpk', False):
+            rows.append(f'DM_ROMFS_KVPK={self.data_dir() / "romfs.kvpk"}')   # KVPK: checked early like every other env row; and no DM_ROMFS_MOUNT beside it (KVPK wins over mount)
+        elif mount_dumps: rows += [f'DM_ROMFS_MOUNT={mount_env_value(mount_dumps)}', f'DM_MOUNT_KEYS={self.o.keys}']   # Modo Montaje: checked early like every other env row
         if getattr(self.o, 'universal', False): rows += self.universal_env()   # Fase 4 movie fast path + Fase 5 exception/recovery rows
         rows += getattr(self, 'fps_env', [])
         if self.o.texture_transcode and getattr(self, 'gl', None) is False: rows.append('DM_VK_TEX_TRANSCODE=1')
@@ -1784,8 +1787,39 @@ class PhonePort(pipeline.Port):
         files = {**self.fps_files, **font_files}
         host = icon = None; drivers = []
         romfs, romfs_at, zenv = self.game / 'RomFS', None, []
-        mount_dumps, mount_why = mount_request(getattr(self.o, 'mount_romfs', ''), self.fam)
-        if getattr(self.o, 'mount_romfs', '') and not mount_dumps:
+        # KVPK (docs/PAQUETE_COMPRIMIDO.md): el RomFS de la preparación clásica que ya funciona se empaqueta
+        # y se verifica ANTES de armar el paquete, en un archivo de paso junto a él; recién con el paquete
+        # armado entra como romfs.kvpk en su carpeta (env.txt ya lo nombra) y solo entonces se poda la
+        # extracción. Si algo falla, el paquete que se arma es el clásico y la extracción queda intacta.
+        kvpk_env, kvpk_staged, kvpk_final, kvpk_no_zstd = [], None, dst / 'romfs.kvpk', False
+        if getattr(self.o, 'romfs_kvpk', False):
+            if getattr(self.o, 'mount_romfs', ''):
+                say('KVPK: --romfs-kvpk wins over --mount-romfs, the dump is not mounted and env.txt carries no DM_ROMFS_MOUNT')
+            if not romfs.is_dir():
+                say('[RED] KVPK: this game has no extracted RomFS folder to pack; the pack is the classic one')
+            elif not romfs_pack.zstd_mod():
+                kvpk_no_zstd = True
+                say(f'[RED] KVPK: Python {sys.version_info[0]}.{sys.version_info[1]} has no compression.zstd (3.14+) and no backports.zstd (pip install backports.zstd); '
+                    'the pack is the classic one and the extracted RomFS stays intact')
+            else:
+                staged = dst.with_name(dst.name + '.romfs.kvpk')
+                try:
+                    PROG.set(step='packing the RomFS (KVPK)', done=0, total=1, unit='B')
+                    stats = kvpk_pack.pack_tree(romfs, staged, self.o.jobs,
+                                                progress=lambda d, t: PROG.set(step='packing the RomFS (KVPK)', done=d, total=t, unit='B'))
+                    PROG.set(step='verifying the KVPK package', done=0, total=1, unit='B')
+                    kvpk_pack.verify(staged, romfs)
+                except Exception as e:
+                    say(f'[RED] KVPK: packing or verifying the RomFS failed ({type(e).__name__}: {e}); '
+                        'the pack is the classic one and the extracted RomFS stays intact')
+                    staged.unlink(missing_ok=True)
+                else:
+                    kvpk_staged, kvpk_env = staged, [f'DM_ROMFS_KVPK={kvpk_final}']
+                    say(f'KVPK: RomFS packed and verified byte for byte, {stats["files"]:,} files, '
+                        f'{stats["raw"] / 2**30:.1f} GB -> {stats["packed"] / 2**30:.1f} GB in romfs.kvpk; '
+                        'the extracted RomFS is pruned once the pack is made')
+        mount_dumps, mount_why = (None, '') if getattr(self.o, 'romfs_kvpk', False) else mount_request(getattr(self.o, 'mount_romfs', ''), self.fam)
+        if getattr(self.o, 'mount_romfs', '') and not mount_dumps and not getattr(self.o, 'romfs_kvpk', False):
             say(f'[RED] Modo Montaje: rom will not be mounted: {mount_why}; the pack is the classic one (the extracted RomFS folder serves rom)')
         mount_cache_mode = bool(mount_dumps and self.o.app and self.o.universal)
         # Fase 6: DLC dumps in the mount list serve their aoc index from the
@@ -1805,7 +1839,7 @@ class PhonePort(pipeline.Port):
                    'so do not delete or move the original dumps'))
             if aoc_mounted:
                 say(f'Modo Montaje: DLC {aoc_mounted} will be read from the original dumps too; the extracted aoc folder is pruned with the RomFS')
-        if not mount_dumps and romfs_pack.wanted(getattr(self.o, 'romfs_zstd', None), getattr(self.o, 'universal', False), getattr(self.ap, 'romfs_zstd', False)) and romfs.is_dir():   # packed copies of the files that compress, made once into the build folder; the rest stay links to the extraction (mount mode Fase 1: the universal route packs by default, --no-romfs-zstd turns it off)
+        if not mount_dumps and not kvpk_staged and not kvpk_no_zstd and romfs_pack.wanted(getattr(self.o, 'romfs_zstd', None), getattr(self.o, 'universal', False), getattr(self.ap, 'romfs_zstd', False)) and romfs.is_dir():   # packed copies of the files that compress, made once into the build folder; the rest stay links to the extraction (mount mode Fase 1: the universal route packs by default, --no-romfs-zstd turns it off)
             PROG.set(step='compressing the RomFS', done=0, total=1, unit='B')
             nf, npk, raw, out = romfs_pack.pack_tree(romfs, self.aw / 'romfs_zstd' / self.pkg_ver, self.o.jobs, progress=lambda d, t: PROG.set(step='compressing the RomFS', done=d, total=t, unit='B'))
             say(f'RomFS compressed: {npk:,} of {nf:,} files packed, {raw / 2**30:.1f} GB -> {out / 2**30:.1f} GB on the device')
@@ -1815,11 +1849,13 @@ class PhonePort(pipeline.Port):
             # The pack's env.txt says where the host reads it from, and the manifest says the same, so the app knows the pack needs that folder.
             # A game without a RomFS (an OpenGL ES one) has none to point at: the pack keeps no RomFS, as before.
             # With the RomFS compressed (android.tsv romfs zstd) it points at the packed folder in the build workspace, which is where the packer wrote it.
-            if mount_cache_mode and getattr(self.o, 'mount_keep_extracted', False) and romfs.is_dir():
+            if kvpk_staged:
+                romfs_at, romfs = None, None   # KVPK: rom is read from romfs.kvpk (DM_ROMFS_KVPK), no RomFS folder in or beside the pack
+            elif mount_cache_mode and getattr(self.o, 'mount_keep_extracted', False) and romfs.is_dir():
                 romfs_at, romfs = str(romfs), None   # polish: DM_ROMFS names the kept classic fallback; the mount is preferred, this folder only serves if mounting fails
             elif mount_cache_mode:
                 romfs_at, romfs = None, None   # Fase 5: no DM_ROMFS fallback row; the extracted RomFS is pruned below
-            elif romfs.is_dir():
+            elif romfs is not None and romfs.is_dir():
                 romfs_at, romfs = str(romfs), None
             # The runtime does not go into the pack when the app gave a runtimes folder (NX2A_RUNTIMES):
             # the host and the loader's hooks go to the app's private folder instead, one folder per title
@@ -1867,6 +1903,7 @@ class PhonePort(pipeline.Port):
             if src := self.icon_png(): icon = 'icon.png'; files[icon] = src
             for d in self.drivers(): files[f'drivers/{d.name}'] = d
             if self.drivers(): drivers = sorted({f'drivers/{d.name}' for d in self.drivers()})
+        if kvpk_staged: romfs = None   # KVPK outside the app mode too: the pack carries romfs.kvpk, not the RomFS tree
         game_cfg = None
         if self.o.universal:
             # The deductions, refined by the rewrite (provisional_prep / refine_after_rewrite updated the scratch profile),
@@ -1883,7 +1920,7 @@ class PhonePort(pipeline.Port):
                              romfs_mount=mount_env_value(mount_dumps) if mount_dumps else None, mount_keys=str(self.o.keys) if mount_dumps else None,
                              aoc_mounted=aoc_mounted,
                              game_cfg=game_cfg,
-                             aoc=None if aoc_mounted else self.aoc, sysdata=self.sysdata, language=self.lang, languages=getattr(self, 'languages', ()), package=self.package, env=(self.universal_env() if self.o.universal else []) + self.fps_env + font_env + zenv + self.texture_env() + (['DM_VK_MT_REPLAY=1'] if self.o.mt_replay else [])                             + (['DM_MENU_BUTTON=0'] if self.o.no_menu_button else [])
+                             aoc=None if aoc_mounted else self.aoc, sysdata=self.sysdata, language=self.lang, languages=getattr(self, 'languages', ()), package=self.package, env=(self.universal_env() if self.o.universal else []) + self.fps_env + font_env + zenv + kvpk_env + self.texture_env() + (['DM_VK_MT_REPLAY=1'] if self.o.mt_replay else [])                             + (['DM_MENU_BUTTON=0'] if self.o.no_menu_button else [])
                              + ([f'DM_VK_DRIVER={driver_lib_name(self.o.vulkan_driver)}'] if self.o.vulkan_driver else [])
                              + ([self.driver_auto] if getattr(self, 'driver_auto', None) else []),   # Sistema Dual Fase 1: the auto-driver request; the app acts on it, a manual driver row wins
                              settings={**(TOUCH_SETTINGS if self.o.touch else {}),
@@ -1896,6 +1933,31 @@ class PhonePort(pipeline.Port):
                              pack_base=str(dst) if self.o.app else None,   # the app's mode: the pack lives in the app's own folder, not in the app's files folder
                              progress=lambda what, done, total: PROG.set(step=f'linking {what}', done=done, total=total, unit='B'))
         self.data_path = dst; self.result['data'] = str(dst)
+        if kvpk_staged:
+            # el paquete está entero y env.txt ya nombra romfs.kvpk: el archivo verificado entra en su
+            # carpeta y recién ahora se poda la extracción y su copia romfs_zstd (nunca el DLC, los
+            # guardados, los módulos ni los shaders: prune_extracted_romfs sin prune_aoc)
+            os.replace(kvpk_staged, kvpk_final)
+            self.result['romfs_kvpk'] = str(kvpk_final)
+            man_path = dst / datapack.MANIFEST   # el manifiesto cuenta el paquete entero: romfs.kvpk entró después de datapack.build
+            try:
+                man = json.loads(man_path.read_text(encoding='utf-8'))
+                man['romfs_kvpk'] = kvpk_final.name
+                man['files'] = man.get('files', 0) + 1
+                man['bytes'] = man.get('bytes', 0) + kvpk_final.stat().st_size
+                man_path.write_text(json.dumps(man, indent=2), encoding='utf-8')
+            except (OSError, ValueError):
+                pass   # env.txt ya nombra el paquete; un manifiesto sin contar no debe tumbar un port bueno
+            freed = mount_cache.prune_extracted_romfs(self.work)
+            say(f'KVPK: extracted RomFS and its romfs_zstd copy pruned, {freed / 2**30:.2f} GB freed; '
+                f'rom is read from {kvpk_final} (DM_ROMFS_KVPK in env.txt)')
+        if not kvpk_staged and kvpk_final.is_file():
+            # Volver a clásico (o repreparar sin --romfs-kvpk): un romfs.kvpk
+            # de una preparación anterior no debe resucitar el estado
+            # comprimido por presencia; el paquete clásico recién armado
+            # manda y el archivo viejo se va.
+            kvpk_final.unlink()
+            say('KVPK: stale romfs.kvpk removed; this pack is classic again')
         if mount_cache_mode:
             # Modo Montaje Fase 5, «módulos en caché»: the pack is whole, so the extracted RomFS
             # goes. What stays is cache the next preparation reuses without extracting (the stamp

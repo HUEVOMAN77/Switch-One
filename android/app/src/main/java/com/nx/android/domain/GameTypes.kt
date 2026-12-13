@@ -110,6 +110,8 @@ data class GameConfig(
     val mountRomfs: String = "",
     /** Pulido del montaje: al convertir un paquete clásico ya preparado a montado, conservar el RomFS extraído como respaldo visible hasta que el montaje se verifique jugando y Edward toque borrar el clásico (porter `--mount-keep-extracted`). Sin esto, la preparación montada poda la extracción al terminar y el respaldo clásico desaparece antes de saber si el lector del host monta. Solo tiene efecto junto a [mountRomfs]. */
     val mountKeepExtracted: Boolean = false,
+    /** Paquete comprimido propio (KVPK): preparar clásico y guardar el RomFS en romfs.kvpk verificado (`--romfs-kvpk`, DM_ROMFS_KVPK en env.txt); el porter poda la extracción solo tras verificar el comprimido. Solo lo pone KYVREN al tocar «Comprimir para ahorrar espacio»; «Volver a paquete clásico» lo apaga explícitamente, porque la configuración guardada no debe re-comprimir en silencio. No se combina con [mountRomfs]: un trabajo es montado o comprimido o clásico. */
+    val romfsKvpk: Boolean = false,
 )
 
 /**
@@ -129,12 +131,14 @@ object GameConfigJson {
         .put("vkd", c.vulkanDriver)
         .put("uni", c.universal)
         .put("mount", c.mountRomfs).put("mountkeep", c.mountKeepExtracted)
+        .put("kvpk", c.romfsKvpk)
 
     fun decode(o: JSONObject): GameConfig = GameConfig(
         o.optBoolean("touch"), o.optBoolean("fps60"), o.optBoolean("exp"), o.optInt("alias", ALIAS_AUTO),
         o.optString("font", ""), o.optBoolean("mt", false), o.optBoolean("lowmem", false), o.optBoolean("damaged", false),
         o.optBoolean("tex", false), o.optString("vkd", ""), o.optBoolean("uni", false),
-        o.optString("mount", ""), o.optBoolean("mountkeep", false))
+        o.optString("mount", ""), o.optBoolean("mountkeep", false),
+        o.optBoolean("kvpk", false))
 }
 
 /** Moves filename-keyed legacy options to title IDs once the library can identify their games. */
@@ -181,7 +185,15 @@ data class Ported(
     // original del que el host lee rom (DM_ROMFS_MOUNT). Vacío = clásico.
     // La UI lo muestra como «Montado desde NSP» con esta ruta de origen.
     val romfsMount: String = "",
+    // Paquete comprimido (KVPK): el manifiesto dice "romfs_kvpk" (ruta del
+    // romfs.kvpk) si el porter lo escribe; si no, la detección cae a la
+    // fila DM_ROMFS_KVPK de env.txt o al archivo dentro del paquete
+    // (KvpkLibrary.detect). Vacío no prueba que sea clásico.
+    val romfsKvpk: String = "",
 ) {
+    /** El comprimido de este paquete según env/manifiesto/archivo, con su tamaño real. */
+    val kvpk: KvpkLibrary.Info get() = KvpkLibrary.detect(pack, romfsKvpk)
+
     /** The pack has its runtime (a legacy pack's host file in place; a new-format one its folder marker): it is a port, not a leftover manifest. */
     val hasHost: Boolean get() = if (hostDeclared) host.isFile else marker != null
 
@@ -205,7 +217,13 @@ data class Ported(
     /**
      * 包的 RomFS 在工作区里（移植时没有复制一份进包）：那个文件夹没了，游戏就跑不起来 —— 要重新移植。
      */
-    val romfsMissing: Boolean get() = romfsMount.isBlank() && romfsAt.isNotEmpty() && !File(romfsAt).isDirectory
+    // Un comprimido sano no depende de la carpeta extraída: el porter la
+    // podó tras verificar el .kvpk, así que romfs_at ausente no lo deja
+    // injugable. Un comprimido roto (declarado y ausente/vacío) sí falta:
+    // la biblioteca lo dice y el guardián ofrece el clásico, no lanza.
+    val romfsMissing: Boolean get() = romfsMount.isBlank() && !kvpk.ready &&
+        ((kvpk.broken && MountLaunchGuard.fallbackFolder(pack) == null) ||
+            (romfsAt.isNotEmpty() && !File(romfsAt).isDirectory))
 }
 
 /**

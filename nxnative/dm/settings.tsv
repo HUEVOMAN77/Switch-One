@@ -65,6 +65,7 @@ DM_IMPORTS	str		debug	?	main.c
 DM_KBD	str		debug	?	hle_swkbd.c	
 DM_KBD_PLAYER	str		debug,ios	?	front_mac.m	
 DM_KEYS	str		debug	?	hle_hid.c	
+DM_KVPK_CACHE_BLOCKS	int	32	porter	start	mount/dm_kvpk.c	paquete comprimido KVPK: LRU block cache of the romfs.kvpk reader, in 256 KB blocks (32 = 8 MB); explicit value wins (1-1024)
 DM_LAN	bool	0	profile	start	lan_android.c hle_ldn.c	local wireless play over the LAN (ldn): 1 = on
 DM_LANG	str	en-US	porter	?	hle_oe.c main.m front_android.c	the system language the game sees (en-US, ja, fr, ...); system follows the Android locale at app launch
 DM_LANG_SUPPORTED	str		porter	start	front_android.c	space-separated language codes from the title's control data for DM_LANG=system
@@ -227,6 +228,7 @@ DM_QOS_MAP	bool		debug	?	hle_thread.c
 DM_RENDER_SCALE	float		debug	live	hle_nvn.c loader.c	games with a render-scale stub (Tears of the Kingdom, Breath of the Wild): the 3D views at that fraction of the game's size; 1.0 gives the game's own dynamic resolution back
 DM_RES_CHECK	str		debug,ios	?	nvn_mtl.m	
 DM_ROMFS	str		porter	?	front_android.c	a RomFS folder outside the app's files folder (porter install --romfs-at)
+DM_ROMFS_KVPK	str		porter	start	hle_fs.c	paquete comprimido propio KVPK v1 (docs/PAQUETE_COMPRIMIDO.md): the romfs.kvpk file in the pack folder whose blocks serve the guest rom mount read-only, packed and verified byte for byte from the classic extraction, which is then pruned; unset = the classic extracted folder. Never together with DM_ROMFS_MOUNT
 DM_ROMFS_MOUNT	str		porter	start	hle_fs.c	Modo Montaje: ':'-separated original dumps (base, then newest update and DLC; NSP/XCI/NSZ/XCZ) whose layered RomFS serves the guest rom mount read-only (Fase 4 provider, Fase 6 BKTR update overlay + DLC aoc in hle_fs.c over dm/mount); unset = the classic extracted folder, which stays the fallback when the dumps cannot be mounted
 DM_ROMFS_OVERLAY	str		app	?	hle_fs.c	the selected mod's RomFS overlay folder, given by the app at launch (GameActivity env line; a pack env.txt row wins over the mod); files there shadow the game's RomFS, the originals are never overwritten
 DM_ROMFS_ZSTD	bool	0	porter	?	hle_fs.c	1 = the RomFS holds zstd-packed files (porter writes it for a packed RomFS)

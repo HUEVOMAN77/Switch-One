@@ -116,6 +116,7 @@ import com.nx.android.domain.GameEntry
 import com.nx.android.domain.GameFolderScanner
 import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.GameStatus
+import com.nx.android.domain.KvpkLibrary
 import com.nx.android.domain.MountCache
 import com.nx.android.domain.MountFile
 import com.nx.android.domain.MountLaunchGuard
@@ -186,6 +187,10 @@ private data class KyvPrepareJob(
     val autoLaunch: Boolean,
     /** Convertir un clásico ya preparado: conservar su RomFS extraído como respaldo hasta verificar el montaje. */
     val keepExtracted: Boolean = false,
+    /** Paquete comprimido propio (KVPK): clásico + romfs.kvpk verificado, el ahorro recomendado. Nunca junto a [mountPath]. */
+    val romfsKvpk: Boolean = false,
+    /** Clásico medido antes de comprimir, para decir los GB recuperados exactos al terminar. */
+    val classicBytesBefore: Long = 0,
 ) {
     val mount: Boolean get() = mountPath != null
 }
@@ -200,6 +205,9 @@ private data class KyvPrepareError(
     val autoLaunch: Boolean,
     val reason: String,
     val entry: GameEntry?,
+    /** Reintentar conserva el modo: un fallo comprimiendo no reintenta clásico en silencio. */
+    val romfsKvpk: Boolean = false,
+    val classicBytesBefore: Long = 0,
 )
 
 /** Estado de preparación visible en grilla, Inicio y detalle. */
@@ -210,6 +218,8 @@ private data class KyvMountDetailInfo(
     val classicBytes: Long,
     val mountVerified: Boolean,
     val mountAvailable: Boolean,
+    /** El comprimido del paquete (KVPK) medido en IO, con su tamaño real. */
+    val kvpk: KvpkLibrary.Info = KvpkLibrary.NONE,
 )
 
 /** La clave de cola de una tarjeta: mount.key/titleId en mayúsculas. */
@@ -277,6 +287,14 @@ fun KyvrenRoot(
     // carpeta. Jugar ofrece montado primero (preferido) y el clásico como
     // respaldo visible; nunca convierte ni borra en silencio.
     var mountOffer by remember { mutableStateOf<GameEntry?>(null) }
+    // Paquete comprimido (KVPK) que se sabe que falla y sin respaldo
+    // clásico: motivo exacto y salidas, nunca pantalla negra.
+    var kvpkFailureNotice by remember {
+        mutableStateOf<Pair<GameEntry, String>?>(null)
+    }
+    // Confirmación clara antes de comprimir (qué se conserva, cuánto se
+    // espera recuperar y que nada se borra si la verificación falla).
+    var compressConfirm by remember { mutableStateOf<GameEntry?>(null) }
     val mountIconDir = remember { store.mountIconDir() }
 
     // Modo Montaje (Fase 2): los juegos de la carpeta elegida, identificados
@@ -423,9 +441,14 @@ fun KyvrenRoot(
         queuePauseCanOverride = false
         // En KYVREN todo va por la capa universal: sin perfil, sin porteo.
         val file = File(job.basePath)
+        // El modo se pone explícito en cada trabajo: la configuración
+        // guardada de un juego comprimido no debe re-comprimir cuando
+        // Edward pide volver a clásico, ni un montaje debe heredar KVPK.
         val cfg = library.configOf(file).copy(
-            universal = true, touch = true, mountRomfs = job.mountPath ?: "",
-            mountKeepExtracted = job.keepExtracted,
+            universal = true, touch = true,
+            mountRomfs = if (job.romfsKvpk) "" else job.mountPath ?: "",
+            mountKeepExtracted = job.keepExtracted && !job.romfsKvpk,
+            romfsKvpk = job.romfsKvpk,
         )
         library.setConfig(file, cfg)
         // Arrancar el servicio con la app en segundo plano puede ser
@@ -498,6 +521,10 @@ fun KyvrenRoot(
                     tapped = queued.tapped || job.tapped,
                     autoLaunch = queued.autoLaunch || job.autoLaunch,
                     keepExtracted = queued.keepExtracted || job.keepExtracted,
+                    // El modo nuevo manda: volver a clásico encolado tras
+                    // un comprimir no se fusiona como comprimido.
+                    romfsKvpk = job.romfsKvpk,
+                    classicBytesBefore = job.classicBytesBefore,
                 )
                 prepareQueue = if (merged.tapped) {
                     listOf(merged) + prepareQueue.filterNot { it.key == job.key }
@@ -531,6 +558,12 @@ fun KyvrenRoot(
         val prepared = library.games
             .filter { library.statusOf(it) == GameStatus.DONE }
             .map { it.titleId.uppercase() }.toSet()
+        // Un comprimido roto no figura DONE y su entrada de carpeta
+        // reaparece: no se auto-convierte a montado en segundo plano sin
+        // el toque de Edward; su tarjeta dice el problema y ofrece salidas.
+        val compressed = library.games
+            .filter { it.pack?.kvpk?.compressed == true }
+            .map { it.titleId.uppercase() }.toSet()
         val known = buildSet {
             currentPrepare?.let { add(it.key) }
             prepareQueue.forEach { add(it.key) }
@@ -541,7 +574,7 @@ fun KyvrenRoot(
                 val base = entry.baseFile ?: return@mapNotNull null
                 val key = (entry.appTitleId ?: entry.key).uppercase()
                 when {
-                    key in known || key in prepared -> null
+                    key in known || key in prepared || key in compressed -> null
                     MountLibrary.mountBlockReason(entry) != null -> null
                     // Algún archivo movido: la tarjeta lo dice y ofrece
                     // reubicar; preparar de fondo sin esa capa no.
@@ -590,6 +623,8 @@ fun KyvrenRoot(
         keyOverride: String? = null,
         nameOverride: String? = null,
         keepExtracted: Boolean = false,
+        romfsKvpk: Boolean = false,
+        classicBytesBefore: Long = 0,
     ) {
         val tag = GameIdentity.titleIdIn(file.name)
         requestPrepare(
@@ -603,7 +638,61 @@ fun KyvrenRoot(
                 tapped = true,
                 autoLaunch = thenPlay,
                 keepExtracted = keepExtracted,
+                romfsKvpk = romfsKvpk,
+                classicBytesBefore = classicBytesBefore,
             )
+        )
+    }
+
+    /** El dump base desde el que re-preparar este juego, si sigue en disco. */
+    fun baseFileFor(entry: GameEntry): File? =
+        entry.mount?.baseFile?.path?.let { File(it) }?.takeIf { it.isFile }
+            ?: entry.source
+
+    /**
+     * Comprimir para ahorrar espacio (KVPK, el camino recomendado):
+     * re-prepara clásico con --romfs-kvpk desde el dump base. Guardados,
+     * módulos y shaders se conservan (viven por title ID / en el paquete,
+     * no en la extracción que el porter poda solo tras verificar el
+     * comprimido; si la verificación falla, nada se borra y queda el
+     * clásico). La confirmación previa la muestra el diálogo; acá solo
+     * se encola al frente como trabajo tocado.
+     */
+    fun compressGame(entry: GameEntry, classicBytes: Long, thenPlay: Boolean) {
+        val base = baseFileFor(entry)
+        if (base == null) {
+            actions.onToast(
+                "Para comprimir necesito tu archivo original del juego: " +
+                    "no lo encuentro en la carpeta ni en su ruta guardada"
+            )
+            return
+        }
+        detail = null
+        compressConfirm = null
+        actions.onToast("Comprimiendo ${entry.label} para ahorrar espacio")
+        prepare(
+            base, thenPlay = thenPlay, romfsKvpk = true,
+            classicBytesBefore = classicBytes,
+            keyOverride = entry.titleId, nameOverride = entry.label,
+        )
+    }
+
+    /** Volver a paquete clásico: re-prepara sin --romfs-kvpk ni montaje. */
+    fun returnToClassic(entry: GameEntry, thenPlay: Boolean) {
+        val base = baseFileFor(entry)
+        if (base == null) {
+            actions.onToast(
+                "Para volver a paquete clásico necesito tu archivo original " +
+                    "del juego: no lo encuentro en la carpeta ni en su ruta guardada"
+            )
+            return
+        }
+        detail = null
+        kvpkFailureNotice = null
+        actions.onToast("Vuelvo ${entry.label} a paquete clásico")
+        prepare(
+            base, thenPlay = thenPlay,
+            keyOverride = entry.titleId, nameOverride = entry.label,
         )
     }
 
@@ -674,7 +763,7 @@ fun KyvrenRoot(
         val picked = MountLaunchGuard.pickClassicBackup(
             all.map {
                 MountLaunchGuard.ClassicCandidate(
-                    it.pack, it.titleId, it.romfsMount, it.romfsAt,
+                    it.pack, it.titleId, it.romfsMount, it.romfsAt, it.romfsKvpk,
                 )
             },
             entry.titleId,
@@ -685,7 +774,72 @@ fun KyvrenRoot(
 
     fun play(entry: GameEntry) {
         val pack = entry.pack
-        if (pack != null && library.statusOf(entry) == GameStatus.DONE) {
+        // Un comprimido roto puede no figurar DONE (su RomFS falta): el
+        // guardián igual manda, para decir el motivo y ofrecer el clásico
+        // en vez de tratarlo como juego sin preparar.
+        if (pack != null && (library.statusOf(entry) == GameStatus.DONE ||
+                pack.kvpk.compressed)
+        ) {
+            // Paquete comprimido (KVPK): Jugar entra directo, sin diálogos
+            // intermedios ni oferta de montaje. Solo un fallo ya conocido
+            // (marcador de la comprobación previa de :play) o un KVPK roto
+            // en disco desvía: clásico de respaldo con aviso de una línea,
+            // carpeta extraída si sigue, o pantalla de motivo exacto con
+            // compartir registro y volver a clásico. Nunca pantalla negra.
+            val kvpk = pack.kvpk
+            if (kvpk.compressed) {
+                scope.launch {
+                    val decision = withContext(Dispatchers.IO) {
+                        val failure = KvpkLibrary.knownFailure(
+                            pack.pack, kvpk,
+                            File(
+                                context.filesDir,
+                                "runtimes/${entry.titleId.lowercase()}/libdmhost.so",
+                            ).absolutePath,
+                        )
+                        val backup = if (failure != null) {
+                            classicBackup(entry, pack)
+                        } else {
+                            null
+                        }
+                        val folder = if (failure != null && backup == null) {
+                            MountLaunchGuard.fallbackFolder(pack.pack)
+                        } else {
+                            null
+                        }
+                        Triple(
+                            KvpkLibrary.decide(
+                                kvpk, failure, backup != null, folder != null,
+                            ),
+                            backup,
+                            failure,
+                        )
+                    }
+                    when (decision.first) {
+                        KvpkLibrary.LaunchDecision.PLAY_COMPRESSED ->
+                            launchPrepared(entry)
+                        KvpkLibrary.LaunchDecision.PLAY_CLASSIC_BACKUP -> {
+                            val backup = decision.second
+                            if (backup != null) {
+                                actions.onToast(KvpkLibrary.classicFallbackText())
+                                store.notePlayed(entry.titleId, entry.label)
+                                actions.onRun(backup.pack, entry.label)
+                            } else {
+                                launchPrepared(entry)
+                            }
+                        }
+                        KvpkLibrary.LaunchDecision.PLAY_FOLDER_FALLBACK ->
+                            // El aviso de una línea lo da la comprobación
+                            // previa de :play al caer a la carpeta.
+                            launchPrepared(entry)
+                        KvpkLibrary.LaunchDecision.BLOCKED ->
+                            kvpkFailureNotice = entry to
+                                (decision.third ?: kvpk.reason
+                                    ?: "el paquete comprimido no se pudo leer")
+                    }
+                }
+                return
+            }
             // Fase 7: si un original montado se movió o se borró, no se
             // lanza a un rom no encontrado: se dice qué falta y se ofrece
             // reubicar o el paquete clásico. Guardados intactos.
@@ -1134,6 +1288,28 @@ fun KyvrenRoot(
     // env/cfg se aplica directo sobre el paquete y se lanza; la sdk
     // necesita repreparación sí o sí y se dice plainly.
     fun reprepareAndPlay(entry: GameEntry, savedFix: StubFix.Proposal?) {
+        // Un comprimido se reprepara comprimido: volver a clásico es la
+        // acción explícita del detalle, no un efecto de un arreglo.
+        if (entry.pack?.kvpk?.compressed == true) {
+            val base = baseFileFor(entry)
+            if (base != null) {
+                actions.onToast(
+                    if (savedFix != null) {
+                        "Arreglo guardado: repreparo el comprimido y vuelvo a lanzar"
+                    } else {
+                        "Repreparo el paquete comprimido y vuelvo a lanzar"
+                    }
+                )
+                detail = null
+                prepare(
+                    base, thenPlay = true, romfsKvpk = true,
+                    keyOverride = entry.titleId, nameOverride = entry.label,
+                )
+            } else {
+                actions.onToast("No encuentro el archivo del juego para reprepararlo")
+            }
+            return
+        }
         val mountBase = entry.pack?.romfsMount?.takeIf { it.isNotBlank() }
             ?.substringBefore(':')?.let { File(it) }?.takeIf { it.isFile }
             ?: entry.mount?.baseFile?.path?.let { File(it) }?.takeIf { it.isFile }
@@ -1216,7 +1392,7 @@ fun KyvrenRoot(
     // montaje ya está verificado jugando (marcador OK de la comprobación
     // previa del host, con estos dumps, estas claves y este lector).
     var mountDetailInfo by remember { mutableStateOf<KyvMountDetailInfo?>(null) }
-    LaunchedEffect(detail?.key, detail?.pack?.romfsMount) {
+    LaunchedEffect(detail?.key, detail?.pack?.romfsMount, detail?.pack?.romfsKvpk) {
         val entry = detail ?: run { mountDetailInfo = null; return@LaunchedEffect }
         mountDetailInfo = null
         val pack = entry.pack ?: return@LaunchedEffect
@@ -1242,6 +1418,7 @@ fun KyvrenRoot(
                 )
             KyvMountDetailInfo(
                 classicBytes = leftover.bytes,
+                kvpk = pack.kvpk,
                 mountVerified = verified,
                 mountAvailable = MountLibrary.preference(
                     pack.romfsMount, entry.mount,
@@ -1325,12 +1502,38 @@ fun KyvrenRoot(
                         port.phase == PortPhase.DONE && port.dataPath.isNotBlank() -> {
                             failedPrepares = failedPrepares - job.key
                             library.rescan()
+                            // Comprimido pedido: la verdad es el paquete
+                            // hecho (romfs.kvpk presente o no), no el pedido.
+                            val kvpkDone = if (job.romfsKvpk) {
+                                withContext(Dispatchers.IO) {
+                                    KvpkLibrary.detect(File(port.dataPath))
+                                }
+                            } else {
+                                KvpkLibrary.NONE
+                            }
                             if (job.tapped) {
                                 val source = File(job.basePath)
                                 val mounted = withContext(Dispatchers.IO) {
                                     PreparedNotice.mountedFiles(File(port.dataPath))
                                 }
-                                if (mounted.isNotEmpty()) {
+                                if (job.romfsKvpk && kvpkDone.ready) {
+                                    // Tamaño real del .kvpk y GB recuperados
+                                    // exactos contra el clásico medido antes.
+                                    actions.onToast(
+                                        PreparedNotice.compressedMessage(
+                                            kvpkDone.bytes, job.classicBytesBefore,
+                                        )
+                                    )
+                                } else if (job.romfsKvpk) {
+                                    // Se pidió comprimir y no quedó comprimido:
+                                    // el clásico sigue como estaba, nada se
+                                    // borró sin verificar. Se dice, no se finge.
+                                    actions.onToast(
+                                        "No se pudo comprimir: quedó tu paquete " +
+                                            "clásico como estaba y no se borró nada. " +
+                                            "El motivo está en el registro de la preparación."
+                                    )
+                                } else if (mounted.isNotEmpty()) {
                                     // Montado desde NSP: los originales SON
                                     // el juego; nunca decir que se borren.
                                     actions.onToast(PreparedNotice.mountedMessage(mounted))
@@ -1378,7 +1581,44 @@ fun KyvrenRoot(
                                 val entry = games.firstOrNull {
                                     kyvPrepareKey(it) == job.key
                                 }
-                                if (failure != null && entry != null) {
+                                // Comprimir y jugar: solo se auto-lanza si
+                                // quedó comprimido y sin fallo conocido. Si
+                                // no comprimió, el aviso de arriba lo dice y
+                                // Edward decide; no se entra como si nada.
+                                val kvpkFailure = if (job.romfsKvpk && kvpkDone.ready) {
+                                    withContext(Dispatchers.IO) {
+                                        KvpkLibrary.knownFailure(
+                                            packFile, kvpkDone,
+                                            File(
+                                                context.filesDir,
+                                                "runtimes/${job.titleId.lowercase()}" +
+                                                    "/libdmhost.so",
+                                            ).absolutePath,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                }
+                                if (job.romfsKvpk && !kvpkDone.ready) {
+                                    library.rescan()
+                                } else if (kvpkFailure != null && entry != null) {
+                                    library.rescan()
+                                    kvpkFailureNotice = entry to kvpkFailure
+                                } else if (kvpkFailure != null) {
+                                    library.rescan()
+                                    prepareError = KyvPrepareError(
+                                        key = job.key,
+                                        name = job.name,
+                                        titleId = job.titleId,
+                                        basePath = job.basePath,
+                                        mountPath = null,
+                                        autoLaunch = job.autoLaunch,
+                                        reason = KvpkLibrary.failureText(kvpkFailure),
+                                        entry = null,
+                                        romfsKvpk = true,
+                                        classicBytesBefore = job.classicBytesBefore,
+                                    )
+                                } else if (failure != null && entry != null) {
                                     library.rescan()
                                     mountFailureNotice = entry to failure
                                 } else if (failure != null) {
@@ -1429,6 +1669,8 @@ fun KyvrenRoot(
                                     entry = games.firstOrNull {
                                         kyvPrepareKey(it) == job.key
                                     },
+                                    romfsKvpk = job.romfsKvpk,
+                                    classicBytesBefore = job.classicBytesBefore,
                                 )
                             } else {
                                 failedPrepares = failedPrepares + (job.key to reason)
@@ -1468,6 +1710,8 @@ fun KyvrenRoot(
                     autoLaunch = job.autoLaunch,
                     reason = reason,
                     entry = games.firstOrNull { kyvPrepareKey(it) == job.key },
+                    romfsKvpk = job.romfsKvpk,
+                    classicBytesBefore = job.classicBytesBefore,
                 )
             } else {
                 failedPrepares = failedPrepares + (job.key to reason)
@@ -1510,6 +1754,8 @@ fun KyvrenRoot(
             prepareError != null -> prepareError = null
             preparedMountNotice != null -> preparedMountNotice = null
             mountOffer != null -> mountOffer = null
+            compressConfirm != null -> compressConfirm = null
+            kvpkFailureNotice != null -> kvpkFailureNotice = null
             mountFailureNotice != null -> mountFailureNotice = null
             mountNotice != null -> mountNotice = null
             detail != null -> detail = null
@@ -1528,9 +1774,24 @@ fun KyvrenRoot(
             val request = MountLaunchGuard.takeClassicRequest(
                 File(context.filesDir, "nx2a")
             ) ?: return
-            val base = File(request.basePath)
-            if (!base.isFile) {
-                actions.onToast("No encuentro el archivo base de ${request.name}")
+            // Bloqueo de un comprimido: :play no conoce el dump y el pedido
+            // viene sin base; se resuelve por title ID desde la biblioteca
+            // viva y la carpeta guardada, no desde una lista capturada.
+            val base = File(request.basePath).takeIf { it.isFile }
+                ?: library.games.firstOrNull {
+                    it.titleId.equals(request.titleId, ignoreCase = true)
+                }?.let { entry ->
+                    entry.mount?.baseFile?.path?.let { File(it) }
+                        ?.takeIf { it.isFile } ?: entry.source
+                }
+                ?: store.mountEntries.firstOrNull {
+                    it.appTitleId?.equals(request.titleId, ignoreCase = true) == true
+                }?.baseFile?.path?.let { File(it) }?.takeIf { it.isFile }
+            if (base == null) {
+                actions.onToast(
+                    "No encuentro el archivo base de ${request.name} para " +
+                        "preparar el paquete clásico: revisá que siga en tu carpeta"
+                )
                 return
             }
             actions.onToast("Preparo el paquete clásico de ${request.name} y juego")
@@ -1673,7 +1934,7 @@ fun KyvrenRoot(
             )
         }
         if (port.running && currentPrepare?.tapped != false) {
-            KyvrenPreparing(port) { actions.onCancelPort() }
+            KyvrenPreparing(port, currentPrepare) { actions.onCancelPort() }
         }
 
         // Primer arranque: almacenamiento, entorno y prod.keys, en el mismo estilo.
@@ -1753,8 +2014,23 @@ fun KyvrenRoot(
                 onPlay = { detail = null; play(entry) },
                 onRebuild = {
                     detail = null
-                    entry.source?.let { prepare(it, thenPlay = false) }
-                        ?: actions.onToast("No encuentro el archivo del juego para rehacerlo")
+                    val base = baseFileFor(entry)
+                    if (base != null) {
+                        // Rehacer conserva el modo: comprimido sigue
+                        // comprimido, montado sigue montado.
+                        prepare(
+                            base, thenPlay = false,
+                            mountPath = entry.pack?.romfsMount
+                                ?.takeIf { it.isNotBlank() }
+                                ?.substringBefore(':'),
+                            romfsKvpk = entry.pack?.kvpk?.compressed == true,
+                            keyOverride = entry.titleId,
+                            nameOverride = entry.label,
+                            keepExtracted = keepExtractedFor(entry),
+                        )
+                    } else {
+                        actions.onToast("No encuentro el archivo del juego para rehacerlo")
+                    }
                 },
                 onShareLog = { shareLog(entry) },
                 onRelocate = { detail = null; pickRelocate(entry) },
@@ -1783,6 +2059,46 @@ fun KyvrenRoot(
                 },
                 onPlayClassic = { detail = null; launchPrepared(entry) },
                 onDeleteClassic = { deleteClassicLeftover(entry) },
+                onCompress = { compressConfirm = entry },
+                onReturnClassic = { returnToClassic(entry, thenPlay = false) },
+            )
+        }
+
+        // Confirmación clara antes de comprimir: estimación, qué se
+        // conserva y que nada se borra si la verificación falla.
+        compressConfirm?.let { entry ->
+            KyvrenCompressConfirm(
+                entry = entry,
+                onClose = { compressConfirm = null },
+                onCompress = { classicBytes, thenPlay ->
+                    compressGame(entry, classicBytes, thenPlay)
+                },
+                onShareLog = { shareLog(entry) },
+            )
+        }
+
+        // Guardián KVPK: motivo exacto, compartir registro y volver a
+        // clásico (o probar el comprimido de nuevo como elección explícita).
+        kvpkFailureNotice?.let { (entry, reason) ->
+            KyvrenKvpkFailureNotice(
+                entry = entry,
+                reason = reason,
+                baseThere = baseFileFor(entry) != null,
+                onClose = { kvpkFailureNotice = null },
+                onReturnClassic = { returnToClassic(entry, thenPlay = true) },
+                onRetryCompressed = {
+                    kvpkFailureNotice = null
+                    val pack = entry.pack
+                    scope.launch {
+                        if (pack != null) {
+                            withContext(Dispatchers.IO) {
+                                KvpkLibrary.clearFailure(pack.pack)
+                            }
+                        }
+                        launchPrepared(entry)
+                    }
+                },
+                onShareLog = { shareLog(entry) },
             )
         }
 
@@ -1807,6 +2123,7 @@ fun KyvrenRoot(
                     }
                 },
                 onPlayClassic = { mountOffer = null; launchPrepared(entry) },
+                onCompress = { mountOffer = null; compressConfirm = entry },
                 onShareLog = { shareLog(entry) },
             )
         }
@@ -1914,6 +2231,8 @@ fun KyvrenRoot(
                             mountPath = error.mountPath,
                             tapped = true,
                             autoLaunch = error.autoLaunch,
+                            romfsKvpk = error.romfsKvpk,
+                            classicBytesBefore = error.classicBytesBefore,
                         )
                     )
                 },
@@ -1972,6 +2291,7 @@ fun KyvrenRoot(
                     if (base != null) {
                         prepare(
                             base, thenPlay = true,
+                            romfsKvpk = entry?.pack?.kvpk?.compressed == true,
                             keyOverride = report.titleId.ifBlank { null },
                             nameOverride = report.name.ifBlank { null },
                         )
@@ -2342,7 +2662,32 @@ private fun KyvrenHome(
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
-                    if (selected.pack?.romfsMount?.isNotBlank() == true) {
+                    val selectedKvpk = selected.pack?.kvpk ?: KvpkLibrary.NONE
+                    if (selectedKvpk.ready) {
+                        Text(
+                            "COMPRIMIDO · " + PreparedNotice.formatBytes(
+                                selectedKvpk.bytes
+                            ),
+                            color = KyvWhite,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                                .background(KyvRed, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    } else if (selectedKvpk.broken) {
+                        Text(
+                            "COMPRIMIDO · NO SE PUEDE LEER",
+                            color = KyvWhite,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                                .background(KyvRed, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    } else if (selected.pack?.romfsMount?.isNotBlank() == true) {
                         Text(
                             "MONTADO DESDE NSP",
                             color = KyvWhite,
@@ -2561,8 +2906,14 @@ private fun KyvrenGames(
                                     fontWeight = FontWeight.SemiBold, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                val entryKvpk = entry.pack?.kvpk ?: KvpkLibrary.NONE
                                 Text(
                                     when {
+                                        entryKvpk.ready ->
+                                            KvpkLibrary.statusText(entryKvpk)
+                                                ?: "Listo · comprimido"
+                                        entryKvpk.broken ->
+                                            "Comprimido · no se puede leer"
                                         library.statusOf(entry) == GameStatus.DONE &&
                                             entry.pack?.romfsMount?.takeIf { it.isNotBlank() }?.let { mount ->
                                                 MountLibrary.missingOrigins(mount) { File(it).isFile }
@@ -3394,7 +3745,7 @@ private fun KyvrenPrepareErrorDialog(
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 KyvrenRedButton("Reintentar", Icons.Filled.Refresh) { onRetry() }
-                if (error.mountPath != null) {
+                if (error.mountPath != null || error.romfsKvpk) {
                     Text(
                         "Preparar paquete clásico",
                         color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
@@ -3422,7 +3773,11 @@ private fun KyvrenPrepareErrorDialog(
 
 /** Preparando un juego: progreso real del motor, sin pantalla muerta. */
 @Composable
-private fun KyvrenPreparing(port: PortState, onCancel: () -> Unit) {
+private fun KyvrenPreparing(
+    port: PortState,
+    job: KyvPrepareJob? = null,
+    onCancel: () -> Unit,
+) {
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
         contentAlignment = Alignment.Center,
@@ -3434,10 +3789,23 @@ private fun KyvrenPreparing(port: PortState, onCancel: () -> Unit) {
                 .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
                 .padding(28.dp),
         ) {
-            Text("Preparando tu juego", color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(
+                when {
+                    job?.romfsKvpk == true -> "Comprimiendo ${job.name}"
+                    job != null -> "Preparando ${job.name}"
+                    else -> "Preparando tu juego"
+                },
+                color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            )
             Spacer(Modifier.height(6.dp))
             Text(
-                "Sin perfil y sin porteo: la capa universal deduce todo de los archivos del juego.",
+                if (job?.romfsKvpk == true) {
+                    "Guardando el RomFS en romfs.kvpk verificado. " +
+                        KvpkLibrary.estimateText(job.classicBytesBefore) +
+                        " Nada se borra si la verificación falla."
+                } else {
+                    "Sin perfil y sin porteo: la capa universal deduce todo de los archivos del juego."
+                },
                 color = KyvMuted, fontSize = 14.sp,
             )
             Spacer(Modifier.height(20.dp))
@@ -3551,8 +3919,11 @@ private fun KyvrenDetail(
     onPlayMounted: () -> Unit = {},
     onPlayClassic: () -> Unit = {},
     onDeleteClassic: () -> Unit = {},
+    onCompress: () -> Unit = {},
+    onReturnClassic: () -> Unit = {},
 ) {
     val done = library.statusOf(entry) == GameStatus.DONE
+    val kvpk = mountInfo?.kvpk ?: entry.pack?.kvpk ?: KvpkLibrary.NONE
     val mount = entry.mount
     // Fase 7: orígenes montados que ya no están (original movido/borrado).
     val missingOrigins = MountLibrary.missingOrigins(entry.pack?.romfsMount ?: "") {
@@ -3589,6 +3960,13 @@ private fun KyvrenDetail(
                 Text(
                     buildString {
                         when {
+                            kvpk.ready ->
+                                append(
+                                    KvpkLibrary.statusText(kvpk)
+                                        ?: "Listo · comprimido"
+                                )
+                            kvpk.broken ->
+                                append("Comprimido · no se puede leer")
                             done && missingOrigins.isNotEmpty() ->
                                 append("Montado desde NSP · archivo no encontrado")
                             done && entry.pack?.romfsMount?.isNotBlank() == true ->
@@ -3712,7 +4090,7 @@ private fun KyvrenDetail(
                 )
                 // Pulido del montaje: espacio del clásico, camino preferido
                 // y borrado solo verificado + toque de Edward.
-                if (done && entry.pack != null) {
+                if ((done || kvpk.compressed) && entry.pack != null) {
                     Spacer(Modifier.height(16.dp))
                     KyvrenMountSpaceSection(
                         entry = entry,
@@ -3720,6 +4098,8 @@ private fun KyvrenDetail(
                         onPlayMounted = onPlayMounted,
                         onPlayClassic = onPlayClassic,
                         onDeleteClassic = onDeleteClassic,
+                        onCompress = onCompress,
+                        onReturnClassic = onReturnClassic,
                         onShareLog = onShareLog,
                     )
                 }
@@ -3756,10 +4136,13 @@ private fun KyvrenMountSpaceSection(
     onPlayMounted: () -> Unit,
     onPlayClassic: () -> Unit,
     onDeleteClassic: () -> Unit,
+    onCompress: () -> Unit = {},
+    onReturnClassic: () -> Unit = {},
     onShareLog: () -> Unit,
 ) {
     val pack = entry.pack ?: return
     val mounted = pack.romfsMount.isNotBlank()
+    val kvpk = info?.kvpk ?: pack.kvpk
     var confirmDelete by remember(entry.key) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth()
@@ -3769,23 +4152,41 @@ private fun KyvrenMountSpaceSection(
             .padding(16.dp),
     ) {
         Text(
-            if (mounted) "Montado desde tu archivo original" else "Montado o paquete clásico",
+            when {
+                kvpk.ready -> "Paquete comprimido (recomendado)"
+                kvpk.broken -> "Paquete comprimido con un problema"
+                mounted -> "Montado desde tu archivo original"
+                else -> "Ahorrar espacio: paquete comprimido"
+            },
             color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold,
         )
         Spacer(Modifier.height(6.dp))
         Text(
             when {
+                kvpk.ready ->
+                    "Listo · comprimido · ${PreparedNotice.formatBytes(kvpk.bytes)} " +
+                        "en romfs.kvpk. Jugar entra directo, sin diálogos: el juego " +
+                        "vive en el archivo comprimido verificado y ya no depende " +
+                        "del montaje desde el dump. Tus guardados, módulos y " +
+                        "shaders quedan como estaban."
+                kvpk.broken ->
+                    "No se puede leer el paquete comprimido: " +
+                        "${kvpk.reason ?: "motivo no registrado"}. No lo lanzo a " +
+                        "pantalla negra: volvé a paquete clásico o compartí el " +
+                        "registro. Tus guardados, módulos y shaders quedan intactos."
                 info == null -> "Midiendo cuánto ocupa el paquete clásico…"
                 !mounted && info.mountAvailable ->
-                    "Tu archivo original está en la carpeta y pasa la verificación previa: " +
-                        "el montado es el camino preferido y tu paquete clásico " +
-                        "(${PreparedNotice.formatBytes(info.classicBytes)}) queda de respaldo " +
-                        "visible. Al jugar montado se prepara lo ligero sin borrar el clásico; " +
-                        "si el montaje falla, entrás desde el clásico y se te avisa."
+                    "Tu paquete clásico ocupa " +
+                        "${PreparedNotice.formatBytes(info.classicBytes)}. El camino " +
+                        "recomendado para ahorrar es comprimirlo: queda un solo " +
+                        "romfs.kvpk verificado, Jugar entra directo y no depende " +
+                        "del montaje. También podés jugar montado desde tu archivo " +
+                        "original, con el clásico de respaldo visible; si el montaje " +
+                        "falla, entrás desde el clásico y se te avisa."
                 !mounted ->
                     "Paquete clásico: ${PreparedNotice.formatBytes(info.classicBytes)}. " +
-                        "Cuando el archivo original esté en tu carpeta y pueda montar, " +
-                        "acá vas a poder jugar montado y recuperar este espacio."
+                        "Comprimirlo es el camino recomendado para recuperar espacio: " +
+                        "queda un solo romfs.kvpk verificado y Jugar entra directo."
                 info.classicBytes <= 0 ->
                     "Sin paquete clásico ocupando espacio: el juego se lee de tu " +
                         "archivo original."
@@ -3804,9 +4205,16 @@ private fun KyvrenMountSpaceSection(
         )
         Spacer(Modifier.height(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (!mounted && info?.mountAvailable == true) {
-                KyvrenRedButton("Jugar montado", Icons.Filled.PlayArrow) { onPlayMounted() }
-                KyvrenChip("Jugar paquete clásico", false) { onPlayClassic() }
+            if (kvpk.compressed) {
+                KyvrenChip("Volver a paquete clásico", false) { onReturnClassic() }
+            } else if (!mounted) {
+                KyvrenRedButton(
+                    "Comprimir para ahorrar espacio", Icons.Filled.Refresh,
+                ) { onCompress() }
+                if (info?.mountAvailable == true) {
+                    KyvrenChip("Jugar montado", false) { onPlayMounted() }
+                    KyvrenChip("Jugar paquete clásico", false) { onPlayClassic() }
+                }
             }
             if (mounted && info != null && info.classicBytes > 0 && info.mountVerified) {
                 KyvrenRedButton(
@@ -3846,6 +4254,7 @@ private fun KyvrenMountOffer(
     onClose: () -> Unit,
     onPlayMounted: () -> Unit,
     onPlayClassic: () -> Unit,
+    onCompress: () -> Unit = {},
     onShareLog: () -> Unit,
 ) {
     var classicBytes by remember(entry.key) { mutableStateOf<Long?>(null) }
@@ -3875,18 +4284,30 @@ private fun KyvrenMountOffer(
             Text(entry.label, color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
             Text(
-                "Tu archivo original está en la carpeta: podés jugar montado desde él " +
-                    "(preferido, sin copiar el juego) y tu paquete clásico" +
+                "Tu paquete clásico" +
                     (classicBytes?.let { " de ${PreparedNotice.formatBytes(it)}" } ?: "") +
-                    " queda de respaldo visible. La preparación montada no borra el " +
-                    "clásico: recién cuando el montaje se verifique jugando, la pantalla " +
-                    "del juego te ofrece borrarlo para recuperar el espacio. Si el " +
+                    " ya anda. Para ahorrar espacio, el camino recomendado es " +
+                    "comprimirlo: queda un solo romfs.kvpk verificado y Jugar " +
+                    "entra directo, sin depender del montaje. También podés jugar " +
+                    "montado desde tu archivo original, con el clásico de respaldo " +
+                    "visible: la preparación montada no borra el clásico y, si el " +
                     "montaje falla, entrás desde el clásico y se te avisa en una línea.",
                 color = KyvMuted, fontSize = 14.sp,
             )
             Spacer(Modifier.height(24.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                KyvrenRedButton("Jugar montado", Icons.Filled.PlayArrow) { onPlayMounted() }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                KyvrenRedButton(
+                    "Comprimir para ahorrar espacio", Icons.Filled.Refresh,
+                ) { onCompress() }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Jugar montado",
+                    color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xFF23232B))
+                        .clickable { onPlayMounted() }
+                        .padding(horizontal = 20.dp, vertical = 13.dp),
+                )
                 Text(
                     "Jugar paquete clásico",
                     color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
@@ -3895,6 +4316,7 @@ private fun KyvrenMountOffer(
                         .clickable { onPlayClassic() }
                         .padding(horizontal = 20.dp, vertical = 13.dp),
                 )
+                }
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -4143,6 +4565,164 @@ private fun KyvrenPreparedMountNotice(
                         .clickable { onClose() }
                         .padding(horizontal = 16.dp, vertical = 13.dp),
                 )
+            }
+            Spacer(Modifier.height(12.dp))
+            KyvrenChip("Compartir registro", false) { onShareLog() }
+        }
+    }
+}
+
+/**
+ * Confirmación clara antes de comprimir (KVPK): qué se hace, cuánto se
+ * espera recuperar (clásico medido en IO; la cifra exacta al terminar),
+ * qué se conserva y la garantía de que nada se borra si la verificación
+ * del comprimido falla. Recién con el toque de Edward se encola.
+ */
+@Composable
+private fun KyvrenCompressConfirm(
+    entry: GameEntry,
+    onClose: () -> Unit,
+    onCompress: (classicBytes: Long, thenPlay: Boolean) -> Unit,
+    onShareLog: () -> Unit,
+) {
+    var classicBytes by remember(entry.key) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(entry.key) {
+        val pack = entry.pack ?: return@LaunchedEffect
+        classicBytes = withContext(Dispatchers.IO) {
+            MountCache.classicLeftover(
+                work = entry.work,
+                pack = pack.pack,
+                includeAoc = (entry.mount?.dlcCount ?: 0) > 0,
+            ).bytes
+        }
+    }
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.padding(horizontal = 16.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(28.dp),
+        ) {
+            Text(
+                "Comprimir ${entry.label} para ahorrar espacio",
+                color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Se prepara el paquete clásico de siempre y su RomFS queda " +
+                    "guardado en un solo archivo romfs.kvpk comprimido y " +
+                    "verificado. Después Jugar entra directo, sin depender " +
+                    "del montaje desde tu archivo original.\n\n" +
+                    (classicBytes?.let { KvpkLibrary.estimateText(it) }
+                        ?: "Midiendo cuánto ocupa tu paquete clásico…") +
+                    "\n\nTus guardados, módulos y shaders se conservan. La " +
+                    "extracción clásica se poda solo después de verificar el " +
+                    "comprimido: si la verificación falla, no se borra nada y " +
+                    "tu paquete clásico queda como estaba. Cuando quieras, " +
+                    "desde el detalle podés volver a paquete clásico.",
+                color = KyvMuted, fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(24.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                KyvrenRedButton("Comprimir y jugar", Icons.Filled.PlayArrow) {
+                    onCompress(classicBytes ?: 0, true)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "Solo comprimir",
+                        color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xFF23232B))
+                            .clickable { onCompress(classicBytes ?: 0, false) }
+                            .padding(horizontal = 20.dp, vertical = 13.dp),
+                    )
+                    Text(
+                        "Cancelar",
+                        color = KyvMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                            .clickable { onClose() }
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            KyvrenChip("Compartir registro", false) { onShareLog() }
+        }
+    }
+}
+
+/**
+ * Guardián del paquete comprimido: el KVPK no se pudo leer y no hay
+ * clásico de respaldo. No se lanzó a pantalla negra: motivo exacto,
+ * volver a paquete clásico y jugar, probar el comprimido de nuevo como
+ * elección explícita y compartir el registro. Guardados intactos.
+ */
+@Composable
+private fun KyvrenKvpkFailureNotice(
+    entry: GameEntry,
+    reason: String,
+    baseThere: Boolean,
+    onClose: () -> Unit,
+    onReturnClassic: () -> Unit,
+    onRetryCompressed: () -> Unit,
+    onShareLog: () -> Unit,
+) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.padding(horizontal = 16.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(28.dp),
+        ) {
+            Text(entry.label, color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                KvpkLibrary.failureText(reason) +
+                    if (baseThere) {
+                        ""
+                    } else {
+                        " Para volver a clásico necesito tu archivo original " +
+                            "del juego y no lo encuentro en la carpeta ni en " +
+                            "su ruta guardada."
+                    },
+                color = KyvMuted, fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(24.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (baseThere) {
+                    KyvrenRedButton(
+                        "Volver a paquete clásico y jugar", Icons.Filled.PlayArrow,
+                    ) { onReturnClassic() }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "Probar comprimido de nuevo",
+                        color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xFF23232B))
+                            .clickable { onRetryCompressed() }
+                            .padding(horizontal = 20.dp, vertical = 13.dp),
+                    )
+                    Text(
+                        "Cerrar",
+                        color = KyvMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                            .clickable { onClose() }
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                    )
+                }
             }
             Spacer(Modifier.height(12.dp))
             KyvrenChip("Compartir registro", false) { onShareLog() }

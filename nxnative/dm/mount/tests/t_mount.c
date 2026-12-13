@@ -129,18 +129,18 @@ static int provider_main(const char *mode, int argc, char **argv) {
             if (dm_rom_provider_list(a, "/", prov_walk_cb, &ctx) || ctx.bad) rc = 1;
         } else if (!strcmp(mode, "prov-aoc-cat") && argc > 5) {
             uint64_t size = 0;
-            dm_mount_file *f = dm_rom_provider_open_file(a, argv[5], &size);
+            dm_rom_provider_file *f = dm_rom_provider_open_file(a, argv[5], &size);
             if (!f) { fprintf(stderr, "prov-aoc-cat %s: %s\n", argv[5], errno_name(errno)); rc = 1; }
             else {
                 uint8_t buf[65536]; uint64_t off = 0;
                 while (off < size) {
                     size_t take = size - off > sizeof buf ? sizeof buf : (size_t)(size - off);
-                    ssize_t r = dm_mount_file_pread(f, off, buf, take);
+                    ssize_t r = dm_rom_provider_file_pread(f, off, buf, take);
                     if (r <= 0) { rc = 1; break; }
                     fwrite(buf, 1, (size_t)r, stdout);
                     off += (uint64_t)r;
                 }
-                dm_mount_file_close(f);
+                dm_rom_provider_file_close(f);
             }
         } else rc = 2;
         dm_rom_provider_close(a);
@@ -154,34 +154,34 @@ static int provider_main(const char *mode, int argc, char **argv) {
         if (dm_rom_provider_list(p, dir, prov_walk_cb, &ctx) || ctx.bad) { perror("prov-list"); rc = 1; }
     } else if (!strcmp(mode, "prov-cat") && argc > 4) {
         uint64_t size = 0;
-        dm_mount_file *f = dm_rom_provider_open_file(p, argv[4], &size);
+        dm_rom_provider_file *f = dm_rom_provider_open_file(p, argv[4], &size);
         if (!f) { fprintf(stderr, "prov-cat %s: %s\n", argv[4], errno_name(errno)); rc = 1; }
         else {
             uint8_t buf[65536]; uint64_t off = 0;
             while (off < size) {
                 size_t take = size - off > sizeof buf ? sizeof buf : (size_t)(size - off);
-                ssize_t r = dm_mount_file_pread(f, off, buf, take);
+                ssize_t r = dm_rom_provider_file_pread(f, off, buf, take);
                 if (r <= 0) { rc = 1; break; }
                 fwrite(buf, 1, (size_t)r, stdout);
                 off += (uint64_t)r;
             }
-            dm_mount_file_close(f);
+            dm_rom_provider_file_close(f);
         }
     } else if (!strcmp(mode, "prov-range") && argc > 6) {
-        dm_mount_file *f = dm_rom_provider_open_file(p, argv[4], NULL);
+        dm_rom_provider_file *f = dm_rom_provider_open_file(p, argv[4], NULL);
         if (!f) { fprintf(stderr, "prov-range %s: %s\n", argv[4], errno_name(errno)); rc = 1; }
         else {
             uint64_t off = strtoull(argv[5], NULL, 0), len = strtoull(argv[6], NULL, 0);
             uint8_t buf[65536];
             while (len) {
                 size_t take = len > sizeof buf ? sizeof buf : (size_t)len;
-                ssize_t r = dm_mount_file_pread(f, off, buf, take);
+                ssize_t r = dm_rom_provider_file_pread(f, off, buf, take);
                 if (r < 0) { rc = 1; break; }
                 if (!r) break;
                 fwrite(buf, 1, (size_t)r, stdout);
                 off += (uint64_t)r; len -= (uint64_t)r;
             }
-            dm_mount_file_close(f);
+            dm_rom_provider_file_close(f);
         }
     } else if (!strcmp(mode, "prov-stat") && argc > 4) {
         dm_mount_entry e;
