@@ -10,6 +10,8 @@ import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.Lifecycle
@@ -116,6 +118,7 @@ import com.nx.android.domain.GameEntry
 import com.nx.android.domain.GameFolderScanner
 import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.GameStatus
+import com.nx.android.domain.ContainerSpace
 import com.nx.android.domain.KvpkLibrary
 import com.nx.android.domain.MountCache
 import com.nx.android.domain.MountFile
@@ -295,6 +298,86 @@ fun KyvrenRoot(
     // Confirmación clara antes de comprimir (qué se conserva, cuánto se
     // espera recuperar y que nada se borra si la verificación falla).
     var compressConfirm by remember { mutableStateOf<GameEntry?>(null) }
+    // Fase 4: oferta de respaldar el original fuera del teléfono, solo con
+    // el contenedor verificado. El destino lo elige Edward con el selector
+    // del sistema (SAF): disco externo, tarjeta u otra carpeta. La copia
+    // se verifica byte a byte y recién ahí se ofrece borrar el original,
+    // con otra confirmación. Sin verificación no se borra nada.
+    var backupEntry by remember { mutableStateOf<GameEntry?>(null) }
+    var backupProgress by remember { mutableStateOf<String?>(null) }
+    var backupDeleteConfirm by remember {
+        mutableStateOf<Pair<GameEntry, List<File>>?>(null)
+    }
+    val backupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        val entry = backupEntry
+        if (treeUri == null || entry == null) {
+            backupProgress = null
+            if (entry != null) {
+                actions.onToast("Respaldo cancelado: tu archivo original queda como estaba")
+            }
+        } else {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            backupProgress = "Verificando el contenedor antes de copiar…"
+            scope.launch {
+                val hostPath = File(
+                    context.filesDir,
+                    "runtimes/${entry.titleId.lowercase()}/libdmhost.so",
+                ).absolutePath
+                val ready = withContext(Dispatchers.IO) {
+                    ContainerSpace.containerVerified(entry, hostPath) &&
+                        ContainerSpace.originals(entry).isNotEmpty()
+                }
+                if (!ready) {
+                    backupProgress = null
+                    backupEntry = null
+                    actions.onToast(
+                        "Todavía no respaldo el original: el contenedor no " +
+                            "está verificado o el original ya no está"
+                    )
+                    return@launch
+                }
+                val originals = withContext(Dispatchers.IO) {
+                    ContainerSpace.originals(entry)
+                }
+                val result = withContext(Dispatchers.IO) {
+                    OriginalBackup.copyToTree(context, treeUri, originals) {
+                        done, total, name ->
+                        backupProgress = "Respaldando $name: " +
+                            "${PreparedNotice.formatBytes(done)} de " +
+                            PreparedNotice.formatBytes(total)
+                    }
+                }
+                backupProgress = null
+                backupEntry = null
+                when {
+                    result.allVerified -> backupDeleteConfirm =
+                        entry to result.verified
+                    result.verified.isNotEmpty() -> {
+                        actions.onToast(
+                            "Respaldo parcial: solo te ofrezco borrar los " +
+                                "verificados. Falló: " +
+                                result.failed.joinToString(", ") { it.first.name }
+                        )
+                        backupDeleteConfirm = entry to result.verified
+                    }
+                    else -> actions.onToast(
+                        "No se pudo respaldar: " +
+                            (result.failed.firstOrNull()?.second
+                                ?: "motivo no registrado") +
+                            ". Tu original queda como estaba"
+                    )
+                }
+            }
+        }
+    }
     val mountIconDir = remember { store.mountIconDir() }
 
     // Modo Montaje (Fase 2): los juegos de la carpeta elegida, identificados
@@ -666,14 +749,14 @@ fun KyvrenRoot(
         val base = baseFileFor(entry)
         if (base == null) {
             actions.onToast(
-                "Para comprimir necesito tu archivo original del juego: " +
+                "Para preparar el contenedor necesito tu archivo original del juego: " +
                     "no lo encuentro en la carpeta ni en su ruta guardada"
             )
             return
         }
         detail = null
         compressConfirm = null
-        actions.onToast("Comprimiendo ${entry.label} para ahorrar espacio")
+        actions.onToast("Preparando el contenedor verificado de ${entry.label}")
         prepare(
             base, thenPlay = thenPlay, romfsKvpk = true,
             classicBytesBefore = classicBytes,
@@ -686,14 +769,14 @@ fun KyvrenRoot(
         val base = baseFileFor(entry)
         if (base == null) {
             actions.onToast(
-                "Para volver a paquete clásico necesito tu archivo original " +
+                "Para reparar la preparación necesito tu archivo original " +
                     "del juego: no lo encuentro en la carpeta ni en su ruta guardada"
             )
             return
         }
         detail = null
         kvpkFailureNotice = null
-        actions.onToast("Vuelvo ${entry.label} a paquete clásico")
+        actions.onToast("Reparo la preparación de ${entry.label}")
         prepare(
             base, thenPlay = thenPlay,
             keyOverride = entry.titleId, nameOverride = entry.label,
@@ -768,8 +851,8 @@ fun KyvrenRoot(
             }
             if (backup != null) {
                 actions.onToast(
-                    "Entro desde tu paquete clásico; el detalle ofrece " +
-                        "comprimirlo para ahorrar espacio"
+                    "Entro desde tu preparación actual; el detalle ofrece " +
+                        "preparar su contenedor verificado"
                 )
                 store.notePlayed(entry.titleId, entry.label)
                 actions.onRun(backup.pack, entry.label)
@@ -780,7 +863,7 @@ fun KyvrenRoot(
                     .let { File(it) }.takeIf { it.isFile }
             if (base != null) {
                 actions.onToast(
-                    "Preparo tu paquete comprimido y entro solo al terminar"
+                    "Preparo el contenedor verificado y entro solo al terminar"
                 )
                 prepare(
                     base, thenPlay = true, romfsKvpk = true,
@@ -791,7 +874,7 @@ fun KyvrenRoot(
                 kvpkFailureNotice = entry to
                     "este paquete quedó en el método anterior y no " +
                     "encuentro tu archivo original del juego en la " +
-                    "carpeta para preparar el paquete comprimido"
+                    "carpeta para preparar el contenedor verificado"
             }
         }
     }
@@ -876,7 +959,7 @@ fun KyvrenRoot(
                         KvpkLibrary.LaunchDecision.PLAY_CLASSIC_BACKUP -> {
                             val backup = decision.second
                             if (backup != null) {
-                                actions.onToast(KvpkLibrary.classicFallbackText())
+                                actions.onToast("El contenedor no se pudo leer: juego desde tu preparación de respaldo")
                                 store.notePlayed(entry.titleId, entry.label)
                                 actions.onRun(backup.pack, entry.label)
                             } else {
@@ -890,7 +973,7 @@ fun KyvrenRoot(
                         KvpkLibrary.LaunchDecision.BLOCKED ->
                             kvpkFailureNotice = entry to
                                 (decision.third ?: kvpk.reason
-                                    ?: "el paquete comprimido no se pudo leer")
+                                    ?: "el contenedor no se pudo leer")
                     }
                 }
                 return
@@ -1163,7 +1246,7 @@ fun KyvrenRoot(
             initial = File(basePath).parentFile ?: Environment.getExternalStorageDirectory(),
             title = "Reubicar archivo",
             onPicked = { file ->
-                actions.onToast("Archivo reubicado: preparo el paquete comprimido desde su nueva ruta")
+                actions.onToast("Archivo reubicado: preparo el contenedor desde su nueva ruta")
                 prepare(file, thenPlay = true, romfsKvpk = true)
             },
         )
@@ -1278,9 +1361,9 @@ fun KyvrenRoot(
             if (base != null) {
                 actions.onToast(
                     if (savedFix != null) {
-                        "Arreglo guardado: repreparo el comprimido y vuelvo a lanzar"
+                        "Arreglo guardado: repreparo el contenedor y vuelvo a lanzar"
                     } else {
-                        "Repreparo el paquete comprimido y vuelvo a lanzar"
+                        "Repreparo el contenedor y vuelvo a lanzar"
                     }
                 )
                 detail = null
@@ -1300,8 +1383,8 @@ fun KyvrenRoot(
         when {
             mountBase != null -> {
                 actions.onToast(
-                    if (savedFix != null) "Arreglo guardado: repreparo el comprimido y vuelvo a lanzar"
-                    else "Preparo el paquete comprimido y vuelvo a lanzar"
+                    if (savedFix != null) "Arreglo guardado: repreparo el contenedor y vuelvo a lanzar"
+                    else "Preparo el contenedor y vuelvo a lanzar"
                 )
                 detail = null
                 prepare(
@@ -1423,7 +1506,7 @@ fun KyvrenRoot(
     fun deleteClassicLeftover(entry: GameEntry) {
         val pack = entry.pack ?: return
         if (port.running) {
-            actions.onToast("Esperá a que termine la preparación para borrar el clásico")
+            actions.onToast("Esperá a que termine la preparación para borrar la extracción anterior")
             return
         }
         scope.launch {
@@ -1454,13 +1537,13 @@ fun KyvrenRoot(
             actions.onToast(
                 when {
                     result == null ->
-                        "Todavía no borro el clásico: jugá una vez montado para verificar el montaje"
+                        "Todavía no borro la extracción anterior: jugá una vez para verificar el contenedor"
                     result.failed.isNotEmpty() ->
-                        "No pude borrar todo el paquete clásico: revisá el registro compartido"
+                        "No pude borrar toda la extracción anterior: revisá el registro compartido"
                     result.freedBytes > 0 ->
-                        "Paquete clásico borrado: ${PreparedNotice.formatBytes(result.freedBytes)} " +
+                        "Extracción anterior borrada: ${PreparedNotice.formatBytes(result.freedBytes)} " +
                             "recuperados. Tus guardados y tu archivo original quedan."
-                    else -> "Ya no quedaba paquete clásico ocupando espacio"
+                    else -> "Ya no quedaba extracción anterior ocupando espacio"
                 }
             )
         }
@@ -1505,7 +1588,7 @@ fun KyvrenRoot(
                                     // Tamaño real del .kvpk y GB recuperados
                                     // exactos contra el clásico medido antes.
                                     actions.onToast(
-                                        PreparedNotice.compressedMessage(
+                                        ContainerSpace.preparedText(
                                             kvpkDone.bytes, job.classicBytesBefore,
                                         )
                                     )
@@ -1514,8 +1597,8 @@ fun KyvrenRoot(
                                     // el clásico sigue como estaba, nada se
                                     // borró sin verificar. Se dice, no se finge.
                                     actions.onToast(
-                                        "No se pudo comprimir: quedó tu paquete " +
-                                            "clásico como estaba y no se borró nada. " +
+                                        "No se pudo preparar el contenedor: tu preparación " +
+                                            "anterior quedó como estaba y no se borró nada. " +
                                             "El motivo está en el registro de la preparación."
                                     )
                                 } else {
@@ -1527,6 +1610,25 @@ fun KyvrenRoot(
                                     actions.onToast(
                                         PreparedNotice.message(source.length(), packBytes)
                                     )
+                                }
+                            }
+                            // Fase 4: contenedor verificado y Edward no
+                            // pidió jugar ya: se le ofrece respaldar el
+                            // original fuera del teléfono. Si pidió jugar,
+                            // no se interrumpe: la oferta queda en el
+                            // detalle del juego.
+                            if (job.tapped && !job.autoLaunch &&
+                                job.romfsKvpk && kvpkDone.ready
+                            ) {
+                                val prepared = library.games.firstOrNull {
+                                    it.titleId.equals(job.titleId, ignoreCase = true)
+                                } ?: games.firstOrNull { kyvPrepareKey(it) == job.key }
+                                if (prepared != null &&
+                                    withContext(Dispatchers.IO) {
+                                        ContainerSpace.originals(prepared).isNotEmpty()
+                                    }
+                                ) {
+                                    backupEntry = prepared
                                 }
                             }
                             if (job.autoLaunch) {
@@ -1566,7 +1668,7 @@ fun KyvrenRoot(
                                         basePath = job.basePath,
                                         mountPath = null,
                                         autoLaunch = job.autoLaunch,
-                                        reason = KvpkLibrary.failureText(kvpkFailure),
+                                        reason = ContainerSpace.failureText(kvpkFailure),
                                         entry = null,
                                         romfsKvpk = true,
                                         classicBytesBefore = job.classicBytesBefore,
@@ -1685,6 +1787,8 @@ fun KyvrenRoot(
             prepareError != null -> prepareError = null
             preparedMountNotice != null -> preparedMountNotice = null
             mountOffer != null -> mountOffer = null
+            backupDeleteConfirm != null -> backupDeleteConfirm = null
+            backupEntry != null -> backupEntry = null
             compressConfirm != null -> compressConfirm = null
             kvpkFailureNotice != null -> kvpkFailureNotice = null
             mountFailureNotice != null -> mountFailureNotice = null
@@ -1721,7 +1825,7 @@ fun KyvrenRoot(
             if (base == null) {
                 actions.onToast(
                     "No encuentro el archivo base de ${request.name} para " +
-                        "preparar el paquete clásico: revisá que siga en tu carpeta"
+                        "reparar la preparación: revisá que siga en tu carpeta"
                 )
                 return
             }
@@ -1729,9 +1833,9 @@ fun KyvrenRoot(
             // paquete clásico, como pidió la pantalla de bloqueo.
             actions.onToast(
                 if (request.fromCompressed) {
-                    "Preparo el paquete clásico de ${request.name} y juego"
+                    "Reparo la preparación de ${request.name} y juego"
                 } else {
-                    "Preparo el paquete comprimido de ${request.name} y juego"
+                    "Preparo el contenedor de ${request.name} y juego"
                 }
             )
             prepare(
@@ -1997,6 +2101,7 @@ fun KyvrenRoot(
                 onDeleteClassic = { deleteClassicLeftover(entry) },
                 onCompress = { compressConfirm = entry },
                 onReturnClassic = { returnToClassic(entry, thenPlay = false) },
+                onBackupOriginal = { backupEntry = entry },
             )
         }
 
@@ -2013,7 +2118,65 @@ fun KyvrenRoot(
             )
         }
 
-        // Guardián KVPK: motivo exacto, compartir registro y volver a
+        // Fase 4: oferta de respaldo del original y confirmación final de
+        // borrado, solo tras copia verificada. Conservarlo también se dice
+        // con su costo honesto, sin esconder el método anterior.
+        backupEntry?.let { entry ->
+            KyvrenBackupOriginalDialog(
+                entry = entry,
+                progress = backupProgress,
+                onChooseDestination = { backupLauncher.launch(null) },
+                onKeep = {
+                    backupEntry = null
+                    actions.onToast(
+                        "Tu archivo original queda en el teléfono, en tu carpeta"
+                    )
+                },
+                onClose = { if (backupProgress == null) backupEntry = null },
+            )
+        }
+        backupDeleteConfirm?.let { (entry, verifiedFiles) ->
+            KyvrenDeleteOriginalDialog(
+                entry = entry,
+                files = verifiedFiles,
+                onDelete = {
+                    backupDeleteConfirm = null
+                    val bytesBefore = verifiedFiles.sumOf { it.length() }
+                    scope.launch {
+                        val (deleted, failed) = withContext(Dispatchers.IO) {
+                            OriginalBackup.deleteOriginals(verifiedFiles)
+                        }
+                        detail = null
+                        library.rescan()
+                        actions.onToast(
+                            when {
+                                failed.isEmpty() ->
+                                    "Original respaldado y borrado del teléfono: " +
+                                        PreparedNotice.formatBytes(bytesBefore) +
+                                        " recuperados. El juego sigue " +
+                                        "desde su contenedor verificado"
+                                deleted.isNotEmpty() ->
+                                    "Borré parte del original; no pude borrar " +
+                                        failed.joinToString(", ") { it.name } +
+                                        " y sigue en tu carpeta"
+                                else ->
+                                    "No pude borrar el original del teléfono: " +
+                                        "sigue en tu carpeta y tu respaldo " +
+                                        "verificado queda donde lo elegiste"
+                            }
+                        )
+                    }
+                },
+                onKeep = {
+                    backupDeleteConfirm = null
+                    actions.onToast(
+                        "Respaldo verificado listo y tu original queda en el teléfono"
+                    )
+                },
+            )
+        }
+
+        // Guardián del contenedor: motivo exacto, compartir registro y volver a
         // clásico (o probar el comprimido de nuevo como elección explícita).
         kvpkFailureNotice?.let { (entry, reason) ->
             KyvrenKvpkFailureNotice(
@@ -2523,7 +2686,7 @@ private fun KyvrenHome(
                     val selectedKvpk = selected.pack?.kvpk ?: KvpkLibrary.NONE
                     if (selectedKvpk.ready) {
                         Text(
-                            "COMPRIMIDO · " + PreparedNotice.formatBytes(
+                            "CONTENEDOR · " + PreparedNotice.formatBytes(
                                 selectedKvpk.bytes
                             ),
                             color = KyvWhite,
@@ -2536,7 +2699,7 @@ private fun KyvrenHome(
                         )
                     } else if (selectedKvpk.broken) {
                         Text(
-                            "COMPRIMIDO · NO SE PUEDE LEER",
+                            "CONTENEDOR · NO SE PUEDE LEER",
                             color = KyvWhite,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Black,
@@ -2547,7 +2710,7 @@ private fun KyvrenHome(
                         )
                     } else if (selected.pack?.romfsMount?.isNotBlank() == true) {
                         Text(
-                            "PREPARAR COMPRIMIDO",
+                            "PREPARAR CONTENEDOR",
                             color = KyvWhite,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Black,
@@ -2768,10 +2931,10 @@ private fun KyvrenGames(
                                 Text(
                                     when {
                                         entryKvpk.ready ->
-                                            KvpkLibrary.statusText(entryKvpk)
-                                                ?: "Listo · comprimido"
+                                            ContainerSpace.statusText(entryKvpk)
+                                                ?: "Listo"
                                         entryKvpk.broken ->
-                                            "Comprimido · no se puede leer"
+                                            "Contenedor con un problema"
                                         library.statusOf(entry) == GameStatus.DONE &&
                                             entry.pack?.romfsMount?.takeIf { it.isNotBlank() }?.let { mount ->
                                                 MountLibrary.missingOrigins(mount) { File(it).isFile }
@@ -2780,7 +2943,7 @@ private fun KyvrenGames(
                                             "Archivo no encontrado"
                                         library.statusOf(entry) == GameStatus.DONE &&
                                             entry.pack?.romfsMount?.isNotBlank() == true ->
-                                            "Tocar para preparar comprimido"
+                                            "Tocar para preparar el contenedor"
                                         library.statusOf(entry) == GameStatus.DONE &&
                                             entry.pack?.romfsMount.isNullOrBlank() &&
                                             entry.mount?.hasBase == true ->
@@ -3083,44 +3246,42 @@ private fun KyvrenSettings(
             }
         }
 
-        // Modo Montaje (Fase 5): la caché en disco, visible y borrable.
-        var cacheBreakdown by remember { mutableStateOf<MountCache.Breakdown?>(null) }
+        // Fase 4: espacio real en Configuración. Total de contenedores
+        // verificados medido en disco y limpieza de la caché desechable
+        // (capturas, texturas transcodificadas, miniaturas y cachés de
+        // shaders que se reconstruyen solas). Nunca guardados ni
+        // contenedores jugables: el borrado va por lista cerrada de
+        // nombres en ContainerSpace y pide dos toques.
+        var containerTotals by remember {
+            mutableStateOf<ContainerSpace.ContainerTotals?>(null)
+        }
+        var disposableBytes by remember { mutableStateOf<Long?>(null) }
         var cacheConfirm by remember { mutableStateOf(false) }
         val cacheScope = rememberCoroutineScope()
         LaunchedEffect(games) {
-            cacheBreakdown = withContext(Dispatchers.IO) {
-                MountCache.breakdown(MountCache.roots(games, mountIconDir))
+            val measured = withContext(Dispatchers.IO) {
+                ContainerSpace.containerTotals(games) to
+                    ContainerSpace.disposableBytes(
+                        ContainerSpace.disposableRoots(games, mountIconDir)
+                    )
             }
+            containerTotals = measured.first
+            disposableBytes = measured.second
         }
         KyvrenSettingCard(
             icon = Icons.Filled.Delete,
-            title = "Caché de preparación",
-            desc = cacheBreakdown?.let { b ->
-                "Total: ${PreparedNotice.formatBytes(b.total)} · módulos en caché " +
-                    "${PreparedNotice.formatBytes(b.modules)} · shaders compartidos " +
-                    "${PreparedNotice.formatBytes(b.sharedShaders)} · capturas " +
-                    "${PreparedNotice.formatBytes(b.captures)} · texturas transcodificadas " +
-                    "${PreparedNotice.formatBytes(b.textures)} · miniaturas " +
-                    "${PreparedNotice.formatBytes(b.icons)}. En GPU sin BC (Mali) las texturas " +
-                    "transcodificadas quedan en disco y esta caché puede crecer; en Adreno con " +
-                    "BC no se transcodifica nada. Lo desechable (capturas, texturas y " +
-                    "miniaturas) tiene un techo de " +
-                    "${PreparedNotice.formatBytes(MountCache.DISPOSABLE_CAP_BYTES)}: hoy va en " +
-                    "${PreparedNotice.formatBytes(MountCache.disposableBytes(b))}" +
-                    if (MountCache.disposableBytes(b) > MountCache.DISPOSABLE_CAP_BYTES) {
-                        ", por encima del techo: «Ajustar al límite» borra lo más viejo."
-                    } else {
-                        ", dentro del techo."
-                    } +
-                    " Limpiarla no borra juegos ni guardados: la próxima preparación " +
-                    "re-extrae los módulos y las capturas se vuelven a capturar."
-            } ?: "Midiendo la caché de preparación…",
+            title = "Espacio de tus juegos",
+            desc = if (containerTotals == null || disposableBytes == null) {
+                "Midiendo tus contenedores y la caché desechable…"
+            } else {
+                ContainerSpace.settingsText(containerTotals!!, disposableBytes!!)
+            },
         ) {
             KyvrenRedButton(
                 when {
                     portRunning -> "Esperá a que termine la preparación"
-                    cacheConfirm -> "Tocá de nuevo para limpiar la caché"
-                    else -> "Limpiar caché de preparación"
+                    cacheConfirm -> "Tocá de nuevo para limpiar la caché desechable"
+                    else -> "Limpiar caché desechable"
                 },
                 Icons.Filled.Delete,
             ) {
@@ -3131,38 +3292,25 @@ private fun KyvrenSettings(
                         cacheConfirm = false
                         cacheScope.launch {
                             val freed = withContext(Dispatchers.IO) {
-                                MountCache.clear(MountCache.roots(games, mountIconDir))
+                                ContainerSpace.clearDisposable(
+                                    ContainerSpace.disposableRoots(games, mountIconDir)
+                                )
                             }
-                            cacheBreakdown = withContext(Dispatchers.IO) {
-                                MountCache.breakdown(MountCache.roots(games, mountIconDir))
+                            disposableBytes = withContext(Dispatchers.IO) {
+                                ContainerSpace.disposableBytes(
+                                    ContainerSpace.disposableRoots(games, mountIconDir)
+                                )
                             }
                             actions.onToast(
-                                "Caché de preparación limpia: ${PreparedNotice.formatBytes(freed)} liberados"
+                                if (freed > 0) {
+                                    "Caché desechable limpia: " +
+                                        "${PreparedNotice.formatBytes(freed)} " +
+                                        "liberados. Tus guardados y contenedores quedan"
+                                } else {
+                                    "No había caché desechable para limpiar"
+                                }
                             )
                         }
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            KyvrenChip("Ajustar caché desechable al límite", false) {
-                if (!portRunning) {
-                    cacheScope.launch {
-                        val freed = withContext(Dispatchers.IO) {
-                            MountCache.trimDisposable(
-                                MountCache.roots(games, mountIconDir)
-                            )
-                        }
-                        cacheBreakdown = withContext(Dispatchers.IO) {
-                            MountCache.breakdown(MountCache.roots(games, mountIconDir))
-                        }
-                        actions.onToast(
-                            if (freed > 0) {
-                                "Caché ajustada al límite: " +
-                                    "${PreparedNotice.formatBytes(freed)} liberados"
-                            } else {
-                                "La caché desechable ya está dentro del límite"
-                            }
-                        )
                     }
                 }
             }
@@ -3605,7 +3753,7 @@ private fun KyvrenPrepareErrorDialog(
                 KyvrenRedButton("Reintentar", Icons.Filled.Refresh) { onRetry() }
                 if (error.mountPath != null || error.romfsKvpk) {
                     Text(
-                        "Preparar paquete clásico",
+                        "Reparar la preparación",
                         color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier.clip(RoundedCornerShape(999.dp))
                             .background(Color(0xFF23232B))
@@ -3649,7 +3797,7 @@ private fun KyvrenPreparing(
         ) {
             Text(
                 when {
-                    job?.romfsKvpk == true -> "Comprimiendo ${job.name}"
+                    job?.romfsKvpk == true -> "Preparando el contenedor de ${job.name}"
                     job != null -> "Preparando ${job.name}"
                     else -> "Preparando tu juego"
                 },
@@ -3658,9 +3806,14 @@ private fun KyvrenPreparing(
             Spacer(Modifier.height(6.dp))
             Text(
                 if (job?.romfsKvpk == true) {
-                    "Guardando el RomFS en romfs.kvpk verificado. " +
-                        KvpkLibrary.estimateText(job.classicBytesBefore) +
-                        " Nada se borra si la verificación falla."
+                    "Guardando el juego en su contenedor verificado. " +
+                        (if (job.classicBytesBefore > 0) {
+                            "La preparación anterior ocupa " +
+                                PreparedNotice.formatBytes(job.classicBytesBefore) + ". "
+                        } else {
+                            ""
+                        }) +
+                        "Nada se borra si la verificación falla."
                 } else {
                     "Sin perfil y sin porteo: la capa universal deduce todo de los archivos del juego."
                 },
@@ -3779,6 +3932,7 @@ private fun KyvrenDetail(
     onDeleteClassic: () -> Unit = {},
     onCompress: () -> Unit = {},
     onReturnClassic: () -> Unit = {},
+    onBackupOriginal: () -> Unit = {},
 ) {
     val done = library.statusOf(entry) == GameStatus.DONE
     val kvpk = mountInfo?.kvpk ?: entry.pack?.kvpk ?: KvpkLibrary.NONE
@@ -3820,15 +3974,15 @@ private fun KyvrenDetail(
                         when {
                             kvpk.ready ->
                                 append(
-                                    KvpkLibrary.statusText(kvpk)
-                                        ?: "Listo · comprimido"
+                                    ContainerSpace.statusText(kvpk)
+                                        ?: "Listo"
                                 )
                             kvpk.broken ->
-                                append("Comprimido · no se puede leer")
+                                append("Contenedor con un problema")
                             done && missingOrigins.isNotEmpty() ->
                                 append("Archivo original no encontrado")
                             done && entry.pack?.romfsMount?.isNotBlank() == true ->
-                                append("Tocar Jugar para preparar el paquete comprimido")
+                                append("Tocar Jugar para preparar el contenedor verificado")
                             done -> append("Listo")
                             mount != null && mountMissing -> append("Archivo no encontrado")
                             prepareState == KyvPrepareState.PREPARING -> append("Preparando…")
@@ -3870,9 +4024,9 @@ private fun KyvrenDetail(
                     Text(
                         if (missingOrigins.isNotEmpty()) {
                             "Ya no está: " + missingOrigins.joinToString(", ") { File(it).name } +
-                                ". Reubicalo para preparar el paquete comprimido; tus guardados quedan."
+                                ". Reubicalo para preparar el contenedor; tus guardados quedan."
                         } else {
-                            "Tu archivo original: de ahí se prepara el paquete comprimido."
+                            "Tu archivo original: de ahí se prepara el contenedor verificado."
                         },
                         color = KyvMuted, fontSize = 12.5.sp,
                     )
@@ -3934,8 +4088,8 @@ private fun KyvrenDetail(
                 Spacer(Modifier.height(14.dp))
                 Text(
                     if (mount != null && entry.pack == null) {
-                        "Está en tu carpeta. La primera vez se prepara el paquete " +
-                            "comprimido en segundo plano (o al tocar Preparar y jugar) " +
+                        "Está en tu carpeta. La primera vez se prepara su " +
+                            "contenedor en segundo plano (o al tocar Preparar y jugar) " +
                             "y después entra directo."
                     } else {
                         "Si algo falla al jugar, compartí el registro: dice qué pidió el juego y qué faltó."
@@ -3954,6 +4108,7 @@ private fun KyvrenDetail(
                         onDeleteClassic = onDeleteClassic,
                         onCompress = onCompress,
                         onReturnClassic = onReturnClassic,
+                        onBackupOriginal = onBackupOriginal,
                         onShareLog = onShareLog,
                     )
                 }
@@ -3977,11 +4132,12 @@ private fun KyvrenDetail(
 }
 
 /**
- * Pulido del montaje, pantalla del juego: cuánto ocupa el paquete clásico
- * que quedó, el montado como camino preferido con el clásico de respaldo
- * visible, y el borrado del clásico solo cuando el montaje ya se verificó
- * jugando y Edward lo toca (confirmación en dos toques, en español).
- * Guardados y archivo original nunca se tocan desde acá.
+ * Fase 4, pantalla del juego: el contenedor como preparación normal, el
+ * espacio real medido (contenedor + módulos + shaders + resto, sin
+ * guardados ni original en la cuenta) y, con el contenedor verificado, la
+ * oferta de respaldar el archivo original fuera del teléfono. Ningún
+ * botón ofrece otro método: la preparación anterior solo aparece como
+ * reparación cuando el contenedor tiene un problema.
  */
 @Composable
 private fun KyvrenMountSpaceSection(
@@ -3992,12 +4148,34 @@ private fun KyvrenMountSpaceSection(
     onDeleteClassic: () -> Unit,
     onCompress: () -> Unit = {},
     onReturnClassic: () -> Unit = {},
+    onBackupOriginal: () -> Unit = {},
     onShareLog: () -> Unit,
 ) {
     val pack = entry.pack ?: return
     val mounted = pack.romfsMount.isNotBlank()
     val kvpk = info?.kvpk ?: pack.kvpk
-    var confirmDelete by remember(entry.key) { mutableStateOf(false) }
+    val context = LocalContext.current
+    var space by remember(entry.key) {
+        mutableStateOf<ContainerSpace.Breakdown?>(null)
+    }
+    var originalBytes by remember(entry.key) { mutableStateOf(0L) }
+    var verified by remember(entry.key) { mutableStateOf(false) }
+    LaunchedEffect(entry.key, kvpk.bytes, kvpk.kind) {
+        val hostPath = File(
+            context.filesDir,
+            "runtimes/${entry.titleId.lowercase()}/libdmhost.so",
+        ).absolutePath
+        val measured = withContext(Dispatchers.IO) {
+            Triple(
+                ContainerSpace.measure(entry),
+                ContainerSpace.originalsBytes(entry),
+                ContainerSpace.containerVerified(entry, hostPath),
+            )
+        }
+        space = measured.first
+        originalBytes = measured.second
+        verified = measured.third
+    }
     Column(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
@@ -4007,10 +4185,9 @@ private fun KyvrenMountSpaceSection(
     ) {
         Text(
             when {
-                kvpk.ready -> "Paquete comprimido (recomendado)"
-                kvpk.broken -> "Paquete comprimido con un problema"
-                mounted -> "Preparar paquete comprimido"
-                else -> "Ahorrar espacio: paquete comprimido"
+                kvpk.ready -> "Contenedor verificado"
+                kvpk.broken -> "Contenedor con un problema"
+                else -> "Preparación del juego"
             },
             color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold,
         )
@@ -4018,53 +4195,60 @@ private fun KyvrenMountSpaceSection(
         Text(
             when {
                 kvpk.ready ->
-                    "Listo · comprimido · ${PreparedNotice.formatBytes(kvpk.bytes)} " +
-                        "en romfs.kvpk. Jugar entra directo, sin diálogos: el juego " +
-                        "vive en el archivo comprimido verificado y ya no depende " +
-                        "del montaje desde el dump. Tus guardados, módulos y " +
-                        "shaders quedan como estaban."
+                    "Listo: el juego vive en su contenedor verificado de " +
+                        "${PreparedNotice.formatBytes(kvpk.bytes)} y Jugar entra " +
+                        "directo, sin depender de tu archivo original. Tus " +
+                        "guardados, módulos y shaders quedan como estaban."
                 kvpk.broken ->
-                    "No se puede leer el paquete comprimido: " +
+                    "No se puede leer el contenedor: " +
                         "${kvpk.reason ?: "motivo no registrado"}. No lo lanzo a " +
-                        "pantalla negra: volvé a paquete clásico o compartí el " +
+                        "pantalla negra: repará la preparación o compartí el " +
                         "registro. Tus guardados, módulos y shaders quedan intactos."
                 mounted ->
-                    "Este paquete quedó en el método anterior. Tocá Jugar o el " +
-                        "botón de abajo: se prepara el paquete comprimido desde tu " +
-                        "archivo original, verificado byte a byte, y entra solo al " +
-                        "terminar. Tus guardados quedan intactos."
-                info == null -> "Midiendo cuánto ocupa el paquete clásico…"
+                    "Este juego quedó en el método anterior, con los fallos ya " +
+                        "conocidos de ese camino. Tocá Jugar o el botón de abajo: " +
+                        "se prepara su contenedor desde tu archivo original, " +
+                        "verificado byte a byte, y entra solo al terminar. Tus " +
+                        "guardados quedan intactos."
+                info == null -> "Midiendo cuánto ocupa la preparación…"
                 else ->
-                    "Paquete clásico: ${PreparedNotice.formatBytes(info.classicBytes)}. " +
-                        "Comprimirlo es el camino recomendado para recuperar espacio: " +
-                        "queda un solo romfs.kvpk verificado y Jugar entra directo."
+                    "La preparación actual ocupa " +
+                        "${PreparedNotice.formatBytes(info.classicBytes)}. " +
+                        "Preparar su contenedor verificado es el camino normal: " +
+                        "queda un solo archivo del juego y Jugar entra directo."
             },
             color = KyvMuted, fontSize = 13.5.sp,
         )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            space?.let { ContainerSpace.detailText(it, originalBytes) }
+                ?: "Midiendo el espacio real que ocupa este juego…",
+            color = KyvWhite, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
+        )
         Spacer(Modifier.height(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (kvpk.compressed) {
-                KyvrenChip("Volver a paquete clásico", false) { onReturnClassic() }
-            } else if (mounted) {
-                // Paquete del método anterior: la acción que funciona,
-                // siempre visible. Nunca un callejón.
+            if (verified && originalBytes > 0) {
                 KyvrenRedButton(
-                    "Preparar comprimido y jugar", Icons.Filled.PlayArrow,
+                    "Respaldar el original fuera del teléfono",
+                    Icons.Filled.Folder,
+                ) { onBackupOriginal() }
+                Text(
+                    ContainerSpace.keepOriginalText(),
+                    color = KyvMuted, fontSize = 12.5.sp,
+                )
+            }
+            when {
+                kvpk.broken -> KyvrenRedButton(
+                    "Reparar la preparación y jugar", Icons.Filled.Refresh,
+                ) { onReturnClassic() }
+                mounted && !kvpk.ready -> KyvrenRedButton(
+                    "Preparar contenedor y jugar", Icons.Filled.PlayArrow,
                 ) { onPlayMounted() }
-            } else {
-                KyvrenRedButton(
-                    "Comprimir para ahorrar espacio", Icons.Filled.Refresh,
+                !kvpk.ready -> KyvrenRedButton(
+                    "Preparar contenedor verificado", Icons.Filled.Refresh,
                 ) { onCompress() }
             }
             KyvrenChip("Compartir registro", false) { onShareLog() }
-        }
-        if (confirmDelete) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Se borra solo la extracción del paquete clásico. No se borran tus " +
-                    "guardados, ni los módulos, ni los shaders, ni tu archivo original.",
-                color = KyvMuted, fontSize = 12.5.sp,
-            )
         }
     }
 }
@@ -4107,8 +4291,7 @@ private fun KyvrenMountNotice(
                         "Ya no está donde estaba: $missingNames. Reubicalo y la entrada lo sigue " +
                             "sin perder su nombre ni su icono" +
                             if (baseThere) {
-                                ", o prepará el paquete clásico desde el juego base y jugá " +
-                                    "desde la extracción."
+                                ", o prepará su contenedor desde el juego base y jugá."
                             } else {
                                 "."
                             }
@@ -4118,9 +4301,9 @@ private fun KyvrenMountNotice(
                     mount != null && !mount.hasBase ->
                         "Esto no es el juego base: falta el juego base en la carpeta para poder jugarlo."
                     else ->
-                        "Al jugar, la primera vez se prepara lo ligero (configuración y " +
-                            "shaders) y después entra directo; el juego se lee del archivo " +
-                            "original, sin copiar su RomFS. No borres ni muevas ese archivo."
+                        "Al jugar, la primera vez se prepara su contenedor " +
+                            "verificado y después entra directo, sin depender de " +
+                            "tu archivo original."
                 },
                 color = KyvMuted, fontSize = 14.sp,
             )
@@ -4135,7 +4318,7 @@ private fun KyvrenMountNotice(
                     if (baseThere) {
                         // Fase 7: fallback clásico visible, con el motivo arriba.
                         Text(
-                            "Paquete clásico",
+                            "Reparar preparación",
                             color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier.clip(RoundedCornerShape(999.dp))
                                 .background(Color(0xFF23232B))
@@ -4205,32 +4388,34 @@ private fun KyvrenCompressConfirm(
                 .padding(28.dp),
         ) {
             Text(
-                "Comprimir ${entry.label} para ahorrar espacio",
+                "Preparar el contenedor verificado de ${entry.label}",
                 color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                "Se prepara el paquete clásico de siempre y su RomFS queda " +
-                    "guardado en un solo archivo romfs.kvpk comprimido y " +
-                    "verificado. Después Jugar entra directo, sin depender " +
-                    "del montaje desde tu archivo original.\n\n" +
-                    (classicBytes?.let { KvpkLibrary.estimateText(it) }
-                        ?: "Midiendo cuánto ocupa tu paquete clásico…") +
+                "Se prepara el juego como siempre y queda guardado en un solo " +
+                    "contenedor verificado. Después Jugar entra directo, sin " +
+                    "depender de tu archivo original.\n\n" +
+                    (classicBytes?.let {
+                        "Tu preparación actual ocupa " +
+                            PreparedNotice.formatBytes(it) +
+                            ". La cifra exacta del contenedor te la digo al " +
+                            "terminar, ya medida en el teléfono."
+                    } ?: "Midiendo cuánto ocupa tu preparación actual…") +
                     "\n\nTus guardados, módulos y shaders se conservan. La " +
-                    "extracción clásica se poda solo después de verificar el " +
-                    "comprimido: si la verificación falla, no se borra nada y " +
-                    "tu paquete clásico queda como estaba. Cuando quieras, " +
-                    "desde el detalle podés volver a paquete clásico.",
+                    "extracción anterior se poda solo después de verificar " +
+                    "el contenedor: si la verificación falla, no se borra " +
+                    "nada y tu preparación queda como estaba.",
                 color = KyvMuted, fontSize = 14.sp,
             )
             Spacer(Modifier.height(24.dp))
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                KyvrenRedButton("Comprimir y jugar", Icons.Filled.PlayArrow) {
+                KyvrenRedButton("Preparar contenedor y jugar", Icons.Filled.PlayArrow) {
                     onCompress(classicBytes ?: 0, true)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        "Solo comprimir",
+                        "Solo preparar",
                         color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier.clip(RoundedCornerShape(999.dp))
                             .background(Color(0xFF23232B))
@@ -4284,11 +4469,11 @@ private fun KyvrenKvpkFailureNotice(
             Text(entry.label, color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
             Text(
-                KvpkLibrary.failureText(reason) +
+                ContainerSpace.failureText(reason) +
                     if (baseThere) {
                         ""
                     } else {
-                        " Para volver a clásico necesito tu archivo original " +
+                        " Para reparar la preparación necesito tu archivo original " +
                             "del juego y no lo encuentro en la carpeta ni en " +
                             "su ruta guardada."
                     },
@@ -4298,12 +4483,12 @@ private fun KyvrenKvpkFailureNotice(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (baseThere) {
                     KyvrenRedButton(
-                        "Volver a paquete clásico y jugar", Icons.Filled.PlayArrow,
+                        "Reparar la preparación y jugar", Icons.Filled.PlayArrow,
                     ) { onReturnClassic() }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        "Probar comprimido de nuevo",
+                        "Probar el contenedor de nuevo",
                         color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier.clip(RoundedCornerShape(999.dp))
                             .background(Color(0xFF23232B))
@@ -4340,3 +4525,176 @@ private fun fallbackMountFiles(files: List<File>, reason: String): List<MountFil
             reason = reason,
         )
     }
+
+/**
+ * Fase 4: oferta de respaldar el original fuera del teléfono, solo con el
+ * contenedor verificado. Edward elige el destino con el selector del
+ * sistema (disco externo, tarjeta u otra carpeta): la app no puede mover
+ * archivos a un disco externo sin ese selector, y acá se dice así. La
+ * copia se verifica antes de ofrecer borrar nada; conservar el original
+ * también se ofrece, con su costo honesto.
+ */
+@Composable
+private fun KyvrenBackupOriginalDialog(
+    entry: GameEntry,
+    progress: String?,
+    onChooseDestination: () -> Unit,
+    onKeep: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    var offer by remember(entry.key) { mutableStateOf<String?>(null) }
+    var offerLoaded by remember(entry.key) { mutableStateOf(false) }
+    LaunchedEffect(entry.key) {
+        val hostPath = File(
+            context.filesDir,
+            "runtimes/${entry.titleId.lowercase()}/libdmhost.so",
+        ).absolutePath
+        offer = withContext(Dispatchers.IO) {
+            val originals = ContainerSpace.originals(entry)
+            if (originals.isEmpty() ||
+                !ContainerSpace.containerVerified(entry, hostPath)
+            ) {
+                null
+            } else {
+                ContainerSpace.backupOfferText(
+                    gameName = entry.label,
+                    originalBytes = originals.sumOf { it.length() },
+                    fileCount = originals.size,
+                    playedVerified =
+                        ContainerSpace.containerPlayedVerified(entry, hostPath),
+                )
+            }
+        }
+        offerLoaded = true
+    }
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.padding(horizontal = 16.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(28.dp),
+        ) {
+            Text(
+                "Respaldar tu archivo original",
+                color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                progress ?: offer ?: if (offerLoaded) {
+                    "Todavía no ofrezco respaldar el original: el contenedor " +
+                        "no está verificado o el original ya no está en el teléfono."
+                } else {
+                    "Comprobando el contenedor verificado y tu archivo original…"
+                },
+                color = KyvMuted, fontSize = 14.sp,
+            )
+            if (progress == null && offer != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    ContainerSpace.keepOriginalText(),
+                    color = KyvMuted, fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "El destino lo elegís vos en el selector del sistema: un " +
+                        "disco externo, una tarjeta u otra carpeta. KYVREN no " +
+                        "puede moverlo a un disco externo sin que vos elijas " +
+                        "esa carpeta.",
+                    color = KyvMuted, fontSize = 13.sp,
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (progress == null && offer != null) {
+                    KyvrenRedButton(
+                        "Elegir destino y respaldar", Icons.Filled.Folder,
+                    ) { onChooseDestination() }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (progress == null) {
+                        Text(
+                            "Conservar en el teléfono",
+                            color = KyvWhite, fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xFF23232B))
+                                .clickable { onKeep() }
+                                .padding(horizontal = 20.dp, vertical = 13.dp),
+                        )
+                    }
+                    Text(
+                        "Cerrar",
+                        color = KyvMuted, fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                            .clickable { onClose() }
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Fase 4: confirmación final, separada de la copia. Solo se llega acá con
+ * el respaldo ya verificado byte a byte; borrar el original del teléfono
+ * es decisión de Edward en este toque, nunca automática.
+ */
+@Composable
+private fun KyvrenDeleteOriginalDialog(
+    entry: GameEntry,
+    files: List<File>,
+    onDelete: () -> Unit,
+    onKeep: () -> Unit,
+) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.padding(horizontal = 16.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(KyvPanel)
+                .border(1.5.dp, KyvRed.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                .padding(28.dp),
+        ) {
+            Text(
+                "Respaldo verificado: ${entry.label}",
+                color = KyvWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                ContainerSpace.deleteOriginalConfirmText(
+                    originalBytes = files.sumOf { it.length() },
+                    fileCount = files.size,
+                ),
+                color = KyvMuted, fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(24.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                KyvrenRedButton(
+                    "Borrar del teléfono y recuperar el espacio",
+                    Icons.Filled.Delete,
+                ) { onDelete() }
+                Text(
+                    "Conservar el original en el teléfono",
+                    color = KyvWhite, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xFF23232B))
+                        .clickable { onKeep() }
+                        .padding(horizontal = 20.dp, vertical = 13.dp),
+                )
+            }
+        }
+    }
+}
