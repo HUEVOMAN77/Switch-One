@@ -1,8 +1,11 @@
 """Bounded export checks and expected shader inventories; no graphics driver required."""
+import hashlib
 import json
+import os
 import re
-from pathlib import Path
 import struct
+import tempfile
+from pathlib import Path
 
 import dmsv
 
@@ -73,8 +76,11 @@ def validate_bindings(bindings, resource):
                 raise ValueError('storage buffer reflection does not match SPIR-V')
 
 
-def output(directory, key, stage):
-    spv, reflection = Path(directory) / f'{key}.spv', Path(directory) / f'{key}.res.json'
+def output(directory, key, stage, stem=None):
+    # stem: the files' name when it is not the key (a checkpoint entry, <key>.<job hash>); the reflection
+    # must still name the key itself
+    stem = key if stem is None else stem
+    spv, reflection = Path(directory) / f'{stem}.spv', Path(directory) / f'{stem}.res.json'
     if not spv.is_file(): return None
     data = spv.read_bytes(); validate_spirv(data, stage)
     if not reflection.is_file(): raise ValueError(f'{key}: translator omitted reflection')
@@ -107,3 +113,98 @@ def check_bundle(path, report):
             emitted[key] = stage
     if set(emitted) | failed != set(expected): raise ValueError('shader export inventory is incomplete')
     return len(emitted), len(expected), not failed
+
+
+# One translation process's batch, in shaders. Bounded, never a share of the whole set: the old split gave each
+# worker selected[i::jobs] -- thousands of shaders in one .NET run for a game like Ori (52,638) -- so a worker's
+# memory grew with the game, progress only moved when a whole share ended (the ~50% the player saw), and a system
+# kill (the phone restarting its screen) lost every shader translated so far. 256 keeps one process's work small
+# next to the 600 MB/worker budget porter/memory.py plans with, makes progress move per batch, and bounds what a
+# kill can lose to the batches in flight; the extra .NET starts (a few hundred for the largest games, jobs at a
+# time) cost far less than retranslating. No extra worker cap for huge counts: with the batch bounded, a worker's
+# memory no longer follows the count, so memory.jobs' free-memory cap is the right and only one.
+BATCH_SHADERS = 256
+
+
+def batches(selected, size=BATCH_SHADERS):
+    """The selected shader keys in bounded batches, in order: at most `size` per translation process,
+    however many shaders the game has. Concurrency is the caller's --jobs, not the batch count"""
+    if size < 1: raise ValueError(f'batch size must be positive: {size}')
+    return [selected[i:i + size] for i in range(0, len(selected), size)]
+
+
+def checkpoint_stem(key, job, code):
+    """A checkpoint entry's file stem for one translation job: the shader key plus a hash of everything the
+    translation depends on that the job itself carries (its stage, facts, attributes, masks -- the 'code' path
+    is a temp folder's, so the code bytes hash instead). A later pass that retranslates the same key with a
+    changed job (integer inputs, fetch1d, the geometry mask) therefore never reuses the earlier pass's output,
+    and neither does a changed code area under the same key"""
+    h = hashlib.sha256(json.dumps({k: v for k, v in job.items() if k != 'code'}, sort_keys=True).encode())
+    h.update(b'\0'); h.update(code)
+    return f'{key}.{h.hexdigest()[:16]}'
+
+
+def _atomic_copy(src, dst):
+    """Copy src onto dst whole or not at all (a temp file in dst's folder, then a rename): a kill mid-copy
+    leaves the old dst, never a truncated one. Returns the copied bytes' sha256"""
+    dst = Path(dst); dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f'.{dst.name}.', suffix='.tmp', dir=dst.parent)
+    try:
+        h = hashlib.sha256()
+        with os.fdopen(fd, 'wb') as out, open(src, 'rb') as inp:
+            while chunk := inp.read(1 << 20):
+                h.update(chunk); out.write(chunk)
+        os.replace(tmp, dst)
+        return h.hexdigest()
+    except BaseException:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
+
+
+def checkpoint_store(checkpoint, work, key, stem):
+    """Leave one finished shader's outputs in the checkpoint, atomically: <stem>.spv and <stem>.res.json are
+    copied whole, then <stem>.ok -- holding both files' hashes -- is renamed in last as the commit point. A kill
+    before the marker leaves an entry whose hashes do not match, which checkpoint_restore refuses and the shader
+    is retranslated; a kill after it loses nothing. False when the work folder holds no whole output pair"""
+    work, checkpoint = Path(work), Path(checkpoint)
+    spv, res = work / f'{key}.spv', work / f'{key}.res.json'
+    if not (spv.is_file() and spv.stat().st_size and res.is_file() and res.stat().st_size): return False
+    checkpoint.mkdir(parents=True, exist_ok=True)
+    hashes = [_atomic_copy(spv, checkpoint / f'{stem}.spv'), _atomic_copy(res, checkpoint / f'{stem}.res.json')]
+    marker = checkpoint / f'{stem}.ok'
+    fd, tmp = tempfile.mkstemp(prefix=f'.{stem}.', suffix='.tmp', dir=checkpoint)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f: f.write('\n'.join(hashes) + '\n')
+        os.replace(tmp, marker)
+    except BaseException:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
+    return True
+
+
+def checkpoint_restore(checkpoint, work, key, stage, stem):
+    """Reuse a checkpointed shader instead of retranslating it: the entry is trusted only when its marker's
+    hashes match both files and output() validates the pair (SPIR-V header/entry point, reflection identity).
+    Anything else -- no marker, a hash mismatch, a truncated or wrong-stage module -- returns False and the
+    caller retranslates the shader. A restored pair lands in the work folder whole (atomic copies)"""
+    checkpoint, work = Path(checkpoint), Path(work)
+    def refuse():
+        # No stale pair in the work folder either: what is retranslated starts from nothing
+        for suffix in ('.spv', '.res.json'):
+            try: (work / f'{key}{suffix}').unlink()
+            except OSError: pass
+        return False
+    try:
+        want = (checkpoint / f'{stem}.ok').read_text(encoding='utf-8').split()
+        if len(want) != 2: return refuse()
+        for suffix, digest in zip(('.spv', '.res.json'), want):
+            data = (checkpoint / f'{stem}{suffix}').read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest: return refuse()
+        if output(checkpoint, key, stage, stem=stem) is None: return refuse()
+        _atomic_copy(checkpoint / f'{stem}.spv', work / f'{key}.spv')
+        _atomic_copy(checkpoint / f'{stem}.res.json', work / f'{key}.res.json')
+        return True
+    except Exception:
+        return refuse()

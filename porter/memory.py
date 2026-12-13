@@ -1,9 +1,12 @@
 # The device's free memory, and how many translation workers it can afford.
 #
-# The shader translation stage cuts the shaders into batches and runs one translation process per batch: as many as the device has cores.
-# Each of those processes holds the .NET runtime and its own batch, so a phone with little memory free runs out of it and the system
-# kills the build (the player sees the port interrupted, with nothing to read). The number of processes therefore follows the memory
-# the device has free when the stage starts: plenty of it -> one per core (as before), little of it -> fewer, so the build finishes.
+# The shader translation stage cuts the shaders into bounded batches (shader_products.BATCH_SHADERS) and runs at most one translation
+# process per core, a batch at a time. Each of those processes holds the .NET runtime and its own batch, so a phone with little memory
+# free runs out of it and the system kills the build (the player sees the port interrupted, with nothing to read). The number of
+# processes therefore follows the memory the device has free when the stage starts: plenty of it -> one per core (as before), little
+# of it -> fewer, so the build finishes. No extra cap for huge shader counts on 8 GB phones: the batch is bounded, so a worker's memory
+# no longer grows with the count (Ori's 52,638 shaders once meant thousands per process and a system kill at ~50%); the free-memory
+# cap below is the right and only one, and the checkpoint makes a kill resumable instead of fatal.
 #
 # The rules live here, apart from the pipeline, so they can be tested without a device: reading the memory is one function, deciding
 # the number is another.

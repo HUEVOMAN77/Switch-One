@@ -3,7 +3,10 @@
 # The same translator as the Apple chain (dm/gfx/tools/dmsh_xlate_bin, Ryujinx's translator with TargetApi.Vulkan) and the same jobs as dmsh_build.py
 # (control section / code area / c1 split, the VertexA + VertexB merge, the profile's answer table), but no MSL: Vulkan receives SPIR-V with the existing parity offset and numeric passes.
 # Geometry shaders are translated as Vulkan geometry shaders (the Apple chain emulates them in compute kernels).
-#   DM_GAME=<id> shader_vk.py <package dir> <out bundle> [--jobs N] [--keys k1,k2] [--xlate <dmsh_xlate.dll>] [--capture <dir>] [--zstd <level>] [--spirv-tools <dir>]
+#   DM_GAME=<id> shader_vk.py <package dir> <out bundle> [--jobs N] [--keys k1,k2] [--xlate <dmsh_xlate.dll>] [--capture <dir>] [--zstd <level>] [--spirv-tools <dir>] [--checkpoint <dir>]
+# --checkpoint: a folder that keeps each finished batch's outputs (shader_products.checkpoint_store), so a run the system kills resumes
+#   where it stopped instead of retranslating from zero; a valid entry is reused, an invalid one retranslated. The folder belongs to one
+#   set of inputs (the porter keys it on the bundle's input key): a different translator or profile needs a different folder.
 # --capture: shaders whose code no game file holds, saved on the device by the Vulkan backend (gfx_vk_shader.c vk_shader_missing: <key>.bin = "DMSC", u32 control length, u32 code length,
 #   control section, code area), translated beside the package's; a file whose content does not hash to its name, or whose key the package has, is left out
 # Bundle (read by the Vulkan backend, dm/android/gfx_vk_shader.c): dmsv.py has the format and writes it. Each shader's SPIR-V and its binary reflection (refl_bin, below);
@@ -28,6 +31,7 @@ ap.add_argument('--capture', help='a folder of shaders captured at run time on t
 ap.add_argument('--zstd', type=int, default=dmsv.LEVEL, help=f'zstd level of the SPIR-V in the bundle (default {dmsv.LEVEL}); 0: version 1, uncompressed')
 ap.add_argument('--xlate', help="the translator (dmsh_xlate.dll) to run (default: the iOS chain's dm/gfx/tools/dmsh_xlate_bin; the porter builds one from the in-repo source)")
 ap.add_argument('--spirv-tools', help="the folder of spirv-dis, spirv-as and spirv-val (the NDK's shader-tools/<host>), for the profile's SPIR-V patches that work on the text; a patch that works on the SPIR-V words needs none")
+ap.add_argument('--checkpoint', help='a folder keeping each finished batch\'s outputs, so a killed run resumes where it stopped (one folder per set of inputs)')
 a = ap.parse_args()
 
 GAME = dmsh_chain.load_game()
@@ -487,39 +491,60 @@ def main():
     if not keys: raise ValueError('no shaders selected for export')
     if a.report and os.path.abspath(a.report) == os.path.abspath(a.out): raise ValueError('shader report must not overwrite the bundle')
     batch_errors, failures, rs = {}, {}, []
-    def xl(ch):
+    def xl(ch, n):
         result = None
         try:
-            jp = os.path.join(w, f'job_{abs(hash(ch[0]))}.json'); Path(jp).write_text(json.dumps([jobs[k] for k in ch]), encoding='utf-8')
+            jp = os.path.join(w, f'job_{n}.json'); Path(jp).write_text(json.dumps([jobs[k] for k in ch]), encoding='utf-8')
             result = subprocess.run([a.dotnet, XLATE_DLL, jp, w], capture_output=True, text=True, errors='replace')
             shader_products.check_batch(result, len(ch))
             return result, None
         except Exception as e:
             return result, str(e)
+    def stem(k):
+        # The checkpoint entry of k's current job: a pass that changed the job (integer inputs, fetch1d, the
+        # geometry mask) hashes differently, so it never reuses the earlier pass's output for the same key
+        return shader_products.checkpoint_stem(k, jobs[k], Path(jobs[k]['code']).read_bytes())
     def translate(selected, step):
-        """Translate the shaders in batches, one translation process per batch. Each batch that finishes adds to the count and the progress lines say how far the pass has come:
-        a translation of minutes is not a silence. The step is the name of the pass (the porter shows it)"""
-        chunks = [selected[i::a.jobs] for i in range(a.jobs) if selected[i::a.jobs]]
-        total, done, t0, last, ends = len(selected), 0, time.time(), 0.0, []
-        print(f'progress: {step}: 0/{total} shaders', flush=True)
-        with cf.ThreadPoolExecutor(len(chunks)) as ex:
-            futs = {ex.submit(xl, ch): ch for ch in chunks}
-            # as_completed, not map: a batch that finishes first is counted first, so the count follows the work and not the order of the batches
-            for i, fut in enumerate(cf.as_completed(futs), 1):
-                ch = futs[fut]
-                result, error = fut.result()
-                if result is not None: rs.append(result)
-                # A failed process may have written valid products before it stopped.
-                # Keep its diagnostic for keys with no output, and validate each product.
-                batch_errors.update(dict.fromkeys(ch, error))
-                done += len(ch)
-                now = time.time(); ends.append(now - t0)
-                if i == len(chunks) or now - last >= BEAT:
-                    last = now
+        """Translate the shaders in bounded batches (shader_products.BATCH_SHADERS), at most --jobs translation
+        processes at a time, however many shaders the game has. Each batch that finishes is checkpointed (when
+        --checkpoint is given) and adds to the count, so progress moves per batch and a system kill loses at
+        most the batches in flight: the next run reuses every valid checkpoint entry and retranslates the rest.
+        The step is the name of the pass (the porter shows it)"""
+        total, t0, ends = len(selected), time.time(), []
+        todo, stems = [], {}
+        if a.checkpoint:
+            stems = {k: stem(k) for k in selected}
+            for k in selected:
+                if not shader_products.checkpoint_restore(a.checkpoint, w, k, STAGES[stages[k]], stems[k]): todo.append(k)
+        else:
+            todo = list(selected)
+        done = total - len(todo)
+        if done: print(f'{step}: {done:,} of {total:,} shaders reused from the checkpoint', flush=True)
+        chunks = shader_products.batches(todo)
+        print(f'progress: {step}: {done}/{total} shaders', flush=True)
+        if chunks:
+            with cf.ThreadPoolExecutor(min(max(1, a.jobs), len(chunks))) as ex:
+                futs = {ex.submit(xl, ch, n): ch for n, ch in enumerate(chunks)}
+                # as_completed, not map: a batch that finishes first is counted first, so the count follows the work and not the order of the batches
+                for i, fut in enumerate(cf.as_completed(futs), 1):
+                    ch = futs[fut]
+                    result, error = fut.result()
+                    if result is not None: rs.append(result)
+                    # A failed process may have written valid products before it stopped.
+                    # Keep its diagnostic for keys with no output, and validate each product.
+                    batch_errors.update(dict.fromkeys(ch, error))
+                    if a.checkpoint:
+                        # Checkpoint before counting the batch done: what progress claims, a kill cannot take back.
+                        # A store that fails (a full disk) must not fail the translation itself, only the resume.
+                        for k in ch:
+                            try: shader_products.checkpoint_store(a.checkpoint, w, k, stems[k])
+                            except OSError as e: print(f'[RED] checkpoint: {k} not stored ({e}); a retry retranslates it', flush=True)
+                    done += len(ch)
+                    now = time.time(); ends.append(now - t0)
                     print(f'progress: {step}: {done}/{total} shaders ({i} of {len(chunks)} batches, {now - t0:.0f}s)', flush=True)
-        # The batches run at the same time, so the time a batch ends at is about the time it took: the slowest one says how long a batch of this size takes on this device.
-        print(f'{step}: {len(chunks)} batches, {time.time() - t0:.0f} s (the slowest batch {max(ends) if ends else 0:.0f} s)', flush=True)
-    print(f'translating {len(keys)} shaders in {min(a.jobs, len(keys))} batches ...', flush=True)
+        print(f'{step}: {len(chunks)} batches of at most {shader_products.BATCH_SHADERS}, {time.time() - t0:.0f} s'
+              f' (the slowest batch {max(ends) if ends else 0:.0f} s)', flush=True)
+    print(f'translating {len(keys)} shaders in batches of at most {shader_products.BATCH_SHADERS}, {max(1, a.jobs)} at a time ...', flush=True)
     translate(keys, f'translating {len(keys):,} shaders')
     # second pass (as the Mac chain's dmsh_build.py finish): vertex shaders with inputs used only as integers, translated again with those inputs reported as uint (int_inputs)
     again = []

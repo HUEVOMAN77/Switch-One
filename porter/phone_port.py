@@ -36,6 +36,39 @@ def shader_progress(line):
     step, done, total, tail = m.group(1), int(m.group(2)), int(m.group(3)), m.group(4)
     note = f'{done:,} of {total:,} shaders' + (f' ({tail})' if tail else '')
     return step, done, total, note
+
+
+def shader_checkpoint(shader_dir, key):
+    """The shader translation's checkpoint folder for one bundle input key: deterministic, so a retry after the
+    system killed the app (Ori: 52,638 shaders, the phone's screen restarting at ~50%) resumes where it stopped
+    instead of retranslating from zero, and a changed input key gets a fresh folder (the old one is pruned)"""
+    return Path(shader_dir) / f'checkpoint-{key[:16]}'
+
+
+def prune_shader_checkpoints(shader_dir, keep=None):
+    """Remove checkpoint folders that are not `keep`: a stale key's entries can never be reused, and a finished
+    bundle needs no checkpoint at all. Best effort -- a folder that will not go is left, never fatal"""
+    try: folders = list(Path(shader_dir).glob('checkpoint-*'))
+    except OSError: return
+    for d in folders:
+        if keep is not None and d == Path(keep): continue
+        try: nsp.rmtree(d)
+        except OSError: pass
+
+
+def shader_death_reason(error):
+    """Why the shader stage died, in clear Spanish, when it died by a signal or out of memory -- the system
+    closing it, not a translation error. nsp.run reports a signal death as a negative exit code (Python's
+    subprocess: -9 for SIGKILL, the low-memory killer) or 137 where a shell relayed it; an OOM inside the
+    translator names itself. None for an ordinary failure, whose own message stands"""
+    text = str(error)
+    m = re.search(r'exit code (-\d+|137)\b', text)
+    if m or re.search(r'MemoryError|OutOfMemory|Cannot allocate memory|Killed', text):
+        return ('el sistema cerró la preparación de shaders (probablemente por falta de memoria); '
+                'reintentá y retoma donde quedó, sin empezar de cero')
+    return None
+
+
 # The Vulkan driver loader and its four hooks: the host loads a driver through libadrenotools (dm/android/gfx_vk_core.c,
 # DM_VK_DRIVER). The loader is the app's own: the host dlopens it by name, and the Android linker looks a bare name up in
 # LD_LIBRARY_PATH, in the caller's DT_RUNPATH and in the namespace's default library paths — the app's native library
@@ -1799,6 +1832,7 @@ class PhonePort(pipeline.Port):
         key = input_key()
         published_report = Path(str(self.dmsv) + '.report.json')
         if (note := product_cache.reused(kf, key, self.dmsv, companions=(published_report,))) is not None:
+            prune_shader_checkpoints(self.work / 'shader')
             PROG.end(f'{note}, reused (inputs unchanged)'); return
         if getattr(self.o, 'universal', False) and getattr(self, 'work_root', None) is not None:
             # Fase 5: the shared shader cache. The same input key in another build folder already translated this
@@ -1816,6 +1850,7 @@ class PhonePort(pipeline.Port):
                     nsp.rmtree(self.dmsv); nsp.rmtree(published_report)
                 else:
                     product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))
+                    prune_shader_checkpoints(self.work / 'shader')
                     PROG.end(f'{note}, reused from the shared shader cache (inputs unchanged)'); return
         tmp = self.dmsv.with_name('shaders.dmsv.partial'); nsp.rmtree(tmp)
         report = Path(str(tmp) + '.report.json'); nsp.rmtree(report)
@@ -1826,8 +1861,21 @@ class PhonePort(pipeline.Port):
         workers, avail = self.translation_workers()   # read again: the split in front may have taken some memory
         free = 'the device reports no memory' if avail is None else f'{avail:.0f} MB free'
         say(f'shader translation: {workers} worker(s) ({memory.basis(avail, self.o.low_mem)}; {free})')
-        nsp.run([PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(workers), '--dotnet', self.tools['dotnet'], '--xlate', xlate, '--capture', cap, '--report', report],
-                self.logs / 'android_shaders.log', env=self.env, on_line=line)
+        # The checkpoint: keyed on the bundle's inputs, so a system kill loses only the batches in flight and a
+        # retry resumes; a changed key starts fresh and the stale folder goes. The bundle itself is still only
+        # swapped in whole below -- a kill never marks a half bundle ready.
+        checkpoint = shader_checkpoint(self.work / 'shader', key)
+        prune_shader_checkpoints(self.work / 'shader', keep=checkpoint)
+        resumed = len(list(checkpoint.glob('*.ok'))) if checkpoint.is_dir() else 0
+        if resumed: say(f'retomando la preparación de shaders: {resumed:,} entradas guardadas en el checkpoint, no se empieza de cero')
+        try:
+            nsp.run([PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(workers), '--dotnet', self.tools['dotnet'], '--xlate', xlate, '--capture', cap, '--report', report,
+                     '--checkpoint', checkpoint],
+                    self.logs / 'android_shaders.log', env=self.env, on_line=line)
+        except BuildError as e:
+            if (reason := shader_death_reason(e)) is not None:
+                raise BuildError(f'{reason} ({e})') from e
+            raise
         import shader_products
         try:
             count, expected, complete = shader_products.check_bundle(tmp, json.loads(report.read_text(encoding='utf-8')))
@@ -1843,6 +1891,7 @@ class PhonePort(pipeline.Port):
         nsp.swap_in(tmp, self.dmsv)
         report.replace(published_report)
         product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))
+        prune_shader_checkpoints(self.work / 'shader')   # the bundle is whole and stamped: the checkpoint has done its work
         if getattr(self.o, 'universal', False) and getattr(self, 'work_root', None) is not None:
             universal.publish_bundle(universal.shared_cache_dir(self.work_root), key, self.dmsv, published_report, note)
         PROG.end(note)
