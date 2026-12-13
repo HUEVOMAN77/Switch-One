@@ -40,11 +40,13 @@ object SaveShare {
      */
     fun intent(context: Context, file: File): Intent {
         val uri = uri(context, file)
-        return Intent(Intent.ACTION_SEND)
-            .setType("application/zip")
-            .putExtra(Intent.EXTRA_STREAM, uri)
-            .setClipData(ClipData.newRawUri(file.name, uri))
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // setClipData returns Unit, so the intent is built in apply, not chained.
+        return Intent(Intent.ACTION_SEND).apply {
+            setType("application/zip")
+            putExtra(Intent.EXTRA_STREAM, uri)
+            setClipData(ClipData.newRawUri(file.name, uri))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
     }
 
     /** The chooser for one package, with the read grant on the chooser too. */
