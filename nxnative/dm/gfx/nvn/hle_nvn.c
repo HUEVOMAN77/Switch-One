@@ -10,6 +10,7 @@
 // Environment switches: DM_NVN_FRAMES=N prints the call table per frame for the first N frames (default 3); DM_NVN_TSV=path writes the per-frame call table and timing to a TSV (DM_NVN_TSV_CALLS=0 writes timing only); DM_SLOWFRAME=1 writes only the per-frame breakdown of dropped frames to the log; DM_NVN_LOG=1 logs object creation.
 #include "../../host/hle.h"
 #include "../../host/dm_pacing.h"   // the frame-pacing policy
+#include "../../host/dm_drs.h"   // KYVREN 1.2 Fase 1: DRS decision logic (pure; weak refs below)
 #include "nvn_protos.h"
 #include "nvn_count.h"
 #include "nvn_tex.h"
@@ -2099,6 +2100,82 @@ static void engine_dyn_tick(uint64_t presents) {
     if (nk != k) { static int nlog; if (nlog++ < 100) LOG("[nvn] engine dynamic resolution: GPU clock factor %.2f → %.2f at present %llu (GPU p90 %.1f ms, budget %.1f)", k, nk, (unsigned long long)presents, p90, budget);
         k = nk; gclk_set(k); }
 }
+
+// KYVREN 1.2 Fase 1, DRS (DM_DRS, dm/host/dm_drs.c): AUTO by default where a safe actuator exists, with automatic revert to 1.0.
+// Actuators, in order: the render-scale stub's state page (the game renders its 3D views at the scale: designed for it, so the AUTO
+// default applies there); the engine GPU-clock steering (engine_dyn_tick's gclk), ONLY when DM_DRS was set explicitly for this game --
+// a game that paces frames on NVN timestamps would be thrown off by a faster clock, and there is no safe way to tell it apart from an
+// engine whose dynamic resolution reads that clock (docs/MOTOR_ADAPTATIVO.md), so that point stays off by default, with evidence.
+// No actuator: the scale stays 1.0 and the reason is logged once; generic host-side render-target scaling is not forced (sondeo in
+// the doc). A profile's DM_DYN_SCALE keeps governing when DM_DRS is unset: the existing camino manda, DRS does not fight it. An
+// explicit DM_DRS governs instead of DM_DYN_SCALE/DM_RENDER_SCALE. "Se ve mal" in diagnosis writes DM_DRS=off for the game.
+__attribute__((weak)) int dm_drs_parse(const char *, const char *, const char *, const char *, dm_drs_cfg *);
+__attribute__((weak)) void dm_drs_init(dm_drs_state *, const dm_drs_cfg *);
+__attribute__((weak)) int dm_drs_tick(dm_drs_state *, const dm_drs_cfg *, double, double, int);
+__attribute__((weak)) void dm_drs_publish(float, int);
+static int drs_tick(uint64_t presents) {   // 1: DRS governs this game (the DM_DYN_SCALE ticks stand down)
+    static dm_drs_cfg cfg; static dm_drs_state st; static int governing, was_governing, said_no_actuator;
+    static float applied = 1.0f;
+    static double gpu_win[30], frame_win[30]; static int n; static uint64_t last_ns;
+    uint64_t now = now_ns();
+    double interval_ms = last_ns && now > last_ns ? (now - last_ns) / 1e6 : 0;
+    last_ns = now;
+    if (presents % 30 == 0) {
+        const char *e = getenv("DM_DRS");
+        int ok = dm_drs_parse && dm_drs_parse(e, getenv("DM_DRS_MIN"), getenv("DM_DRS_MAX"),
+                                              getenv("DM_DRS_TARGET_FPS"), &cfg);
+        if (dm_drs_parse && !ok) { static int said; if (!said++) LOG("[RED] DM_DRS=%s: unknown value, the safe AUTO default governs (off, auto, fixed, fixed:0.75)", e ? e : ""); }
+        int dyn_set = getenv("DM_DYN_SCALE") != NULL;
+        governing = dm_drs_parse && cfg.mode != DM_DRS_OFF
+            && (cfg.explicit_mode || !dyn_set)
+            && (dm_fps_state || cfg.explicit_mode);
+        if (!governing && !said_no_actuator && cfg.mode != DM_DRS_OFF && !dm_fps_state && !cfg.explicit_mode) {
+            said_no_actuator = 1;
+            LOG("[nvn] DRS auto: no safe actuator in this game (no render-scale stub; engine clock steering needs an explicit DM_DRS), scale stays 1.0");
+        }
+        if (governing && !st.started && dm_drs_init) dm_drs_init(&st, &cfg);
+        if (!governing && was_governing) {   // DM_DRS turned off live: hand the actuator back at 1.0
+            float one = 1.0f;
+            if (dm_fps_state) memcpy(dm_fps_state + 0x10, &one, sizeof one);
+            else gclk_set(1.0);
+            st.started = 0;
+            LOG("[nvn] DRS off: scale back to 1.0");
+        }
+        was_governing = governing;
+        if (governing && cfg.mode == DM_DRS_FIXED && st.scale != applied) {
+            applied = st.scale;
+            if (dm_fps_state) memcpy(dm_fps_state + 0x10, &st.scale, sizeof st.scale);
+            else gclk_set(st.scale >= 1.0f ? 1.0 : 1.0 / ((double)st.scale * st.scale));
+            LOG("[nvn] DRS fixed: scale %.2f", st.scale);
+            if (dm_drs_publish) dm_drs_publish(st.scale, 1);
+        }
+        if (!governing && dm_drs_publish) dm_drs_publish(1.0f, 0);
+    }
+    if (!governing) return 0;
+    double g = -1; for (uint64_t f = g_frame; f-- > 0 && g_frame - f <= 8;) { g = mtl_gpu_ms(f); if (g >= 0) break; }
+    if (g < 0 || interval_ms <= 0 || interval_ms > 250) return 1;   // no measurement, no move (a pause is not a frame)
+    gpu_win[n] = g; frame_win[n] = interval_ms;
+    if (++n < 30) return 1;
+    n = 0;
+    double gs[30], fs[30]; memcpy(gs, gpu_win, sizeof gs); memcpy(fs, frame_win, sizeof fs);
+    for (int i = 1; i < 30; i++) { double x = gs[i]; int j = i; while (j && gs[j - 1] > x) { gs[j] = gs[j - 1]; j--; } gs[j] = x; }
+    for (int i = 1; i < 30; i++) { double x = fs[i]; int j = i; while (j && fs[j - 1] > x) { fs[j] = fs[j - 1]; j--; } fs[j] = x; }
+    int target = cfg.target_fps ? cfg.target_fps
+               : dm_pacing_ceiling() == 30 ? 30 : nvn_game_fps();
+    float before = st.scale;
+    int ev = dm_drs_tick ? dm_drs_tick(&st, &cfg, gs[26], fs[28], target) : 0;
+    if (ev & DM_DRS_EV_CHANGED) {
+        applied = st.scale;
+        if (dm_fps_state) memcpy(dm_fps_state + 0x10, &st.scale, sizeof st.scale);
+        else gclk_set(st.scale >= 1.0f ? 1.0 : 1.0 / ((double)st.scale * st.scale));
+        LOG("[nvn] DRS %s: scale %.2f -> %.2f at present %llu (GPU p90 %.1f ms, frame p95 %.1f ms, target %d fps%s)",
+            cfg.mode == DM_DRS_FIXED ? "fixed" : "auto", before, st.scale,
+            (unsigned long long)presents, gs[26], fs[28], target,
+            (ev & DM_DRS_EV_REVERTED) ? ", reverted to 1.0 and latched off for this run" : "");
+    }
+    if (dm_drs_publish) dm_drs_publish(st.scale, !st.latched_off);
+    return 1;
+}
 #ifdef DM_LINUX
 // DM_OBSERVE=1 (linux/observe.c): the guest's presents, counted here and read once a second from the front thread -- a counter that stops
 // growing while others go on is the link that stopped
@@ -2113,9 +2190,10 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     SEQ("present %d", idx);
     dm_fps_lock_tick();
     if (dm_fps_state) { static int was; int c = fps_step_cap(); if (c != was) { LOG("[nvn] frame step cap %d → %d fps at present %llu%s", was, c, (unsigned long long)o->presents, c == 30 && was == 60 ? " (prerendered movie)" : ""); was = c; } }
-    if (dm_fps_state) dyn_scale_tick(o->presents);
-    else engine_dyn_tick(o->presents);
-    if (dm_fps_state && o->presents % 30 == 0 && !dyn_scale_on()) {   // DM_RENDER_SCALE changed while the game runs (a DM_CTL "env" line): the render-scale stubs read the state page every frame
+    int drs_governs = drs_tick(o->presents);
+    if (!drs_governs && dm_fps_state) dyn_scale_tick(o->presents);
+    else if (!drs_governs) engine_dyn_tick(o->presents);
+    if (!drs_governs && dm_fps_state && o->presents % 30 == 0 && !dyn_scale_on()) {   // DM_RENDER_SCALE changed while the game runs (a DM_CTL "env" line): the render-scale stubs read the state page every frame
         static char last[16] = "-"; const char *rs = getenv("DM_RENDER_SCALE"); if (!rs) rs = "";
         if (last[0] == '-') snprintf(last, sizeof last, "%s", rs);   // the value loader.c applied at start
         else if (strcmp(rs, last)) { snprintf(last, sizeof last, "%s", rs); char *e; float sc = *rs ? strtof(rs, &e) : 1.0f;

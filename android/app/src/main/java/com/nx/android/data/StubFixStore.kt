@@ -2,6 +2,7 @@ package com.nx.android.data
 
 import android.content.Context
 import com.nx.android.data.playback.PackEnvStore
+import com.nx.android.domain.DrsPolicy
 import com.nx.android.domain.RunSummary
 import com.nx.android.domain.StubFix
 import java.io.File
@@ -77,6 +78,33 @@ object StubFixStore {
             file.writeText(StubFix.userFileText(titleId, lines), Charsets.UTF_8)
             tmp.delete()
         }
+        return StubFix.Verdict.Ok
+    }
+
+    /**
+     * «Se ve mal» (KYVREN 1.2, Fase 1): apaga la resolución adaptativa en
+     * este juego. Reemplaza cualquier línea DRS anterior del jugador (no la
+     * duplica ni gasta otra del tope de 3), guarda `DM_DRS=off` en
+     * `universal-user.tsv` para que sobreviva a la repreparación y lo aplica
+     * ya mismo a `env.txt`: al próximo arranque la escala va a 1.0. Los
+     * guardados, por title ID fuera del paquete, no se tocan.
+     */
+    fun saveDrsOff(pack: File, titleId: String): StubFix.Verdict {
+        val snapshot = read(pack, titleId)
+        val proposal = DrsPolicy.seVeMalProposal()
+        val verdict = StubFix.validate(
+            titleId, DrsPolicy.withoutDrsLines(snapshot.existing), proposal,
+        )
+        if (verdict != StubFix.Verdict.Ok) return verdict
+        val lines = DrsPolicy.withoutDrsLines(snapshot.userLines) + proposal.line
+        val file = File(pack, StubFix.USER_FILE)
+        val tmp = File(pack, StubFix.USER_FILE + ".new")
+        tmp.writeText(StubFix.userFileText(titleId, lines), Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(StubFix.userFileText(titleId, lines), Charsets.UTF_8)
+            tmp.delete()
+        }
+        applyDirect(pack, proposal.line)
         return StubFix.Verdict.Ok
     }
 

@@ -843,7 +843,8 @@ class PhonePort(pipeline.Port):
         kept or reused: the scratch profile under <build folder>/universal/ is made again from the files on every run, only
         so the extraction and rewrite tools have the deductions in the form they read. What travels is the pack's game.cfg
         (porter/universal.py, written in data()) and the one universal host (host()); no profile goes into the pack.
-        A game whose main proves Vulkan stops here with the reason (the host replays NVN and OpenGL ES only); a game that
+        A game whose main proves Vulkan stops here with the reason (the host replays NVN and OpenGL ES only), unless the
+        player turned the Fase 4 passthrough probe on for it (DM_VK_PASSTHROUGH=1); a game that
         proves no graphics API goes on: loading it and reading in the log what it asks for is the point of this phase."""
         pdir = self.work / 'universal'; d = pdir / tid
         nsp.rmtree(pdir)   # deductions are made again from the files: a kept scratch would be a profile by another name
@@ -859,14 +860,22 @@ class PhonePort(pipeline.Port):
         for line in auto_profile.summary_lines(summary): say(line)
         self.universal_graphics = graphics
         self.universal_heap_api = profile_guess.HEAP_API in facts['F'].get('mods', {}).get('main', {}).get('imports', ())   # the game sets a heap: game.cfg sizes its region (porter/universal.py, Fase 2)
-        if graphics == 'vulkan':
+        # KYVREN 1.2 Fase 4: the adjustments load before the Vulkan refusal, so a per-game DM_VK_PASSTHROUGH=1
+        # exception line (default off, porter/universal.py vk_passthrough_wanted) can lift it for the experimental
+        # probe. Without the line the refusal is word for word the one from before Fase 4.
+        self.universal_learn_load(tid, facts)
+        self.universal_adjustments_load(tid, d)
+        self.vk_passthrough = graphics == 'vulkan' and universal.vk_passthrough_wanted(self.universal_adjustments)
+        if graphics == 'vulkan' and not self.vk_passthrough:
             raise BuildError(f"{facts['name'] or tid} renders with Vulkan: the universal host replays NVN and OpenGL ES only so far "
                              f'(survey: {facts["survey"]})')
+        if self.vk_passthrough:
+            say('[RED] Vulkan nativo con el passthrough experimental prendido (DM_VK_PASSTHROUGH=1): el paquete se hace '
+                'y las llamadas Vulkan del juego van al driver del teléfono. Es una sonda, no soporte: sin overlay ni '
+                'menú de pausa, driver del sistema solamente, y cada fallo queda con su motivo en el registro')
         if graphics is None:
             say(f"[RED] {auto_profile.NO_GRAPHICS_REASON}: the universal pack is still made, so the run log shows how far the game "
                 f'loads and what it asks for (survey: {facts["survey"]})')
-        self.universal_learn_load(tid, facts)
-        self.universal_adjustments_load(tid, d)
         text = (f'# Written by porter for a universal pack: no profile, the constants are deduced from the game files\nstatus\texperimental\n'
                 f'package\torg.nx2a.t{tid.lower()}\norientation\tlandscape\n')
         if graphics: text += f'graphics\t{graphics}\n'
@@ -1232,15 +1241,16 @@ class PhonePort(pipeline.Port):
             # in those forms are not discovered here; the host captures each one at its first use and the next
             # universal pack translates the captures (porter/universal.py merge_captures). None of that stops the pack:
             # a universal pack is made anyway and the run log says what is missing. Vulkan was already refused in
-            # universal_profile, from the survey.
+            # universal_profile, from the survey, unless the Fase 4 passthrough probe is on for this game.
             src = profile_guess.build_sources(self.game / 'ExeFS', self.game / 'RomFS', self.g.words('modules'))
             gfx = src['graphics'][0]
             self.gl = gfx == 'gl'
             self.oodle_why = self.ue_why = self.uel_why = self.glslc_why = ''
             if self.gl: say(f"{self.app_name} renders with OpenGL ({src['graphics'][1]}): the Android host hands its GL calls to the device's OpenGL ES driver")
+            elif getattr(self, 'vk_passthrough', False): say(f'{self.app_name} renders with native Vulkan: the experimental passthrough hands its calls to the device driver (DM_VK_PASSTHROUGH=1); its SPIR-V needs no translation bundle')
             elif getattr(self, 'universal_graphics', None) == 'nvn': say(f'{self.app_name} renders with NVN: the universal host replays it, and its shaders are discovered in its own files and translated into the pack (no profile table)')
             else: say(f'[RED] {self.app_name}: the graphics API is not proven ({src["graphics"][1]}); the game loads anyway, its shaders are still discovered and translated if the split finds them, and the run log says what it asks for')
-            if not self.gl:
+            if not self.gl and not getattr(self, 'vk_passthrough', False):
                 for k in ('oodle_packs', 'ue_decode', 'ue_legacy', 'glslc_capture'):
                     if src[k][0]: say(f'[RED] shaders kept as {src[k][1]} are not discovered for a universal pack (that step boots the game with the tested build\'s profile patches): each such shader is captured at its first use and translated into the next universal pack')
             return
@@ -1249,6 +1259,14 @@ class PhonePort(pipeline.Port):
         # OpenGL ES: the device's own GL driver runs it (dm/android/gl_android.c); no shaders to translate, the game compiles its GLSL ES at run time
         self.gl = gfx == 'gl'
         if self.gl: say(f"{self.app_name} renders with OpenGL ({src['graphics'][1]}): the Android host hands its GL calls to the device's OpenGL ES driver"); return
+        # KYVREN 1.2 Fase 4: a profile may turn the experimental native-Vulkan passthrough on for its game
+        # (env DM_VK_PASSTHROUGH=1 in android.tsv; default off, and without it the refusal below is unchanged)
+        self.vk_passthrough = gfx == 'vulkan' and any(
+            row.replace(' ', '') == 'DM_VK_PASSTHROUGH=1' for row in getattr(getattr(self, 'ap', None), 'env', ()) or ())
+        if self.vk_passthrough:
+            say(f'[RED] {self.app_name} renders with native Vulkan and its profile turns the experimental passthrough on '
+                '(DM_VK_PASSTHROUGH=1): its Vulkan calls go to the device driver; a probe, not support')
+            return
         if gfx != 'nvn': raise BuildError(f'{self.app_name} renders with {gfx} ({src["graphics"][1]}): the Android host replays NVN or OpenGL ES only so far')
         # Game Freak's GFPAKs and Trinity packs with Oodle entries: decoded by the game's own decoder on the Android device (device_oodle), or on this machine when the porter
         # runs on the phone app (local_oodle); PKZ packs still need the Mac host
@@ -1524,7 +1542,7 @@ class PhonePort(pipeline.Port):
             say("[RED] the online SDK's NRO is kept from the next universal pack on (this pack already rewrote the modules)")
 
     def shaders(self):
-        if self.o.universal and not getattr(self, 'gl', False):
+        if self.o.universal and not getattr(self, 'gl', False) and not getattr(self, 'vk_passthrough', False):
             # Fase 3: no profile table. The split's general readers discover the shaders in the game's own files
             # (the tables they write live only in the scratch profile, as an experimental port's provisional tables
             # do) and dmsh_xlate translates them on the phone into the pack's shaders.dmsv, beside the run-time
@@ -1542,9 +1560,10 @@ class PhonePort(pipeline.Port):
         self._shaders_translated()
 
     def _shaders_translated(self):
-        if getattr(self, 'gl', False):   # an OpenGL ES game: the driver compiles its shaders on the device
+        if getattr(self, 'gl', False) or getattr(self, 'vk_passthrough', False):   # OpenGL ES: the driver compiles its shaders; native Vulkan: the game's SPIR-V goes to the driver as it is
             self.dmsv = None
-            for st in ('shader split', 'Vulkan shaders'): PROG.stage(st); PROG.end('none: the game renders with OpenGL ES')
+            why = 'none: the game renders with OpenGL ES' if getattr(self, 'gl', False) else 'none: native Vulkan passthrough, the game SPIR-V needs no bundle'
+            for st in ('shader split', 'Vulkan shaders'): PROG.stage(st); PROG.end(why)
             return
         self.translation_workers()   # no room to translate: say so now, not after the long split
         sv = self.versions

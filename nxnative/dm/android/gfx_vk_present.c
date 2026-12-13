@@ -27,6 +27,7 @@
 static int framegen_display_clock(void);
 #include "sr_vert.spv.h"
 #include "sr_frag.spv.h"
+#include "fsr1_frag.spv.h"   // KYVREN 1.2 Fase 1: FSR1 upscale while DRS lowered the picture
 
 __attribute__((weak)) ANativeWindow *dm_front_window(void) { return NULL; }
 __attribute__((weak)) int dm_external_active(void) { return 0; }
@@ -1693,6 +1694,46 @@ static int sr_ready(uint32_t k, vkimg_t *im, VkImageView midpoint_view) {   // t
     vkUpdateDescriptorSets(V.dev, 1, &wr, 0, NULL);   // this slot's fence was just waited, so its previous descriptor is no longer in use
     return 1;
 }
+
+// KYVREN 1.2 Fase 1, FSR1 (shaders/fsr1.frag): while DRS (DM_DRS, dm/host/dm_drs.c) has lowered the game's picture, the present
+// upscale is FSR1 (edge-adaptive reconstruction + RCAS) instead of SGSR 1.0, sharing sr.vert, the descriptor layout, the sampler
+// and the present slots. It is only a different fragment shader in the same one draw. If its pipeline cannot be made, SGSR draws;
+// if SGSR cannot, the bilinear blit does. Never black. At scale 1.0 nothing changes: the player's Super resolution choice governs.
+__attribute__((weak)) float dm_drs_current_scale(void);
+__attribute__((weak)) int dm_drs_is_active(void);
+static struct { VkPipeline pipe; VkFormat pfmt; } g_fsr;
+static int g_fsr_dead;
+static int fsr_want(void) {
+    return dm_drs_is_active && dm_drs_current_scale
+        && dm_drs_is_active() && dm_drs_current_scale() < 0.999f;
+}
+static int fsr_ready(void) {   // g_sr's objects are ready (sr_ready ran); 0: SGSR draws this frame instead
+    if (g_fsr_dead) return 0;
+    if (g_fsr.pfmt == g_sfmt && g_fsr.pipe) return 1;
+    if (g_fsr.pipe) { vkDestroyPipeline(V.dev, g_fsr.pipe, NULL); g_fsr.pipe = VK_NULL_HANDLE; }
+    VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo vc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof sr_vert_spv, sr_vert_spv};
+    VkShaderModuleCreateInfo fc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof fsr1_frag_spv, fsr1_frag_spv};
+    VkResult r = vkCreateShaderModule(V.dev, &vc, NULL, &vm); if (!r) r = vkCreateShaderModule(V.dev, &fc, NULL, &fm);
+    VkPipelineShaderStageCreateInfo ss[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, vm, "main", NULL},
+                                            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fm, "main", NULL}};
+    VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0};
+    VkPipelineViewportStateCreateInfo vs = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1, NULL};
+    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, NULL, 0, 0, 0, VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0, 0, 0, 0, 1};
+    VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, NULL, 0, VK_SAMPLE_COUNT_1_BIT};
+    VkPipelineColorBlendAttachmentState ba = {0, 0, 0, 0, 0, 0, 0, 0xf};
+    VkPipelineColorBlendStateCreateInfo cbs = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, 0, 0, 1, &ba};
+    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR}; VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
+    VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, 1, &g_sfmt};
+    VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rci, 0, 2, ss, &vi, &ia, NULL, &vs, &rs, &ms, NULL, &cbs, &dy, g_sr.layout, VK_NULL_HANDLE};
+    if (!r) r = vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &g_fsr.pipe);
+    vk_pipeline_cache_changed();
+    if (vm) vkDestroyShaderModule(V.dev, vm, NULL); if (fm) vkDestroyShaderModule(V.dev, fm, NULL);
+    if (r) { g_fsr_dead = 1; g_fsr.pipe = VK_NULL_HANDLE; VKRED_ONCE(116, "FSR1 upscale: pipeline for format %d: %d; SGSR or the blit scales the picture", g_sfmt, r); return 0; }
+    g_fsr.pfmt = g_sfmt;
+    return 1;
+}
 // The menu UI's submit-lock callbacks (menu/dmui.c → the Vulkan backend's own submits): the game's
 // render threads and the backend's font uploads share one queue under this mutex.
 static void ov_dmui_qlock(void) { extern pthread_mutex_t g_vk_queue_mu; pthread_mutex_lock(&g_vk_queue_mu); }
@@ -1764,11 +1805,13 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
     // the panel's raster is uploaded before the target's rendering scope starts, so the overlay can draw inside it
     int ovon = (ovm || menu >= 0 || fps || ui) && overlay_ready(cb, k, menu) && (V.has_dynrender || ov_fb(idx));
     // a picture that grows by at least a sixteenth goes through SGSR 1.0; one that shrinks or fits stays with the blit (the same cost, no filter)
-    int sr = sr_on() && dw * 16 >= cw * 17 && V.has_dynrender && im->samples == 1 && im->layers == 1 && im->d == 1 && sr_ready(k, im, midpoint_view);
+    int fsr = fsr_want();
+    int sr = (sr_on() || fsr) && dw * 16 >= cw * 17 && V.has_dynrender && im->samples == 1 && im->layers == 1 && im->d == 1 && sr_ready(k, im, midpoint_view);
+    int use_fsr = sr && fsr && fsr_ready();   // FSR1 while DRS lowered the picture; SGSR otherwise, the blit if neither
     static int sr_was = -1, sr_ws = -1, sr_lw, sr_lh, sr_ldw, sr_ldh;   // the log follows the switch, a new picture size and a new sharpness, not every frame
     int sh = sr ? sr_sharp() : 0;
     if (sr && (sr_was != 1 || sr_lw != cw || sr_lh != ch || sr_ldw != dw || sr_ldh != dh || sr_ws != sh))
-        VKLOG("[perf] super resolution on: SGSR 1.0 (edge direction) %dx%d into %dx%d, sharpness %d%%", cw, ch, dw, dh, sh);
+        VKLOG("[perf] super resolution on: %s %dx%d into %dx%d, sharpness %d%%", use_fsr ? "FSR1 (DRS)" : "SGSR 1.0 (edge direction)", cw, ch, dw, dh, sh);
     else if (!sr && sr_was == 1) VKLOG("[perf] super resolution off: the blit scales the picture");
     sr_was = sr; sr_lw = cw; sr_lh = ch; sr_ldw = dw; sr_ldh = dh; sr_ws = sh;
     VkImageLayout lay;
@@ -1791,7 +1834,7 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
                       {(float)dx * 2 / g_sext.width - 1, (float)dy * 2 / g_sext.height - 1, (float)(dx + dw) * 2 / g_sext.width - 1, (float)(dy + dh) * 2 / g_sext.height - 1},
                       {src_x / src_w, src_y / src_h, (src_x + cw) / src_w, (src_y + ch) / src_h},
                       offsets[0].y > offsets[1].y ? 1.0f : 0.0f, (float)sh / 100.0f};
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_sr.pipe);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, use_fsr ? g_fsr.pipe : g_sr.pipe);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_sr.layout, 0, 1, &g_sr.set[k], 0, NULL);
         vkCmdPushConstants(cb, g_sr.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
         vkCmdDraw(cb, 6, 1, 0, 0);   // the picture's two triangles (sr.vert)

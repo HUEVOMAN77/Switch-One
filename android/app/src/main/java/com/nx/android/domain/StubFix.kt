@@ -78,8 +78,13 @@ object StubFix {
         "DM_ADAPTIVE_FPS" to "bool",
         "DM_ADAPT_OPMODE_RESET" to "bool",
         "DM_ADAPT_UP_PCT" to "int",
+        "DM_ASYNC_PIPELINES" to "bool",
         "DM_AUDREN_CATCHUP_FRAMES" to "int",
         "DM_DISPLAY_SIZE" to "str",
+        "DM_DRS" to "str",
+        "DM_DRS_MAX" to "float",
+        "DM_DRS_MIN" to "float",
+        "DM_DRS_TARGET_FPS" to "int",
         "DM_DYN_FPS" to "int",
         "DM_DYN_SCALE" to "str",
         "DM_FPS_HOLD" to "str",
@@ -116,6 +121,7 @@ object StubFix {
         "DM_VK_GS_SPLIT" to "bool",
         "DM_VK_LIN_COPY_BACK" to "bool",
         "DM_VK_MT_REPLAY" to "bool",
+        "DM_VK_PASSTHROUGH" to "bool",
         "DM_VK_PASS_SPLIT" to "int",
         "DM_VK_PASS_SPLIT_DEPTH" to "bool",
         "DM_VK_SCALED_FETCH" to "bool",
@@ -151,6 +157,7 @@ object StubFix {
     private val TITLE_ID = Regex("[0-9A-Fa-f]{16}")
     private val SAFE_VALUE = Regex("[A-Za-z0-9_.,:+-]{1,64}")
     private val INT_VALUE = Regex("-?[0-9]{1,9}")
+    private val FLOAT_VALUE = Regex("-?([0-9]+\\.?[0-9]*|\\.[0-9]+)")
 
     /**
      * La validación determinista de una propuesta antes de aplicarla:
@@ -189,6 +196,7 @@ object StubFix {
                 val valueOk = when (type) {
                     "bool" -> value == "0" || value == "1"
                     "int" -> INT_VALUE.matches(value)
+                    "float" -> FLOAT_VALUE.matches(value)
                     else -> SAFE_VALUE.matches(value)
                 }
                 if (!valueOk) {

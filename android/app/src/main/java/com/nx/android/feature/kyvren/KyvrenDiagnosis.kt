@@ -287,6 +287,33 @@ internal fun KyvrenDiagnosisCard(
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Resolución adaptativa (Fase 1): auto por defecto donde es seguro;
+            // si se ve mal, este toque lo apaga en este juego y vuelve a 1.0.
+            DiagChip("Se ve mal", false) {
+                val pack = entry.pack?.pack
+                if (pack == null) {
+                    note = "Este juego todavía no tiene paquete: no hay resolución adaptativa que apagar."
+                } else {
+                    scope.launch {
+                        val verdict = withContext(Dispatchers.IO) {
+                            StubFixStore.saveDrsOff(pack, entry.titleId)
+                        }
+                        note = when (verdict) {
+                            StubFix.Verdict.Ok ->
+                                "Resolución adaptativa apagada en este juego: al volver a jugar va a escala 1.0, como antes."
+                            is StubFix.Verdict.Rejected -> "No se aplicó: ${verdict.why}"
+                        }
+                        if (verdict == StubFix.Verdict.Ok) {
+                            snapshot = withContext(Dispatchers.IO) {
+                                StubFixStore.read(pack, entry.titleId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DiagChip(
                 if (deleteConfirm) "Tocá de nuevo: eliminar por completo" else "Eliminar juego",
                 deleteConfirm,

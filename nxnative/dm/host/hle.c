@@ -11,6 +11,19 @@ typedef struct { const char *name; void *fn; } hle_ent;
 // definition, so a weak default keeps the reference linkable there (front_android.c uses the same shape for its own weak hooks)
 __attribute__((weak)) void *dm_gl_import(const char *name) { (void)name; return NULL; }
 
+// The Android native-Vulkan probe (dm/android/gfx_vk_passthrough.c, KYVREN 1.2 Fase 4) defines this and hands out the
+// device driver's vk* entry points, but only for a game whose DM_VK_PASSTHROUGH is on (default off): with the switch
+// off it returns NULL before touching anything, so a vk* import keeps its unimplemented stub exactly as before. The
+// Apple hosts answer vk* from dm/gfx/vk/hle_vk.m through the table above and never reach this hook; a weak default
+// keeps the reference linkable where the Android file is not built.
+__attribute__((weak)) void *dm_vk_import(const char *name) { (void)name; return NULL; }
+
+// Vulkan entry points are "vk" followed by an upper-case letter (vkCreateInstance), the survey's own count
+// (dm/games/profile_guess.py). The probe module checks the same shape before it binds anything.
+static int is_vk_name(const char *name) {
+    return name && name[0] == 'v' && name[1] == 'k' && name[2] >= 'A' && name[2] <= 'Z';
+}
+
 // GL entry points are "gl" followed by an upper-case letter (glCreateShader, glGenTextures). "gl" alone also matches glslcCompile and
 // other gl-prefixed names that are not GL entry points; those must keep their normal unimplemented stubs.
 static int is_gl_name(const char *name) {
@@ -52,6 +65,12 @@ uint64_t resolve_import(module_t *m, const char *name) {
     if (is_gl_name(name) && dm_gl_import) {
         void *f = dm_gl_import(name);
         if (f) { if (g_flag.imports) LOG("import %s -> GL driver", name); return (uint64_t)hlecount_wrap("HLE", name, f); }
+    }
+    // A Vulkan entry point a native-Vulkan game imports by name: the Fase 4 probe's, when this game turned it on
+    // (DM_VK_PASSTHROUGH=1); otherwise NULL and the stub below, as before. NVN/GLES games import no vk* names.
+    if (is_vk_name(name) && dm_vk_import) {
+        void *f = dm_vk_import(name);
+        if (f) { if (g_flag.imports) LOG("import %s -> Vulkan passthrough", name); return (uint64_t)hlecount_wrap("HLE", name, f); }
     }
     for (unsigned k = 0; k < g_nstub; k++)
         if (!strcmp(g_stub_name[k], name)) return (uint64_t)hlecount_wrap("STUB", name, (void *)&unimpl_stubs[k]);

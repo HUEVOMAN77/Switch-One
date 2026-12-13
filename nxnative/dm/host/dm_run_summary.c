@@ -37,6 +37,8 @@ __attribute__((weak)) void dm_counter_temps(int *soc, int *bat);
 __attribute__((weak)) const char *dm_run_main_build(void);
 __attribute__((weak)) const char *dm_run_game_version(void);
 __attribute__((weak)) const char *dm_run_title_id(void);
+#include "dm_async_pipe.h"   // KYVREN 1.2 Fase 2: async pipeline counters (weak provider in the Vulkan backend)
+__attribute__((weak)) int dm_async_pipe_stats(dm_ap_stats *out);
 
 #define RS_HIST 251            // 1 ms buckets 0..250, bucket 250 also catches everything slower
 #define RS_LIST_CAP 256        // stub/import names listed; the rest is a count, not a longer file
@@ -187,6 +189,23 @@ void dm_run_summary_write(const char *outcome) {
             soc_c > -1000 ? (snprintf(model, sizeof model, "%d", soc_c), model) : "null",
             bat_c > -1000 ? (snprintf(soc, sizeof soc, "%d", bat_c), soc) : "null");
     fprintf(f, ",\n  \"captured_shaders_pending\": %ld", rs_captured_shaders(root));
+    {   // Fase 2, additive: background pipeline progress (pending = waiting + in flight).
+        // Null where no Vulkan backend provides it -- never invented.
+        dm_ap_stats ap;
+        if (dm_async_pipe_stats && dm_async_pipe_stats(&ap))
+            fprintf(f, ",\n  \"async_pipelines\": {\"queued\": %llu, \"pending\": %llu, \"in_flight\": %llu, "
+                       "\"completed\": %llu, \"failed\": %llu, \"draws_left_out\": %llu, \"sync_built\": %llu, "
+                       "\"sync_young\": %llu, \"sync_unsafe\": %llu, \"sync_queue_full\": %llu, \"sync_off\": %llu, "
+                       "\"queue_peak\": %llu, \"compute_sync_built\": %llu, \"compute_warm_built\": %llu, "
+                       "\"prewarm_done\": %llu, \"prewarm_total\": %llu}",
+                    (unsigned long long)ap.queued, (unsigned long long)ap.pending, (unsigned long long)ap.in_flight,
+                    (unsigned long long)ap.completed, (unsigned long long)ap.failed, (unsigned long long)ap.draws_left_out,
+                    (unsigned long long)ap.sync_built, (unsigned long long)ap.sync_young, (unsigned long long)ap.sync_unsafe,
+                    (unsigned long long)ap.sync_queue_full, (unsigned long long)ap.sync_off, (unsigned long long)ap.queue_peak,
+                    (unsigned long long)ap.compute_sync_built, (unsigned long long)ap.compute_warm_built,
+                    (unsigned long long)ap.prewarm_done, (unsigned long long)ap.prewarm_total);
+        else fprintf(f, ",\n  \"async_pipelines\": null");
+    }
 
     unsigned nstub = dm_stub_count ? dm_stub_count() : 0, called = 0, shown = 0;
     for (unsigned i = 0; i < nstub; i++) if (dm_stub_calls(i)) called++;

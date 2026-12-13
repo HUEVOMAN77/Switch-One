@@ -63,14 +63,45 @@ static pkey g_last_k; static VkPipeline g_last_p;
 // in a row (a 1257 ms and a 518 ms frame back to back, no `budget spent` logged)
 static int sync_pipe_live(uint64_t now) { return g_sync_pipe_span_ns ? now - g_sync_pipe_t0 < g_sync_pipe_span_ns : g_sync_pipe_frame == g_tex_frame; }
 #define PIPE_PENDING ((VkPipeline)(uintptr_t)2)
+// KYVREN 1.2 Fase 2 (DM_ASYNC_PIPELINES, default 1; dm/host/dm_async_pipe.h): the layer over the
+// background builds above -- the queue grows past its fixed 256 in a burst instead of falling back
+// to synchronous builds, an 8+-core phone gets a third worker (prewarm's rule), and the counters
+// land in run-summary.json. DM_ASYNC_PIPELINES=0 is exactly the path above: fixed queue, two
+// workers, no counters. No substitute pipeline is drawn while one is pending: another key's
+// pipeline is not valid for this draw (layout, formats, depth/stencil/blend, storage writes), and
+// a no-op pipeline is the left-out draw with extra cost; the safe fallback is the redrawn target's
+// previous frame, then the draw appears (brief pop-in). Weak refs: no dm_async_pipe.c, no layer.
+#include "../host/dm_async_pipe.h"
+__attribute__((weak)) int dm_ap_decide(const dm_ap_input *, int *);
+__attribute__((weak)) int dm_ap_queue_next_cap(int, int);
+__attribute__((weak)) int dm_ap_workers(int, int);
+__attribute__((weak)) void dm_ap_note(int, uint64_t);
+__attribute__((weak)) void dm_ap_snapshot(dm_ap_stats *);
+static int ap_layer(void) { return g_async_pipelines && dm_ap_decide; }
+static void ap_note(int event, uint64_t arg) { if (ap_layer() && dm_ap_note) dm_ap_note(event, arg); }
 enum { APQ = 256 };
-static pkey g_apq[APQ]; static int g_apq_h, g_apq_t, g_apq_on;   // queued keys (a draw left out counts as skipped for no pipeline)
+static pkey g_apq_fixed[APQ]; static pkey *g_apq = g_apq_fixed; static int g_apq_cap = APQ;
+static int64_t g_apq_h, g_apq_t; static int g_apq_on;   // queued keys (a draw left out counts as skipped for no pipeline)
 static pthread_mutex_t g_apq_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_apq_cv = PTHREAD_COND_INITIALIZER;
+// Under g_apq_mu: grow the ring (Fase 2 layer only; dm_ap_queue_next_cap says how far). Keys are
+// copied in queue order and the indices restart, so FIFO order survives the growth. 0: no growth
+// (layer off, cap reached, or no memory): the caller builds synchronously, as before Fase 2.
+static int apq_grow(void) {
+    int next = dm_ap_queue_next_cap ? dm_ap_queue_next_cap(g_apq_cap, ap_layer()) : 0;
+    if (!next) return 0;
+    pkey *q = malloc(sizeof *q * (size_t)next); if (!q) return 0;
+    int64_t n = g_apq_h - g_apq_t;
+    for (int64_t i = 0; i < n; i++) q[i] = g_apq[(g_apq_t + i) % g_apq_cap];
+    if (g_apq != g_apq_fixed) free(g_apq);
+    g_apq = q; g_apq_cap = next; g_apq_t = 0; g_apq_h = n;
+    return 1;
+}
 static void *async_pipe_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk async pipe");
     for (;;) {
         pthread_mutex_lock(&g_apq_mu); while (g_apq_h == g_apq_t) pthread_cond_wait(&g_apq_cv, &g_apq_mu);
-        pkey k = g_apq[g_apq_t % APQ]; g_apq_t++; pthread_mutex_unlock(&g_apq_mu);
+        pkey k = g_apq[g_apq_t % g_apq_cap]; g_apq_t++; pthread_mutex_unlock(&g_apq_mu);
+        ap_note(DM_AP_EV_STARTED, 0);
         vkshader_t *stg[3] = {0}; VkPipeline p = (VkPipeline)1;
         for (int s = 0; s < 3; s++) if (k.key[s] && !(s == 1 && k.raster_discard)) stg[s] = vk_shader(k.key[s], s);
         if (stg[0]) { VkDescriptorSetLayout dsl[5] = {0}; int nsets = 0;
@@ -82,24 +113,52 @@ static void *async_pipe_thread(void *arg) {
         if (had && had != PIPE_PENDING) { if (p != (void *)1) vkDestroyPipeline(V.dev, p, NULL); }   // a prewarm thread made it meanwhile (as graphics_pipeline does: the one in the table may be bound already, the new one goes)
         else { nvn_hm_put(&g_pipes, &k, p); if (p != (void *)1) pipe_record(&k); }
         pthread_mutex_unlock(&g_pipe_mu);
+        ap_note(DM_AP_EV_COMPLETED, p != (void *)1);   // the build enters the persistent pipeline cache through build_pipeline's vk_pipeline_cache_changed, as a synchronous build does
     }
     return NULL;
 }
 static int async_pipe(const pkey *k) {   // 1: queued (the draw is left out); under nothing (takes g_pipe_mu)
-    if (!g_async_pipe || k->raster_discard || (S.sh[0] && S.sh[0]->xfb) || (S.sh[2] && S.sh[2]->xfb)) return 0;
-    for (int i = 0; i < S.ncol && i < 8; i++) if (S.rt_has_col[i] && (S.rt_col[i].d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) return 0;   // (the CPU reads it: lin_back)
-    int natt = 0, young = 0; for (int i = 0; i < 9; i++) { vkimg_t *a = P_att[i].im; if (!a) continue; natt++; if (a->rt_frames < 3) {
-            if (g_sync_pipe_ns && g_sync_pipe_ns_used >= g_sync_pipe_ns && sync_pipe_live(tick())) { young = 1; continue; }   // over the budget
-            if (g_prof_on) { static int n; if (n++ < 300) VKLOG("pipeline built here: attachment %d %ux%u nvn format %#x drawn in %llu presents in a row (shaders %016llx %016llx)", i, a->w, a->h, a->nvn_format, (unsigned long long)a->rt_frames, (unsigned long long)k->key[0], (unsigned long long)k->key[1]); }
-            return 0; } }   // (counted in this present too)
-    if (!natt) return 0;
-    if (young) { for (int i = 0; i < 9; i++) { vkimg_t *a = P_att[i].im; if (a && a->rt_frames < 3 && !a->rt_left_out) a->rt_left_out = 1; }
+    // The decision table is dm_ap_decide (host/dm_async_pipe.c, tested): the exclusions and their
+    // order are the pre-Fase-2 ones above. Without the module the same checks run inline, so a
+    // build without it behaves exactly as before.
+    dm_ap_input in = {0};
+    in.layer_on = ap_layer(); in.legacy_on = g_async_pipe; in.raster_discard = k->raster_discard;
+    in.xfb = (S.sh[0] && S.sh[0]->xfb) || (S.sh[2] && S.sh[2]->xfb);
+    for (int i = 0; i < S.ncol && i < 8; i++) if (S.rt_has_col[i] && (S.rt_col[i].d.flags & NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) in.linear_rt = 1;   // (the CPU reads it: lin_back)
+    int young_prof = 0, young_unbudgeted = 0;
+    for (int i = 0; i < 9; i++) { vkimg_t *a = P_att[i].im; if (!a) continue; in.has_attachment = 1; if (a->rt_frames < 3) {
+            in.young = 1;
+            if (!(g_sync_pipe_ns && g_sync_pipe_ns_used >= g_sync_pipe_ns && sync_pipe_live(tick()))) {   // not over the budget
+                young_unbudgeted = 1; if (!young_prof) young_prof = i + 1; } } }   // (counted in this present too)
+    in.budget_spent = in.young && !young_unbudgeted;
+    if (young_prof && g_prof_on && in.legacy_on && !in.raster_discard && !in.xfb && !in.linear_rt) { vkimg_t *a = P_att[young_prof - 1].im; static int n; if (n++ < 300) VKLOG("pipeline built here: attachment %d %ux%u nvn format %#x drawn in %llu presents in a row (shaders %016llx %016llx)", young_prof - 1, a->w, a->h, a->nvn_format, (unsigned long long)a->rt_frames, (unsigned long long)k->key[0], (unsigned long long)k->key[1]); }
+    if (in.legacy_on && !in.raster_discard && !in.xfb && !in.linear_rt && in.young && in.budget_spent) { for (int i = 0; i < 9; i++) { vkimg_t *a = P_att[i].im; if (a && a->rt_frames < 3 && !a->rt_left_out) a->rt_left_out = 1; }
         static int n; if (n++ < 50) VKLOG("present %llu: sync pipeline budget spent (%.0f ms), a young target's draw goes to the background threads", (unsigned long long)g_tex_frame, g_sync_pipe_ns_used / 1e6); }
+    // Queue room is asked under the lock, growing first while the layer is on; the decision is
+    // then taken with the room known. A synchronous outcome only notes its reason for the
+    // counters: graphics_pipeline builds it on this thread, as before.
     pthread_mutex_lock(&g_apq_mu);
-    if (!g_apq_on) { g_apq_on = 1; for (int i = 0; i < 2; i++) { pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED); pthread_create(&t, &a, async_pipe_thread, NULL); pthread_attr_destroy(&a); } }
-    int ok = g_apq_h - g_apq_t < APQ; if (ok) { g_apq[g_apq_h % APQ] = *k; g_apq_h++; pthread_cond_signal(&g_apq_cv); }
+    if (in.legacy_on && !in.raster_discard && !in.xfb && !in.linear_rt && in.has_attachment &&
+        !(in.young && !in.budget_spent) && g_apq_h - g_apq_t >= g_apq_cap) apq_grow();
+    in.queue_room = g_apq_h - g_apq_t < g_apq_cap;
+    int why = DM_AP_WHY_NONE, go;
+    if (dm_ap_decide) go = dm_ap_decide(&in, &why) == DM_AP_ASYNC;
+    else { go = in.legacy_on && !in.raster_discard && !in.xfb && !in.linear_rt && in.has_attachment &&
+               !(in.young && !in.budget_spent) && in.queue_room;
+           why = !in.legacy_on ? DM_AP_WHY_OFF : in.raster_discard ? DM_AP_WHY_DISCARD : in.xfb ? DM_AP_WHY_XFB :
+                 in.linear_rt ? DM_AP_WHY_LINEAR : in.young && !in.budget_spent ? DM_AP_WHY_YOUNG :
+                 !in.has_attachment ? DM_AP_WHY_NO_ATTACH : !in.queue_room ? DM_AP_WHY_QUEUE_FULL : DM_AP_WHY_NONE; }
+    int ok = 0;
+    if (go) {
+        if (!g_apq_on) { g_apq_on = 1; int nw = dm_ap_workers ? dm_ap_workers((int)sysconf(_SC_NPROCESSORS_ONLN), in.layer_on) : 2;
+            for (int i = 0; i < nw; i++) { pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED); pthread_create(&t, &a, async_pipe_thread, NULL); pthread_attr_destroy(&a); } }
+        g_apq[g_apq_h % g_apq_cap] = *k; g_apq_h++; ok = 1;
+        ap_note(DM_AP_EV_QUEUED, (uint64_t)(g_apq_h - g_apq_t));
+        pthread_cond_signal(&g_apq_cv);
+    }
     pthread_mutex_unlock(&g_apq_mu);
     if (ok) { pthread_mutex_lock(&g_pipe_mu); if (!nvn_hm_get(&g_pipes, k)) nvn_hm_put(&g_pipes, k, PIPE_PENDING); pthread_mutex_unlock(&g_pipe_mu); }
+    else ap_note(DM_AP_EV_SYNC_BUILT, (uint64_t)why);
     return ok;
 }
 static VkPipeline graphics_pipeline(const pkey *k, VkPipelineLayout layout) {
@@ -113,9 +172,9 @@ static VkPipeline graphics_pipeline(const pkey *k, VkPipelineLayout layout) {
     unsigned fi = (unsigned)(((k->key[0] ^ k->key[1] * 3 ^ k->key[2] * 5 ^ kw[3] * 7 ^ kw[nkw / 4] * 11 ^ kw[nkw / 2] * 13 ^ kw[nkw - 1] * 17) * 0x9E3779B97F4A7C15ull) >> 56);
     if (fc_on && fc[fi].p && !memcmp(k, &fc[fi].k, sizeof *k)) { g_last_k = *k; g_last_p = fc[fi].p; return fc[fi].p == (void *)1 ? VK_NULL_HANDLE : fc[fi].p; }
     pthread_mutex_lock(&g_pipe_mu); VkPipeline p = nvn_hm_get(&g_pipes, k); pthread_mutex_unlock(&g_pipe_mu);
-    if (p == PIPE_PENDING) return VK_NULL_HANDLE;
+    if (p == PIPE_PENDING) { ap_note(DM_AP_EV_DRAW_LEFT_OUT, 0); return VK_NULL_HANDLE; }   // the pop-in, counted (Fase 2)
     if (p) { g_last_k = *k; g_last_p = p; if (fc_on) { fc[fi].k = *k; fc[fi].p = p; } return p == (void *)1 ? VK_NULL_HANDLE : p; }
-    if (async_pipe(k)) return VK_NULL_HANDLE;
+    if (async_pipe(k)) { ap_note(DM_AP_EV_DRAW_LEFT_OUT, 0); return VK_NULL_HANDLE; }
     vkshader_t *stg[3] = {S.sh[0], S.sh[1], S.sh[2]};
     uint64_t tb = g_prof_on || g_sync_pipe_ns ? tick() : 0; p = build_pipeline(k, layout, stg); if (g_prof_on) g_prof_ns[0] += tick() - tb; g_vkst.pipes_built++;
     if (g_sync_pipe_ns) { if (!sync_pipe_live(tb)) { g_sync_pipe_frame = g_tex_frame; g_sync_pipe_t0 = tb; g_sync_pipe_ns_used = 0; } g_sync_pipe_ns_used += tick() - tb; }
@@ -225,6 +284,15 @@ static void prewarm_start(void) {
     for (int i = 0; i < nt; i++) { pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
         if (pthread_create(&t, &a, prewarm_thread, NULL)) atomic_fetch_sub(&g_pw_threads, 1);
         pthread_attr_destroy(&a); }
+}
+// Fase 2: run-summary.json's async_pipelines object (weak provider dm_run_summary.c looks for;
+// absent there, the field is null). Counters only while the layer is on: with it off the summary
+// still reports the prewarm progress and zeros, which is the honest pre-Fase-2 picture.
+int dm_async_pipe_stats(dm_ap_stats *out) {
+    if (!out || !dm_ap_snapshot) return 0;
+    dm_ap_snapshot(out);
+    out->prewarm_done = (uint64_t)g_pw_done; out->prewarm_total = (uint64_t)g_pw_n;
+    return 1;
 }
 // ---- what each thread is building, for the crash dump. Issue #64: Super Mario Bros. Wonder crashed in the Adreno 750's shader compiler (libllvm-qgl.so, driver 512.762)
 // at its title scene, with no log line to say which pipeline or which thread; and a pipeline that crashes is never recorded for the prewarm, so every run met it again.

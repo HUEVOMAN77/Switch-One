@@ -825,7 +825,7 @@ static void *compute_warm(void *arg) {
         pthread_mutex_lock(&g_cpipe_mu); int have = nvn_hm_get(&g_cpipes, ck) != NULL; pthread_mutex_unlock(&g_cpipe_mu);
         vkshader_t *cs = have ? NULL : vk_shader(key, 5); if (!cs) continue;
         compute_skip_set(key);   // if the driver crashes in this build, the next run knows which shader it was
-        VkPipeline p = compute_build(cs, 0, 0); made++;
+        VkPipeline p = compute_build(cs, 0, 0); made++; ap_note(DM_AP_EV_COMPUTE_WARM, 0);
         pthread_mutex_lock(&g_cpipe_mu); if (!nvn_hm_get(&g_cpipes, ck)) nvn_hm_put(&g_cpipes, ck, p); else if (p != (void *)1) vkDestroyPipeline(V.dev, p, NULL); pthread_mutex_unlock(&g_cpipe_mu);
     }
     VKLOG("compute pipelines made ahead: %d of the %d compute shaders the game dispatched in %.0f ms", made, nu, (tick() - t0) / 1e6);
@@ -874,8 +874,8 @@ static void dispatch(const p_dispatch *d) {
     uint32_t dofs[96]; VkDescriptorSet set = stage_set(5, cs, dofs, d->ind ? &indirect_c0 : NULL);
     uint64_t ck[3] = {cs->key, g_num_um, g_num_im};
     pthread_mutex_lock(&g_cpipe_mu); VkPipeline p = nvn_hm_get(&g_cpipes, ck); pthread_mutex_unlock(&g_cpipe_mu);
-    if (!p) {
-        uint64_t tb = g_prof_on ? tick() : 0; p = compute_build(cs, ck[1], ck[2]);
+    if (!p) {   // synchronous by design (Fase 2): a dispatch writes storage later work reads, so it is never skipped or substituted; compute_warm builds ahead instead
+        uint64_t tb = g_prof_on ? tick() : 0; p = compute_build(cs, ck[1], ck[2]); ap_note(DM_AP_EV_COMPUTE_SYNC, 0);
         if (g_prof_on) { uint64_t dt = tick() - tb; g_prof_ns[7] += dt; static int n; if (n++ < 300) VKLOG("compute pipeline built here in %.1f ms: shader %016llx, integer-texel views %#llx/%#llx", dt / 1e6, (unsigned long long)ck[0], (unsigned long long)ck[1], (unsigned long long)ck[2]); }
         pthread_mutex_lock(&g_cpipe_mu); VkPipeline had = nvn_hm_get(&g_cpipes, ck);
         if (had) { if (p != (void *)1) vkDestroyPipeline(V.dev, p, NULL); p = had; } else nvn_hm_put(&g_cpipes, ck, p);   // (compute_warm made it meanwhile)

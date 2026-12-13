@@ -81,6 +81,20 @@ REQUIRED = ('title_id', 'name', 'program_id', 'modules', 'mem_reserve', 'mem_ali
 ENV_ROWS = ('DM_MOVIE_FAST=1',)
 
 
+def vk_passthrough_wanted(adjustments):
+    """KYVREN 1.2 Fase 4: the player turned the experimental native-Vulkan passthrough on for this game
+    (DM_VK_PASSTHROUGH=1 as an env exception/recovery/user line; a later line for the same switch wins, as in
+    apply_adjustments). Default off: without the line a Vulkan game is refused with its reason, exactly as before.
+    The switch is per game and spends one of the MAX_EXCEPTION_LINES lines, like every exception."""
+    wanted = False
+    for adj in adjustments or ():
+        if getattr(adj, 'kind', None) == 'env':
+            key, eq, val = str(adj.value).partition('=')
+            if eq and key.strip() == 'DM_VK_PASSTHROUGH':
+                wanted = val.strip() not in ('', '0')
+    return wanted
+
+
 HEAP_REGION = 0xd0000000   # 3.25 GB: the heap region profile_guess gives a game without virtual address memory that sets a heap
 
 
