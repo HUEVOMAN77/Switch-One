@@ -620,6 +620,13 @@ el techo; una fila `mount` prueba además el lector de dumps.
 
 ### Estado final de la misión
 
+> Nota de auditoría (2026-12-12, head `29f27656`): esta sección y el mensaje para Manus de
+> abajo son el cierre histórico de la misión. Después corrió en el Nova 10 (Wonder y
+> Silksong montados fallaron y se corrigieron: ver «Blindaje de lanzamiento» y «Flujo
+> carpeta → tocar → jugar» al final de este documento, que mandan sobre el estado), y ya
+> hubo releases beta de KYVREN. Lo que sigue valiendo: sin fila de compatibilidad hasta
+> una corrida completa, y la primera preparación todavía extrae una vez.
+
 Hecho en código (Fases 1-7, rama `kyvren`): biblioteca desde carpeta sin
 preparar con identidad real; lector NSP/XCI/NSZ/XCZ en el host C con
 overlay BKTR base+actualización y DLC por índice; preparación montada sin

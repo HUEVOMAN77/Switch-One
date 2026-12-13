@@ -953,6 +953,11 @@ Con esas corridas hechas, recién ahí se escribe cualquier fila de
 
 #### Mensaje para Manus (copiar y pegar)
 
+> Nota de auditoría (2026-12-12, head `29f27656`): mensaje histórico del cierre de la
+> misión (hijo de `02393f3b`). Esa compilación ya se hizo y se probó en el Nova 10, y la
+> rama siguió (KYVREN 1.2 y las correcciones de montaje). No usar este mensaje para
+> compilar hoy: el head vigente es el de la rama al momento de compilar.
+
 El head final exacto es el commit de este cierre, hijo de `02393f3b`;
 Crack/Edward te lo pasa con el mensaje. El texto:
 

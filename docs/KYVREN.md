@@ -34,7 +34,8 @@ Fiel a la referencia aprobada: barra superior (logo, KYVREN, hora real, wifi, ba
 fondo negro con franjas diagonales rojas y zona derecha personalizable (franjas, nubes, negro o
 tu propia imagen), menú lateral de seis opciones — Inicio, Juegos, Favoritos, Historial, Logros,
 Configuración, sin Emuladores — con la pastilla roja brillante, juego destacado grande con borde
-rojo y botón Jugar, fila de portadas, Juegos Recientes y barra inferior con A Aceptar / B Atrás.
+rojo y botón Jugar, fila de portadas y Juegos Recientes (sin leyendas A/B: se quitaron
+de toda la interfaz el 2026-12-12).
 
 Secciones funcionales: Inicio (destacado + recientes), Juegos (biblioteca y agregar juego),
 Favoritos, Historial (con fecha), Logros (hechos reales de la consola, sin inventar logros de
@@ -52,7 +53,7 @@ Modo Montaje, Fase 4: tocar Jugar en «Listo para montar» enciende el montaje �
 vez hay preparación ligera (configuración y shaders, sin copiar el RomFS) y el host lee el
 juego del archivo original; el detalle dice «Montado desde NSP» con la ruta de origen y el
 aviso de no borrar ni mover ese archivo. Ver `docs/MOUNT_MODE.md` para los límites
-honestos: nada de esto corrió aún en un teléfono.
+honestos de esa fase; desde entonces corrió en el Nova 10 (ver Estado).
 
 Modo Montaje, Fase 6: un juego con actualización y DLC también monta — la actualización
 pisa los archivos de la base (overlay BKTR, con sus módulos) y cada DLC se lee de su
@@ -115,8 +116,10 @@ Switch One. Un release nuevo marcado como latest tiene que llevar también las t
 
 ## Estado
 
-Beta. La capa universal, esta interfaz y el Modo Montaje todavía no corrieron juntos en un
-teléfono real: la primera prueba es el guion de `docs/MOUNT_MODE.md` (instalar KYVREN,
-completar el primer arranque —archivos, entorno, prod.keys—, elegir la carpeta de juegos y
-jugar Celeste montado desde su NSP). Si algo falla, el registro del juego (detalle → Compartir
-registro) dice qué pidió el juego y qué faltó.
+Beta, ya corriendo en el Nova 10 de Edward: Wonder llegó a la pantalla de título en
+español por paquete (383 frames) y el montaje se probó en teléfono, con fallos del lector
+corregidos en la rama (el último, la selección base/update por CNMT/BKTR, espera su
+re-prueba montado pasando del título, igual que Silksong montado). La tabla de
+compatibilidad sigue sin filas: ninguna corrida cerró todavía el guion completo. Si algo
+falla, el registro del juego (detalle → Compartir registro) dice qué pidió el juego y qué
+faltó.

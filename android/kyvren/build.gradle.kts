@@ -1,6 +1,7 @@
 // KYVREN: la app nueva de la capa universal (jugar sin portear, sin perfil), con interfaz de
-// consola moderna negra y roja. Es un módulo hermano de :app (Switch One): comparte su código
-// fuente entero (mismo namespace com.nx.android, para que R, BuildConfig, Hilt y los símbolos JNI
+// consola moderna negra y roja. Es la única app de esta rama (Switch One vive en arm y su
+// módulo no existe aquí): comparte el código fuente de android/app/src entero (mismo
+// namespace com.nx.android, para que R, BuildConfig, Hilt y los símbolos JNI
 // del host funcionen sin tocar nada) y se separa en lo que la hace otra app: applicationId
 // propio, firma propia, nombre e icono propios (res/ de este módulo; AGP 9 rechaza recursos
 // duplicados entre los dos res del sourceSet, así que cada recurso vive en uno solo) y
@@ -88,7 +89,7 @@ android {
         // check compares the two, so the app can tell which release is newer than the one running.
         versionCode = 1
         versionName = "1.0-beta"
-        // Qué app es esta compilación: el mismo código arma Switch One (:app) y KYVREN (:kyvren);
+        // Qué app es esta compilación: en esta rama solo KYVREN (:kyvren);
         // MainActivity monta la interfaz que toca según este campo.
         buildConfigField("String", "APP_IDENTITY", "\"kyvren\"")
         ndk { abiFilters += listOf("arm64-v8a") }
@@ -108,7 +109,8 @@ android {
 
     sourceSets {
         getByName("main") {
-            // El código compartido con Switch One (:app): una sola fuente de verdad para el motor,
+            // El código compartido (android/app/src, sin módulo :app en esta rama): una sola
+            // fuente de verdad para el motor,
             // el porter, el entorno y el lanzamiento. Lo propio de KYVREN (icono) va en este
             // módulo; el nombre vive una sola vez en el res compartido. AGP 9 rechaza recursos
             // duplicados entre los dos res (packageReleaseResources: Duplicate resources), así

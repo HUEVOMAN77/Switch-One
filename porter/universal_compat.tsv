@@ -9,6 +9,7 @@
 # exception: the universal_exceptions.tsv line the run needed, or - for none. date: YYYY-MM-DD of the run.
 # A row is evidence: write it only from a real run on a real phone, name the phone and the driver, and update
 # the row when a later run changes the result instead of adding a second claim for the same game, phone and mode.
-# No rows yet: no game has been run without a profile on a phone and reported here, in either mode. The first
-# rows come from the phone test (Celeste first: title, prologue, save, sound, system driver; mount mode once a
-# real game runs mounted, per the Fase 7 phone script in docs/MOUNT_MODE.md).
+# No rows yet. Games have since run without a profile on Edward's Nova 10 (Wonder reached its title in
+# package mode; mounted runs exposed reader faults that were fixed on the branch), but no run has closed
+# the full script with driver, fps in play, sound and movie all reported, so no row is claimed here yet.
+# The first row comes from such a complete run, in either mode (docs/MOUNT_MODE.md phone script).
