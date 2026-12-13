@@ -111,3 +111,19 @@ def prune_extracted_romfs(work, prune_aoc=False):
             freed += tree_bytes(target)
             shutil.rmtree(target, ignore_errors=True)
     return freed
+
+
+def prune_extracted_aoc(work):
+    """Borra solo el DLC extraído (`aoc/`), sin tocar el RomFS extraído.
+
+    Pulido del montaje: al convertir un paquete clásico ya preparado, el
+    RomFS extraído se conserva como respaldo visible hasta verificar el
+    montaje jugando, pero el DLC montado ya se lee de sus dumps y su
+    extracción sí se poda. Devuelve los bytes liberados."""
+    work = Path(work)
+    target = work / 'aoc'
+    if not target.is_dir():
+        return 0
+    freed = tree_bytes(target)
+    shutil.rmtree(target, ignore_errors=True)
+    return freed

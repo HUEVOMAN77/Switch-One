@@ -757,3 +757,59 @@ un juego tocado falla, diálogo en español con el motivo real y salidas
 (reintentar, paquete clásico, compartir registro); el fallo de fondo
 marca la tarjeta y la cola sigue. Sin cola persistente: si el proceso
 muere, al reabrir el reescaneo y el reencolado recuperan el flujo.
+
+## Pulido del montaje (clásico que quedó, espacio y caché acotada)
+
+El hueco: un juego con paquete clásico ya preparado (Wonder, ~15 GB entre
+RomFS extraído y su copia zstd) nunca probaba el montaje, porque la
+biblioteca oculta la entrada de carpeta de un juego preparado y Jugar
+entraba por el clásico en silencio. Y convertirlo con la preparación
+montada de siempre podaba la extracción al terminar, antes de saber si el
+lector del host monta: el respaldo que funciona desaparecía primero.
+
+Ahora, sin tocar el camino clásico ni el reescritor:
+
+1. **Montado preferido, clásico visible.** La entrada de carpeta queda
+   adjunta a la tarjeta preparada (una sola tarjeta). Si el paquete es
+   clásico, el original está en la carpeta y la verificación previa pasa
+   (base y capas presentes, sin bloqueo, entorno/claves/archivos listos),
+   Jugar ofrece «Jugar montado» primero y «Jugar paquete clásico» como
+   respaldo visible (`MountLibrary.preference`). Sin entorno o claves, el
+   clásico que anda entra directo como siempre. La cola de fondo nunca
+   convierte un clásico: solo el toque de Edward.
+2. **Convertir sin destruir el respaldo.** Esa preparación va con
+   `--mount-keep-extracted` (porter): el paquete montado nombra el RomFS
+   extraído en `DM_ROMFS` como carpeta de respaldo y no se poda ni el
+   RomFS ni su copia zstd; el DLC montado sí se poda solo
+   (`prune_extracted_aoc`) porque se lee de sus dumps. Si el montaje
+   falla en el host, el blindaje cae a esa carpeta o al clásico con un
+   aviso de una línea, y el motivo exacto + compartir registro siguen en
+   la pantalla de fallo, el detalle y los avisos. Sin la bandera, la
+   preparación montada poda como siempre (juego sin clásico previo).
+3. **Recuperar el espacio, solo verificado y con toque.** La pantalla del
+   juego mide el paquete clásico que quedó con tamaño real sin doble
+   conteo de hard links (`MountCache.classicLeftover`: RomFS extraído de
+   cada versión, copia zstd, DLC extraído solo si ya monta de sus dumps,
+   copia RomFS dentro del paquete o de un clásico de respaldo en otra
+   carpeta `-data`). Nunca entran guardados (viven por title ID; las
+   copias en `saves/` del paquete no se tocan), módulos, shaders,
+   `sysdata`, capturas ni el dump original. El botón «Borrar paquete
+   clásico (X)» aparece solo con el montaje verificado jugando (marcador
+   OK de la comprobación previa, con estos dumps, estas claves y este
+   host; se re-verifica al borrar) y pide confirmación en dos toques. Al
+   borrar se quita la fila `DM_ROMFS=` si nombraba la carpeta borrada.
+   Nada se borra automático.
+4. **Caché acotada y visible.** Configuración muestra el desglose como
+   antes y además el techo de lo desechable (capturas, texturas
+   transcodificadas y miniaturas: 1,5 GB) con cuánto va hoy y «Ajustar
+   caché desechable al límite» (borra lo más viejo primero, solo con
+   toque). Módulos en caché y shaders compartidos quedan fuera del techo
+   (borrarlos cuesta re-extracción/re-traducción) y se limpian enteros
+   con «Limpiar caché de montaje», como antes. La preparación montada
+   sigue sin extraer el RomFS completo cuando los módulos están en caché
+   (sello de la Fase 5); la primera extracción sigue existiendo y se dice.
+
+Regresión: Wonder por paquete clásico entra igual (botón visible o, sin
+entorno/claves, directo); el camino clásico y el reescritor no se tocaron.
+Lo que funciona no se cambia: si el montaje nuevo falla, se vuelve al
+clásico que quedó en disco, y el release protegido sigue siendo la salida.

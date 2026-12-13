@@ -108,6 +108,8 @@ data class GameConfig(
     val universal: Boolean = false,
     /** Modo Montaje (Fase 4): ruta del dump base original del que el host monta rom (`--mount-romfs`, DM_ROMFS_MOUNT en env.txt); vacío = paquete clásico. Solo lo pone KYVREN al jugar desde «Listo para montar»; el porter lo rechaza con motivo en el registro si el juego trae actualización (el overlay es una fase posterior) y el paquete queda clásico. */
     val mountRomfs: String = "",
+    /** Pulido del montaje: al convertir un paquete clásico ya preparado a montado, conservar el RomFS extraído como respaldo visible hasta que el montaje se verifique jugando y Edward toque borrar el clásico (porter `--mount-keep-extracted`). Sin esto, la preparación montada poda la extracción al terminar y el respaldo clásico desaparece antes de saber si el lector del host monta. Solo tiene efecto junto a [mountRomfs]. */
+    val mountKeepExtracted: Boolean = false,
 )
 
 /**
@@ -126,13 +128,13 @@ object GameConfigJson {
         .put("tex", c.textureTranscode)
         .put("vkd", c.vulkanDriver)
         .put("uni", c.universal)
-        .put("mount", c.mountRomfs)
+        .put("mount", c.mountRomfs).put("mountkeep", c.mountKeepExtracted)
 
     fun decode(o: JSONObject): GameConfig = GameConfig(
         o.optBoolean("touch"), o.optBoolean("fps60"), o.optBoolean("exp"), o.optInt("alias", ALIAS_AUTO),
         o.optString("font", ""), o.optBoolean("mt", false), o.optBoolean("lowmem", false), o.optBoolean("damaged", false),
         o.optBoolean("tex", false), o.optString("vkd", ""), o.optBoolean("uni", false),
-        o.optString("mount", ""))
+        o.optString("mount", ""), o.optBoolean("mountkeep", false))
 }
 
 /** Moves filename-keyed legacy options to title IDs once the library can identify their games. */
@@ -203,7 +205,7 @@ data class Ported(
     /**
      * 包的 RomFS 在工作区里（移植时没有复制一份进包）：那个文件夹没了，游戏就跑不起来 —— 要重新移植。
      */
-    val romfsMissing: Boolean get() = romfsAt.isNotEmpty() && !File(romfsAt).isDirectory
+    val romfsMissing: Boolean get() = romfsMount.isBlank() && romfsAt.isNotEmpty() && !File(romfsAt).isDirectory
 }
 
 /**

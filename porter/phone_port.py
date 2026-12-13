@@ -252,6 +252,7 @@ class Options(pipeline.Options):
     vulkan_driver_dir: Path = None     # a folder of arm64 Vulkan drivers: the pack carries them all and the game's configuration panel lets the player pick one
     romfs_zstd: bool = None            # pack the RomFS with zstd (porter/romfs_pack.py): None = the route's default (on for the universal route, the profile's android.tsv romfs row otherwise); True/False is the player's explicit choice and always wins
     mount_romfs: str = ''              # Modo Montaje Fases 4-6: the original base dump the host mounts rom from (DM_ROMFS_MOUNT + DM_MOUNT_KEYS in the pack's env.txt; Fase 6 adds the newest update and the DLC dumps of the same family to that list, the update's BKTR overlay over the base and DLC by aoc index); '' = the classic extracted folder. The first preparation still extracts once (modules, shaders, game.cfg come from it), then the extracted RomFS (and the extracted DLC, when mounted) is pruned and only the modules stay in cache (porter/mount_cache.py): no zstd RomFS copy, no RomFS in the pack, no extracted fallback folder
+    mount_keep_extracted: bool = False # Modo Montaje polish: with mount_romfs, keep the extracted RomFS + zstd copy as the visible classic fallback (DM_ROMFS in env.txt) instead of pruning at pack time; the app offers deleting it only after the mount is verified in play (the host mount check's OK marker) and the player taps delete. Converting a prepared classic pack must not destroy the only working copy before the host reader has proven it mounts. Mounted DLC still prunes (read from its dumps)
     fps_auto: bool = None              # Sistema Dual Fase 1: the automatic FPSLocker lift on the universal route (porter/fps_auto.py): None = automatic there, True = the player asked, False = the player said no and it always wins; the pack's own fps_target=0/30 also wins over the automatic choice
     universal_learn: bool = None       # Sistema Dual Fase 2: learn from a tested profile on the universal route (porter/universal_learn.py): None = on when a profile for this title+build exists, False = the player said no and it always wins (universal_learn=0 in the pack's settings.txt says the same per game)
     universal: bool = False            # the universal layer: no profile, no porting stage -- the survey's deductions go into the pack's game.cfg, the host is the one universal libdmhost.so (build.py --universal), and the shaders are discovered in the game's own files and translated into the pack's bundle with no profile table (Fase 3; shaders() below). A profile in the repository is ignored on purpose: this path proves the game loads without it
@@ -1795,7 +1796,9 @@ class PhonePort(pipeline.Port):
             layers = ' + '.join(str(d) for d in mount_dumps)
             say(f'Modo Montaje: rom will be read from the original dump(s) {layers} (DM_ROMFS_MOUNT in env.txt, with your prod.keys named in DM_MOUNT_KEYS); '
                 'no zstd RomFS copy is made and the pack carries no RomFS. '
-                + ('The extracted RomFS is pruned once the pack is made and only the modules stay in cache (Fase 5), '
+                + ('The extracted RomFS stays as the visible classic fallback (DM_ROMFS) until the mount is verified in play and the player deletes the classic pack from the game screen; do not delete or move the original dumps'
+                   if mount_cache_mode and getattr(self.o, 'mount_keep_extracted', False) else
+                   'The extracted RomFS is pruned once the pack is made and only the modules stay in cache (Fase 5), '
                    'so there is no extracted fallback folder: do not delete or move the original dumps'
                    if mount_cache_mode else
                    'The extracted folder stays as the fallback if the dumps cannot be mounted, '
@@ -1812,7 +1815,9 @@ class PhonePort(pipeline.Port):
             # The pack's env.txt says where the host reads it from, and the manifest says the same, so the app knows the pack needs that folder.
             # A game without a RomFS (an OpenGL ES one) has none to point at: the pack keeps no RomFS, as before.
             # With the RomFS compressed (android.tsv romfs zstd) it points at the packed folder in the build workspace, which is where the packer wrote it.
-            if mount_cache_mode:
+            if mount_cache_mode and getattr(self.o, 'mount_keep_extracted', False) and romfs.is_dir():
+                romfs_at, romfs = str(romfs), None   # polish: DM_ROMFS names the kept classic fallback; the mount is preferred, this folder only serves if mounting fails
+            elif mount_cache_mode:
                 romfs_at, romfs = None, None   # Fase 5: no DM_ROMFS fallback row; the extracted RomFS is pruned below
             elif romfs.is_dir():
                 romfs_at, romfs = str(romfs), None
@@ -1896,7 +1901,16 @@ class PhonePort(pipeline.Port):
             # goes. What stays is cache the next preparation reuses without extracting (the stamp
             # says what it is and which dumps it belongs to); Fase 6 prunes the extracted DLC too
             # when its dumps are mounted, and sysdata keeps its own folder.
-            freed = mount_cache.prune_extracted_romfs(self.work, prune_aoc=bool(aoc_mounted))
+            keep_extracted = bool(getattr(self.o, 'mount_keep_extracted', False))
+            if keep_extracted:
+                # Polish: no RomFS prune here. The extracted RomFS (and
+                # its zstd copy) is the player's working classic pack; it
+                # goes only from the game screen, after the mount is
+                # verified in play and the player taps delete. Mounted
+                # DLC still prunes alone: it is read from its dumps.
+                freed = mount_cache.prune_extracted_aoc(self.work) if aoc_mounted else 0
+            else:
+                freed = mount_cache.prune_extracted_romfs(self.work, prune_aoc=bool(aoc_mounted))
             fp = mount_cache.dump_fingerprint(mount_dumps[0])
             nro_tsv = self.patched / 'nro.tsv'
             mount_cache.write_stamp(self.work, {
@@ -1925,8 +1939,13 @@ class PhonePort(pipeline.Port):
                 # montada es completa una vez.
                 'user_fingerprint': getattr(self, 'universal_user_fp', ''),
             })
-            say(f'Modo Montaje: extracted RomFS{" and DLC" if aoc_mounted else ""} pruned, {freed / 2**30:.2f} GB freed; only the modules, '
-                f'game.cfg, the shader bundle and the caches stay on disk (mount-cache.json in {self.work})')
+            if keep_extracted:
+                say('Modo Montaje: the extracted RomFS stays as the visible classic fallback '
+                    f'(DM_ROMFS in env.txt{", mounted DLC pruned" if aoc_mounted else ""}); '
+                    'delete the classic pack from the game screen once the mount is verified in play')
+            else:
+                say(f'Modo Montaje: extracted RomFS{" and DLC" if aoc_mounted else ""} pruned, {freed / 2**30:.2f} GB freed; only the modules, '
+                    f'game.cfg, the shader bundle and the caches stay on disk (mount-cache.json in {self.work})')
         PROG.end(f'{man["files"]:,} files, {man["bytes"] / 2**30:.1f} GB')
 
     def button_font(self):

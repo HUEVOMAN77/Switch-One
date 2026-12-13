@@ -39,10 +39,11 @@ class PortRunner(
         vulkanDriver: String = "",
         universal: Boolean = false,
         mountRomfs: String = "",
+        mountKeepExtracted: Boolean = false,
         onEnd: () -> Unit,
     ): Thread {
         val args = portArgs(gameFile, keys, touch, fps60, experimental, aliasHeadroom,
-            sharedFont, firmware, mtReplay, lowMem, allowDamaged, textureTranscode, vulkanDriver, universal, mountRomfs)
+            sharedFont, firmware, mtReplay, lowMem, allowDamaged, textureTranscode, vulkanDriver, universal, mountRomfs, mountKeepExtracted)
         // A file in a netdisk's folder is not there yet in its middle: the port would read it as a broken dump
         GameSource.cloudFolder(gameFile)?.let { onLine(s(R.string.runner_cloud_folder, it)) }
         return start(args, { onEnd() }, if (packDir.isNullOrBlank()) emptyMap() else mapOf("NX2A_PACK_DIR" to packDir))
@@ -74,7 +75,8 @@ class PortRunner(
                      sharedFont: String = "", firmware: String = "", mtReplay: Boolean = false,
                      lowMem: Boolean = false, allowDamaged: Boolean = false,
                      textureTranscode: Boolean = false, vulkanDriver: String = "",
-                     universal: Boolean = false, mountRomfs: String = ""): List<String> {
+                     universal: Boolean = false, mountRomfs: String = "",
+                     mountKeepExtracted: Boolean = false): List<String> {
             val args = mutableListOf("-m", "porter.phone_cli", "port", gameFile, "-k", keys, "--progress", "json", "--app")
             if (touch) args += "--touch"
             if (fps60) args += "--fps60"
@@ -85,6 +87,9 @@ class PortRunner(
             // el porter decide y, si no puede (actualización), lo dice en el
             // registro y el paquete queda clásico.
             if (mountRomfs.isNotBlank()) args += listOf("--mount-romfs", mountRomfs.trim())
+            // Pulido del montaje: convertir un clásico ya preparado sin
+            // podar su RomFS extraído hasta verificar el montaje jugando.
+            if (mountRomfs.isNotBlank() && mountKeepExtracted) args += "--mount-keep-extracted"
             if (aliasHeadroom >= 0) args += listOf("--alias-headroom", aliasHeadroom.toString())
             if (sharedFont.isNotBlank()) args += listOf("--shared-font", sharedFont.trim())
             if (firmware.isNotBlank()) args += listOf("--firmware", firmware.trim())

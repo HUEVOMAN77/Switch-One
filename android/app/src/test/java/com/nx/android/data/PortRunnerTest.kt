@@ -170,4 +170,21 @@ class PortRunnerTest {
         assertTrue("the option is there", i >= 0)
         assertEquals(lib, a[i + 1])
     }
+
+    @Test
+    fun `mount keep extracted only travels with a mount request`() {
+        val kept = PortRunner.portArgs(
+            "/sdcard/game.nsp", "/keys/prod.keys", false, false, false, -1,
+            universal = true, mountRomfs = "/sdcard/game.nsp",
+            mountKeepExtracted = true,
+        )
+        assertTrue(kept.contains("--mount-romfs"))
+        assertTrue(kept.contains("--mount-keep-extracted"))
+        val classic = PortRunner.portArgs(
+            "/sdcard/game.nsp", "/keys/prod.keys", false, false, false, -1,
+            mountKeepExtracted = true,
+        )
+        assertFalse(classic.contains("--mount-keep-extracted"))
+        assertFalse(args(-1).contains("--mount-keep-extracted"))
+    }
 }

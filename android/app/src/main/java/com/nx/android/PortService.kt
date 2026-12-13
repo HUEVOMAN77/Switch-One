@@ -62,6 +62,7 @@ class PortService : Service() {
         const val VKD = "vulkanDriver"
         const val UNI = "universal"
         const val MOUNT = "mountRomfs"
+        const val MOUNT_KEEP = "mountKeepExtracted"
         const val PACK_DIR = "packDir"
         // The Intent's extras: the port's parameters, handed over from the UI to the service
         // Intent 的 extra：移植的参数，从界面交到服务手里
@@ -81,6 +82,7 @@ class PortService : Service() {
             vulkanDriver: String = "",
             universal: Boolean = false,
             mountRomfs: String = "",
+            mountKeepExtracted: Boolean = false,
         ) {
             val i = Intent(ctx, PortService::class.java)
                 .setAction(ACTION_START)
@@ -96,6 +98,7 @@ class PortService : Service() {
             if (vulkanDriver.isNotBlank()) i.putExtra(VKD, vulkanDriver)
             if (universal) i.putExtra(UNI, true)
             if (mountRomfs.isNotBlank()) i.putExtra(MOUNT, mountRomfs)
+            if (mountKeepExtracted) i.putExtra(MOUNT_KEEP, true)
             if (!packDir.isNullOrBlank()) i.putExtra(PACK_DIR, packDir)
             ContextCompat.startForegroundService(ctx, i)
         }
@@ -177,6 +180,7 @@ class PortService : Service() {
             vulkanDriver = intent.getStringExtra(VKD) ?: "",
             universal = intent.getBooleanExtra(UNI, false),
             mountRomfs = intent.getStringExtra(MOUNT) ?: "",
+            mountKeepExtracted = intent.getBooleanExtra(MOUNT_KEEP, false),
         )
         val began = try { operations.beginBuild(game, cfg) } catch (e: Exception) {
             AppLog.line("[RED] Build history could not be saved: ${e.message}")
@@ -215,6 +219,7 @@ class PortService : Service() {
                 intent.getStringExtra(VKD) ?: "",
                 intent.getBooleanExtra(UNI, false),
                 intent.getStringExtra(MOUNT) ?: "",
+                intent.getBooleanExtra(MOUNT_KEEP, false),
             ) {
                 handler.post {
                     if (runner === taskRunner) {

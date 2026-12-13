@@ -199,6 +199,39 @@ object MountLibrary {
     fun mountBlockReason(entry: MountEntry): String? =
         if (!entry.hasBase) "sin_base" else null
 
+    /**
+     * Pulido del montaje: qué camino manda al tocar Jugar cuando ya hay un
+     * paquete preparado. El montado es el preferido y el clásico queda como
+     * respaldo visible, nunca como camino silencioso por defecto cuando el
+     * original está en la carpeta y la verificación previa pasa (base y
+     * capas presentes, sin bloqueo de montaje). La verificación previa no
+     * promete que el lector del host monte: eso lo comprueba `:play` antes
+     * de arrancar (MountLaunchGuard) y, si falla, se cae al clásico con un
+     * aviso de una línea o se ofrece prepararlo, como hasta ahora.
+     */
+    enum class MountPreference {
+        /** Ya hay paquete montado: Jugar entra montado (con su blindaje). */
+        MOUNTED_READY,
+        /** Hay paquete clásico y original montable: se ofrece montado primero. */
+        MOUNTED_AVAILABLE,
+        /** Solo clásico jugable: Jugar entra clásico, sin oferta de montaje. */
+        CLASSIC_ONLY,
+        /** Hay original en carpeta pero no puede montar: el motivo se dice. */
+        MOUNT_BLOCKED,
+    }
+
+    fun preference(
+        packRomfsMount: String,
+        entry: MountEntry?,
+        exists: (String) -> Boolean,
+    ): MountPreference = when {
+        packRomfsMount.isNotBlank() -> MountPreference.MOUNTED_READY
+        entry == null -> MountPreference.CLASSIC_ONLY
+        mountBlockReason(entry) != null -> MountPreference.MOUNT_BLOCKED
+        entry.files.any { !exists(it.path) } -> MountPreference.MOUNT_BLOCKED
+        else -> MountPreference.MOUNTED_AVAILABLE
+    }
+
     /** El motivo de no montar, en lenguaje de jugador. */
     fun mountBlockText(code: String?): String? = when (code) {
         null -> null

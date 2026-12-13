@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from porter import datapack, mount_cache
-from porter.phone_port import mount_env_value, mount_light_stamp, mount_request
+from porter.phone_port import Options, mount_env_value, mount_light_stamp, mount_request
 
 
 def stub_profile():
@@ -219,6 +219,24 @@ class ModulesInCache(unittest.TestCase):
         (self.work / mount_cache.STAMP).write_text('{broken', encoding='utf-8')
         self.assertIsNone(mount_cache.read_stamp(self.work))
         self.assertIsNone(mount_light_stamp(self.work, self.dump, '0100ABCD12340000', 'v0'))
+
+    def test_keep_extracted_prunes_only_mounted_dlc(self):
+        # Polish: converting a prepared classic pack keeps its extracted
+        # RomFS as the visible fallback until the mount is verified in
+        # play; mounted DLC alone still prunes.
+        aoc = self.work / 'aoc' / '3'
+        aoc.mkdir(parents=True)
+        (aoc / 'extra.bin').write_bytes(b'y' * 500)
+        freed = mount_cache.prune_extracted_aoc(self.work)
+        self.assertEqual(freed, 500)
+        self.assertFalse((self.work / 'aoc').exists())
+        self.assertTrue((self.work / 'extract' / 'v0' / 'RomFS' / 'data.bin').is_file())
+        self.assertEqual(mount_cache.prune_extracted_aoc(self.work), 0)
+
+    def test_keep_extracted_is_off_by_default(self):
+        # The classic and plain mounted paths are unchanged without the
+        # explicit flag: the extracted RomFS still prunes at pack time.
+        self.assertFalse(Options().mount_keep_extracted)
 
 
 if __name__ == '__main__':

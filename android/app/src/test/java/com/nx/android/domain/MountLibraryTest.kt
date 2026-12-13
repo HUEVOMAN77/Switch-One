@@ -274,4 +274,36 @@ class MountLibraryTest {
             GameFolderScanner.versionOf("Juego [0100000000AAA000][v131072].nsp"),
         )
     }
+
+    @Test
+    fun `pulido mounted is preferred over a prepared classic`() {
+        val entry = MountLibrary.group(listOf(file("/juegos/base.nsp"))).single()
+        // Clásico preparado + original presente: montado disponible (preferido).
+        assertEquals(
+            MountLibrary.MountPreference.MOUNTED_AVAILABLE,
+            MountLibrary.preference("", entry) { true },
+        )
+        // Ya montado: entra montado.
+        assertEquals(
+            MountLibrary.MountPreference.MOUNTED_READY,
+            MountLibrary.preference("/juegos/base.nsp", entry) { true },
+        )
+        // Sin entrada de carpeta: clásico solo, como siempre.
+        assertEquals(
+            MountLibrary.MountPreference.CLASSIC_ONLY,
+            MountLibrary.preference("", null) { true },
+        )
+        // Original movido o sin base: bloqueado con motivo, no silencioso.
+        assertEquals(
+            MountLibrary.MountPreference.MOUNT_BLOCKED,
+            MountLibrary.preference("", entry) { false },
+        )
+        val updateOnly = MountLibrary.group(
+            listOf(file("/juegos/upd.nsp", kind = "update", titleId = "0100000000AAA800"))
+        ).single()
+        assertEquals(
+            MountLibrary.MountPreference.MOUNT_BLOCKED,
+            MountLibrary.preference("", updateOnly) { true },
+        )
+    }
 }
