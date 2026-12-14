@@ -540,11 +540,10 @@ static int swap_make(void) {
     VkSurfaceTransformFlagBitsKHR turn = (VkSurfaceTransformFlagBitsKHR)(caps.currentTransform & (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR));
     g_pre = want && turn && (caps.supportedTransforms & turn) && V.has_dynrender && rot_setup() ? turn : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     g_next = g_pre == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ? g_sext : (VkExtent2D){g_sext.height, g_sext.width};
-#ifdef DM_LINUX
-    const VkCompositeAlphaFlagBitsKHR calpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;   // Wayland takes INHERIT as written: the image's alpha would be the window's, and a picture drawn with alpha 0 would vanish
-#else
-    const VkCompositeAlphaFlagBitsKHR calpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR : VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-#endif
+    // The game window is opaque. INHERIT makes the compositor take the image's alpha as the window's, and a game that
+    // leaves its backbuffer alpha at 0 (UE4 titles such as FighterZ) would vanish into black while the overlay, which
+    // writes its own alpha, stayed visible. OPAQUE on every platform; INHERIT only where OPAQUE is not offered.
+    const VkCompositeAlphaFlagBitsKHR calpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, NULL, 0, g_surf, n, g_sfmt, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, g_next, 1,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, g_pre,
         calpha, VK_PRESENT_MODE_FIFO_KHR, 1, VK_NULL_HANDLE};
