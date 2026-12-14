@@ -40,6 +40,11 @@ def reused(path, key, product, companions=()):
         if (not isinstance(record, dict) or record.get('schema') != 2 or record.get('key') != key or
                 type(record.get('complete')) is not bool or not isinstance(record.get('note'), str)):
             return None
+        # An incomplete product is never reused as ready (Ori 2026-12-13: a bundle missing 3,931
+        # shaders was stamped complete=False and then reused as if it were whole). The caller
+        # rebuilds it; for shaders the checkpoint makes that a resume, not a restart.
+        if record['complete'] is False:
+            return None
         if record.get('companions', []) != [inventory(p) for p in companions]: return None
         state = file_state(product)
         if state is not None and record.get('stat') == state: return record['note']

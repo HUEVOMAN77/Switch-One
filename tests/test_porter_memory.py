@@ -136,3 +136,27 @@ class TranslationWorkersTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PlanTest(unittest.TestCase):
+    """The speed plan: start proven, grow to one per core as measured memory allows, batch by memory"""
+
+    def test_ori_shaped_memory_starts_at_four_and_may_grow_to_eight(self):
+        start, cap, batch = memory.plan(3400, 8)   # (3400-800)//600 = 4, as Edward's run
+        self.assertEqual((start, cap), (4, 8))
+        self.assertEqual(batch, 256)
+
+    def test_room_to_spare_takes_bigger_batches(self):
+        self.assertEqual(memory.plan(8192, 8), (8, 8, 512))
+
+    def test_tight_memory_takes_smaller_batches_so_more_workers_fit(self):
+        start, cap, batch = memory.plan(1600, 8)
+        self.assertEqual(batch, 128)
+        self.assertEqual(cap, 8)
+
+    def test_the_low_memory_mode_keeps_its_ceiling(self):
+        start, cap, batch = memory.plan(8192, 8, forced=True)
+        self.assertEqual((start, cap), (2, 2))
+
+    def test_no_room_is_still_no_room(self):
+        self.assertEqual(memory.plan(900, 8)[0], 0)

@@ -69,6 +69,15 @@ def shader_death_reason(error):
     return None
 
 
+class ShaderIncomplete(BuildError):
+    """The translation finished with shaders missing. The pack is NOT ready and must not be
+    marked so (Ori 2026-12-13: 48,751 of 52,682 shaders were swapped in, stamped and the
+    checkpoint pruned, so the game loaded to a black screen with music and no way to resume
+    the missing 3,931). The checkpoint stays, so preparing again resumes where it stopped.
+    Raised through the universal best-effort path too: a pack without its shaders is not a
+    pack, however the game was found."""
+
+
 # The Vulkan driver loader and its four hooks: the host loads a driver through libadrenotools (dm/android/gfx_vk_core.c,
 # DM_VK_DRIVER). The loader is the app's own: the host dlopens it by name, and the Android linker looks a bare name up in
 # LD_LIBRARY_PATH, in the caller's DT_RUNPATH and in the namespace's default library paths — the app's native library
@@ -1781,6 +1790,8 @@ class PhonePort(pipeline.Port):
             # captures each missing shader at its first use, and the next universal pack translates the captures.
             try:
                 self._shaders_translated()
+            except ShaderIncomplete:
+                raise   # never ready at half: the checkpoint resumes it, a shaderless pack does not ship
             except Exception as e:   # best effort means every failure of the stage, not only BuildError (a missing tool, a full disk, a bad capture)
                 self.dmsv = None
                 PROG.end('none: no shader bundle in this pack (see below)')
@@ -1845,6 +1856,7 @@ class PhonePort(pipeline.Port):
                     count, expected, complete = shader_products.check_bundle(
                         self.dmsv, json.loads(published_report.read_text(encoding='utf-8')))
                     if count == 0: raise ValueError('no shader in the cached bundle')
+                    if not complete: raise ValueError(f'cached bundle is incomplete ({count:,} of {expected:,} shaders)')
                 except (OSError, ValueError, TypeError, KeyError) as e:
                     say(f'[RED] shared shader cache bundle for this key is not whole ({e}): translating here')
                     nsp.rmtree(self.dmsv); nsp.rmtree(published_report)
@@ -1859,8 +1871,14 @@ class PhonePort(pipeline.Port):
             elif m := re.match(r'(translating|compressing) (\d+) shaders', s): PROG.set(step=f'{m.group(1)} {int(m.group(2)):,} shaders')   # compressing: the bundle's SPIR-V (dmsv.py)
             elif s.startswith('[RED] '): say(s)
         workers, avail = self.translation_workers()   # read again: the split in front may have taken some memory
+        # The speed plan (porter/memory.py plan): start at the proven worker count, grow toward
+        # one per core while the measured translator peak and the free memory allow, batch sized
+        # by the memory per worker. --jobs still caps the ceiling.
+        start, cap, batch = memory.plan(avail, os.cpu_count() or 8, forced=self.o.low_mem)
+        if self.o.jobs > 0: cap = min(cap, self.o.jobs); start = min(start, cap)
         free = 'the device reports no memory' if avail is None else f'{avail:.0f} MB free'
-        say(f'shader translation: {workers} worker(s) ({memory.basis(avail, self.o.low_mem)}; {free})')
+        say(f'shader translation: {start} worker(s), up to {cap} as memory allows, batches of {batch} '
+            f'({memory.basis(avail, self.o.low_mem)}; {free})')
         # The checkpoint: keyed on the bundle's inputs, so a system kill loses only the batches in flight and a
         # retry resumes; a changed key starts fresh and the stale folder goes. The bundle itself is still only
         # swapped in whole below -- a kill never marks a half bundle ready.
@@ -1869,8 +1887,19 @@ class PhonePort(pipeline.Port):
         resumed = len(list(checkpoint.glob('*.ok'))) if checkpoint.is_dir() else 0
         if resumed: say(f'retomando la preparación de shaders: {resumed:,} entradas guardadas en el checkpoint, no se empieza de cero')
         try:
-            nsp.run([PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(workers), '--dotnet', self.tools['dotnet'], '--xlate', xlate, '--capture', cap, '--report', report,
-                     '--checkpoint', checkpoint],
+            # The shared checkpoint: one folder per translator build, beside the build folders,
+            # so a shader another game (or this game in another folder) already translated under
+            # the same job is reused instead of retranslated. The captures pull_captures brought
+            # into cap translate into this bundle through --capture, as before.
+            shared_ckpt = None
+            if getattr(self, 'work_root', None) is not None:
+                shared_ckpt = universal.shared_cache_dir(self.work_root) / 'shaders' / xkey[:16]
+            cmd = [PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(cap), '--initial-jobs', str(start),
+                   '--batch', str(batch), '--reserve-mb', str(memory.RESERVE_MB),
+                   '--dotnet', self.tools['dotnet'], '--xlate', xlate, '--capture', cap, '--report', report,
+                   '--checkpoint', checkpoint]
+            if shared_ckpt is not None: cmd += ['--shared-checkpoint', shared_ckpt]
+            nsp.run(cmd,
                     self.logs / 'android_shaders.log', env=self.env, on_line=line)
         except BuildError as e:
             if (reason := shader_death_reason(e)) is not None:
@@ -1884,10 +1913,15 @@ class PhonePort(pipeline.Port):
             raise BuildError(f'invalid shader export: {e} (see {self.logs / "android_shaders.log"})') from e
         if count == 0: raise BuildError(f'no shader translated (see {self.logs / "android_shaders.log"})')
         note = f'{count:,} of {expected:,} shaders, {tmp.stat().st_size / 2**20:,.0f} MB'
-        # Unsupported shaders are deterministic for these inputs; retain their report on reuse.
         if not complete:
-            note += f', {expected - count:,} failed (see shaders.dmsv.report.json)'
-            say('[RED] ' + note)
+            # Never ready at half: no swap-in, no stamp, no checkpoint prune, no shared publish.
+            # The partial bundle and its report stay beside the checkpoint for diagnosis, and
+            # preparing again resumes from the checkpoint (only the missing shaders translate).
+            say('[RED] ' + note + f', {expected - count:,} failed (see shaders.dmsv.report.json)')
+            raise ShaderIncomplete(
+                f'preparación incompleta: faltan {expected - count:,} de {expected:,} shaders; '
+                f'el juego no quedó listo. Volvé a preparar: retoma del checkpoint y solo traduce '
+                f'los que faltan, sin empezar de cero (detalle en {self.logs / "android_shaders.log"})')
         nsp.swap_in(tmp, self.dmsv)
         report.replace(published_report)
         product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))

@@ -32,6 +32,10 @@ ap.add_argument('--zstd', type=int, default=dmsv.LEVEL, help=f'zstd level of the
 ap.add_argument('--xlate', help="the translator (dmsh_xlate.dll) to run (default: the iOS chain's dm/gfx/tools/dmsh_xlate_bin; the porter builds one from the in-repo source)")
 ap.add_argument('--spirv-tools', help="the folder of spirv-dis, spirv-as and spirv-val (the NDK's shader-tools/<host>), for the profile's SPIR-V patches that work on the text; a patch that works on the SPIR-V words needs none")
 ap.add_argument('--checkpoint', help='a folder keeping each finished batch\'s outputs, so a killed run resumes where it stopped (one folder per set of inputs)')
+ap.add_argument('--shared-checkpoint', help='a checkpoint folder shared between games (one per translator build): a shader another game already translated under the same job is reused, and this run\'s outputs are left there for the next game')
+ap.add_argument('--batch', type=int, default=shader_products.BATCH_SHADERS, help='shaders per translation process (the porter sizes it from the free memory; bounded)')
+ap.add_argument('--initial-jobs', type=int, default=0, help='translation processes to start with; the run grows toward --jobs while the measured memory says another fits (0: start at --jobs)')
+ap.add_argument('--reserve-mb', type=int, default=800, help='MB of free memory kept in reserve when growing the concurrency')
 a = ap.parse_args()
 
 GAME = dmsh_chain.load_game()
@@ -491,60 +495,172 @@ def main():
     if not keys: raise ValueError('no shaders selected for export')
     if a.report and os.path.abspath(a.report) == os.path.abspath(a.out): raise ValueError('shader report must not overwrite the bundle')
     batch_errors, failures, rs = {}, {}, []
-    def xl(ch, n):
+    batch_n = max(shader_products.MIN_BATCH_SHADERS, min(shader_products.MAX_BATCH_SHADERS,
+                  getattr(a, 'batch', None) or shader_products.BATCH_SHADERS))
+    job_seq = [0]
+    import threading
+    job_lock = threading.Lock()
+    def next_job():
+        with job_lock:
+            job_seq[0] += 1; return job_seq[0]
+    def valid_output(k):
+        try: return shader_products.output(w, k, STAGES[stages[k]]) is not None
+        except Exception: return False
+    def xl(ch, depth=0):
+        """One batch through the translator. A batch that does not complete (the process died --
+        Ori 2026-12-13: 3,931 shaders lost that way, in whole remainders of batches, with no
+        retry) is not given up on: the shaders it left without a valid output are retried in
+        halves, down to one shader at a time, so a process the system kills for memory, or one
+        shader that crashes the translator, costs only itself. A completed batch's own failures
+        (unsupported shaders, in its summary) are deterministic and are not retried. Returns
+        (results, error, died): error only for keys still missing, died when a process was
+        killed or timed out (the scheduler shrinks the concurrency on that)."""
         result = None
         try:
-            jp = os.path.join(w, f'job_{n}.json'); Path(jp).write_text(json.dumps([jobs[k] for k in ch]), encoding='utf-8')
-            result = subprocess.run([a.dotnet, XLATE_DLL, jp, w], capture_output=True, text=True, errors='replace')
+            jp = os.path.join(w, f'job_{next_job()}.json'); Path(jp).write_text(json.dumps([jobs[k] for k in ch]), encoding='utf-8')
+            # A hung translator must not freeze the preparation for good: a batch gets a generous
+            # bound (Ori's averaged ~45 s for 256 under contention) and a timeout retries smaller.
+            result = subprocess.run([a.dotnet, XLATE_DLL, jp, w], capture_output=True, text=True, errors='replace',
+                                    timeout=max(90, 2 * len(ch)))
             shader_products.check_batch(result, len(ch))
-            return result, None
+            return [result], None, False
+        except (FileNotFoundError, PermissionError) as e:
+            return [], str(e), False   # the translator cannot start at all: smaller batches cannot fix that
         except Exception as e:
-            return result, str(e)
+            died = isinstance(e, subprocess.TimeoutExpired) or (result is not None and result.returncode < 0)
+            missing = [k for k in ch if not valid_output(k)]
+            if not missing:
+                return ([result] if result is not None else []), None, died
+            if len(missing) == 1 and len(ch) == 1:
+                return ([result] if result is not None else []), str(e), died
+            print(f'[RED] batch of {len(ch)} did not complete ({e}); retrying its {len(missing)} missing shaders in smaller batches', flush=True)
+            results = [result] if result is not None else []
+            error = None
+            half = max(1, len(missing) // 2)
+            for part in (missing[:half], missing[half:]):
+                if not part: continue
+                r2, e2, d2 = xl(part, depth + 1)
+                results += r2; died = died or d2
+                if e2: error = e2
+            still = [k for k in missing if not valid_output(k)]
+            return results, (error if still else None), died
     def stem(k):
         # The checkpoint entry of k's current job: a pass that changed the job (integer inputs, fetch1d, the
         # geometry mask) hashes differently, so it never reuses the earlier pass's output for the same key
         return shader_products.checkpoint_stem(k, jobs[k], Path(jobs[k]['code']).read_bytes())
+    def mem_available_mb():
+        try:
+            for ln in open('/proc/meminfo'):
+                if ln.startswith('MemAvailable:'): return int(ln.split()[1]) / 1024
+        except OSError: pass
+        return None
+    def child_peak_mb():
+        # The largest finished translator process so far (RUSAGE_CHILDREN's ru_maxrss is the peak
+        # of the biggest child, in KB on Linux): the measured price of one more worker, instead
+        # of the budget guess that left half the Nova 10's cores idle on Ori.
+        try:
+            import resource
+            return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
+        except Exception: return None
     def translate(selected, step):
-        """Translate the shaders in bounded batches (shader_products.BATCH_SHADERS), at most --jobs translation
-        processes at a time, however many shaders the game has. Each batch that finishes is checkpointed (when
-        --checkpoint is given) and adds to the count, so progress moves per batch and a system kill loses at
-        most the batches in flight: the next run reuses every valid checkpoint entry and retranslates the rest.
+        """Translate the shaders in bounded batches, starting at --initial-jobs processes and
+        growing toward --jobs while the measured peak of a translator process and the free
+        memory (re-read at every batch) say another worker fits beside the reserve; a killed
+        batch shrinks the concurrency again. Each finished batch is checkpointed (local and
+        shared) before it counts, so progress moves per batch, a system kill loses at most the
+        batches in flight, and the next run -- or the next game, through the shared folder --
+        reuses every valid entry. Identical jobs under different keys translate once.
         The step is the name of the pass (the porter shows it)"""
-        total, t0, ends = len(selected), time.time(), []
+        total, t0 = len(selected), time.time()
         todo, stems = [], {}
-        if a.checkpoint:
+        checkpoint = getattr(a, 'checkpoint', None)
+        shared = getattr(a, 'shared_checkpoint', None)
+        if checkpoint or shared:
             stems = {k: stem(k) for k in selected}
             for k in selected:
-                if not shader_products.checkpoint_restore(a.checkpoint, w, k, STAGES[stages[k]], stems[k]): todo.append(k)
+                if checkpoint and shader_products.checkpoint_restore(checkpoint, w, k, STAGES[stages[k]], stems[k]): continue
+                if shared and shader_products.checkpoint_restore(shared, w, k, STAGES[stages[k]], stems[k]): continue
+                todo.append(k)
         else:
             todo = list(selected)
         done = total - len(todo)
         if done: print(f'{step}: {done:,} of {total:,} shaders reused from the checkpoint', flush=True)
-        chunks = shader_products.batches(todo)
+        # Deduplicate identical jobs: one representative translates, the rest copy its outputs.
+        reps, dup_of = [], {}
+        if len(todo) > 1:
+            seen = {}
+            for k in todo:
+                fp = shader_products.job_fingerprint(jobs[k], Path(jobs[k]['code']).read_bytes())
+                if fp in seen: dup_of[k] = seen[fp]
+                else: seen[fp] = k; reps.append(k)
+            if dup_of: print(f'{step}: {len(dup_of):,} shaders are identical to another job and are not translated twice', flush=True)
+        else:
+            reps = list(todo)
+        chunks = shader_products.batches(reps, size=batch_n)
         print(f'progress: {step}: {done}/{total} shaders', flush=True)
+        slowest = 0.0
         if chunks:
-            with cf.ThreadPoolExecutor(min(max(1, a.jobs), len(chunks))) as ex:
-                futs = {ex.submit(xl, ch, n): ch for n, ch in enumerate(chunks)}
-                # as_completed, not map: a batch that finishes first is counted first, so the count follows the work and not the order of the batches
-                for i, fut in enumerate(cf.as_completed(futs), 1):
-                    ch = futs[fut]
-                    result, error = fut.result()
-                    if result is not None: rs.append(result)
-                    # A failed process may have written valid products before it stopped.
-                    # Keep its diagnostic for keys with no output, and validate each product.
+            cap = max(1, a.jobs)
+            limit = min(cap, getattr(a, 'initial_jobs', 0) or cap)
+            reserve = getattr(a, 'reserve_mb', 800) or 800
+            pending = list(enumerate(chunks))
+            with cf.ThreadPoolExecutor(cap) as ex:
+                in_flight = {}
+                finished = 0
+                while pending or in_flight:
+                    while pending and len(in_flight) < limit:
+                        n, ch = pending.pop(0)
+                        in_flight[ex.submit(xl, ch)] = (ch, time.time())
+                    fut = next(cf.as_completed(list(in_flight)))
+                    ch, started = in_flight.pop(fut)
+                    results, error, died = fut.result()
+                    rs.extend(results)
+                    slowest = max(slowest, time.time() - started)
+                    # A failed process may have written valid products before it stopped; xl
+                    # already retried the missing ones smaller. Keep its diagnostic for keys
+                    # with no output, and validate each product at the end.
                     batch_errors.update(dict.fromkeys(ch, error))
-                    if a.checkpoint:
-                        # Checkpoint before counting the batch done: what progress claims, a kill cannot take back.
-                        # A store that fails (a full disk) must not fail the translation itself, only the resume.
-                        for k in ch:
-                            try: shader_products.checkpoint_store(a.checkpoint, w, k, stems[k])
+                    for k in ch:
+                        hashes = None
+                        for folder in (checkpoint, shared):
+                            if not folder: continue
+                            try: hashes = shader_products.checkpoint_store(folder, w, k, stems[k], hashes=hashes) or hashes
                             except OSError as e: print(f'[RED] checkpoint: {k} not stored ({e}); a retry retranslates it', flush=True)
-                    done += len(ch)
-                    now = time.time(); ends.append(now - t0)
-                    print(f'progress: {step}: {done}/{total} shaders ({i} of {len(chunks)} batches, {now - t0:.0f}s)', flush=True)
-        print(f'{step}: {len(chunks)} batches of at most {shader_products.BATCH_SHADERS}, {time.time() - t0:.0f} s'
-              f' (the slowest batch {max(ends) if ends else 0:.0f} s)', flush=True)
-    print(f'translating {len(keys)} shaders in batches of at most {shader_products.BATCH_SHADERS}, {max(1, a.jobs)} at a time ...', flush=True)
+                    # The duplicates of this batch copy the representative's outputs (the
+                    # reflection names its own key), or inherit its failure.
+                    for k, rep in list(dup_of.items()):
+                        if rep not in ch: continue
+                        del dup_of[k]
+                        if valid_output(rep):
+                            import shutil
+                            shutil.copyfile(os.path.join(w, rep + '.spv'), os.path.join(w, k + '.spv'))
+                            res = json.loads(Path(w, rep + '.res.json').read_text(encoding='utf-8')); res['key'] = k
+                            Path(w, k + '.res.json').write_text(json.dumps(res), encoding='utf-8')
+                            batch_errors[k] = None
+                            hashes = None
+                            for folder in (checkpoint, shared):
+                                if folder:
+                                    try: hashes = shader_products.checkpoint_store(folder, w, k, stems[k], hashes=hashes) or hashes
+                                    except OSError: pass
+                        else:
+                            batch_errors[k] = batch_errors.get(rep)
+                        done += 1
+                    done += len(ch); finished += 1
+                    if died and limit > 1:
+                        limit -= 1
+                        print(f'{step}: a translator process died; concurrency down to {limit}', flush=True)
+                    elif limit < cap:
+                        avail, peak = mem_available_mb(), child_peak_mb()
+                        if avail is not None and peak and avail > reserve + peak * 1.2:
+                            limit += 1
+                            print(f'{step}: memory affords another worker ({avail:.0f} MB free, a translator peaked at {peak:.0f} MB); concurrency up to {limit}', flush=True)
+                    now = time.time()
+                    eta = shader_products.format_eta(shader_products.eta_seconds(done, total, now - t0))
+                    print(f'progress: {step}: {done}/{total} shaders ({finished} of {len(chunks)} batches, {now - t0:.0f}s'
+                          f'{", " + eta if eta else ""})', flush=True)
+        print(f'{step}: {len(chunks)} batches of at most {batch_n}, {time.time() - t0:.0f} s'
+              f' (the slowest batch {slowest:.0f} s)', flush=True)
+    print(f'translating {len(keys)} shaders in batches of at most {batch_n}, {min(max(1, a.jobs), getattr(a, "initial_jobs", 0) or max(1, a.jobs))} at a time (up to {max(1, a.jobs)}) ...', flush=True)
     translate(keys, f'translating {len(keys):,} shaders')
     # second pass (as the Mac chain's dmsh_build.py finish): vertex shaders with inputs used only as integers, translated again with those inputs reported as uint (int_inputs)
     again = []

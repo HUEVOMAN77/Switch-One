@@ -41,7 +41,13 @@ def check_batch(result, count):
         ok, bad = map(int, summary.groups())
         if ok + bad == count and result.returncode == bool(bad):
             return
-    raise RuntimeError('shader translator did not complete its batch: ' + result.stderr[-2000:])
+    # The return code is the diagnosis the old message threw away (Ori, 2026-12-13: 3,931 shaders with
+    # 'did not complete its batch: ' and an empty stderr -- a process the system killed, -9, leaves no
+    # stderr at all, and without the code nobody could tell a kill from a crash). Name it, and keep the
+    # last stdout line too: a summary that does not add up is a different failure from no summary.
+    tail = (result.stdout or '').rstrip().splitlines()
+    raise RuntimeError(f'shader translator did not complete its batch (exit {result.returncode}'
+                       f'{", last line: " + tail[-1] if tail else ""}): ' + (result.stderr or '')[-2000:])
 
 
 def validate_resource(resource, key, stage):
@@ -133,6 +139,53 @@ def batches(selected, size=BATCH_SHADERS):
     return [selected[i:i + size] for i in range(0, len(selected), size)]
 
 
+# The batch a worker runs, by the memory the device has free per worker (porter/memory.py plans the
+# workers; shader_vk.py --batch carries this number). Bigger batches amortise the .NET start and the
+# checkpoint bookkeeping over more shaders; smaller ones bound what a killed process loses and what
+# it holds. 256 is the proven middle (Ori: 206 batches, 4 workers, 2,347 s); with room to spare a
+# worker takes 512 (half the starts), and when memory is tight it takes 128 so more workers fit
+# beside each other instead of one fat batch at a time. Never above 512: the old unbounded split
+# (thousands per process) is what got the build killed at ~50% in the first place.
+MAX_BATCH_SHADERS = 512
+MIN_BATCH_SHADERS = 64
+
+
+def batch_size(avail_mb, workers):
+    """The shaders per translation process for `workers` processes sharing `avail_mb` free MB
+    (None: unknown, a desktop -- the proven 256). Bounded [MIN, MAX] whatever the memory says"""
+    if avail_mb is None or workers < 1: return BATCH_SHADERS
+    if avail_mb >= 6144 and workers >= 4: return MAX_BATCH_SHADERS
+    if avail_mb < 2048: return 128
+    return BATCH_SHADERS
+
+
+def eta_seconds(done, total, elapsed):
+    """Seconds left at the rate so far, or None before the rate means anything (nothing done, or
+    the first seconds of a pass, where one fast batch would promise the moon). The caller shows it
+    as an estimate, never a promise: Ori's batches ranged from seconds to minutes"""
+    if done <= 0 or total <= done or elapsed < 5: return None
+    return elapsed * (total - done) / done
+
+
+def format_eta(seconds):
+    """An estimate a player reads at a glance, in Spanish: 'quedan ~12 min' / 'quedan ~40 s'"""
+    if seconds is None: return ''
+    if seconds < 90: return f'quedan ~{max(1, round(seconds))} s'
+    return f'quedan ~{round(seconds / 60)} min'
+
+
+def job_fingerprint(job, code):
+    """What a translation depends on, without the shader's own key: two keys whose jobs fingerprint
+    the same translate to the same SPIR-V (only the reflection's key differs), so the second is a
+    copy, not a translation. The key is already a hash of control+code, so identical shaders under
+    one key never reach here twice; this catches the same code under different control sections
+    whose facts answer identically"""
+    h = hashlib.sha256(json.dumps({k: v for k, v in job.items() if k not in ('code', 'key')},
+                                  sort_keys=True).encode())
+    h.update(b'\0'); h.update(code)
+    return h.hexdigest()[:24]
+
+
 def checkpoint_stem(key, job, code):
     """A checkpoint entry's file stem for one translation job: the shader key plus a hash of everything the
     translation depends on that the job itself carries (its stage, facts, attributes, masks -- the 'code' path
@@ -144,25 +197,41 @@ def checkpoint_stem(key, job, code):
     return f'{key}.{h.hexdigest()[:16]}'
 
 
-def _atomic_copy(src, dst):
+def _atomic_copy(src, dst, hash_it=True):
     """Copy src onto dst whole or not at all (a temp file in dst's folder, then a rename): a kill mid-copy
     leaves the old dst, never a truncated one. Returns the copied bytes' sha256"""
     dst = Path(dst); dst.parent.mkdir(parents=True, exist_ok=True)
+    # A hard link first: the checkpoint and the work folder sit on the same filesystem on the phone,
+    # and linking 52,682 SPIR-V modules (1.2 GB for Ori) instead of copying them is minutes of
+    # storage writes the preparation does not do. The hash still reads the bytes (the marker is the
+    # integrity proof checkpoint_restore checks); only the write is saved. A link that fails (another
+    # filesystem, a filesystem without links) falls back to the copy. The source is never written in
+    # place afterwards -- a retranslation unlinks and writes a new file -- so the link cannot change
+    # under the checkpoint.
     fd, tmp = tempfile.mkstemp(prefix=f'.{dst.name}.', suffix='.tmp', dir=dst.parent)
+    os.close(fd)
     try:
-        h = hashlib.sha256()
-        with os.fdopen(fd, 'wb') as out, open(src, 'rb') as inp:
-            while chunk := inp.read(1 << 20):
-                h.update(chunk); out.write(chunk)
+        try:
+            os.unlink(tmp); os.link(src, tmp)
+        except OSError:
+            fd, tmp = tempfile.mkstemp(prefix=f'.{dst.name}.', suffix='.tmp', dir=dst.parent)
+            with os.fdopen(fd, 'wb') as out, open(src, 'rb') as inp:
+                while chunk := inp.read(1 << 20): out.write(chunk)
+        h = None
+        if hash_it:
+            h = hashlib.sha256()
+            with open(tmp, 'rb') as inp:
+                while chunk := inp.read(1 << 20): h.update(chunk)
+            h = h.hexdigest()
         os.replace(tmp, dst)
-        return h.hexdigest()
+        return h
     except BaseException:
         try: os.unlink(tmp)
         except OSError: pass
         raise
 
 
-def checkpoint_store(checkpoint, work, key, stem):
+def checkpoint_store(checkpoint, work, key, stem, hashes=None):
     """Leave one finished shader's outputs in the checkpoint, atomically: <stem>.spv and <stem>.res.json are
     copied whole, then <stem>.ok -- holding both files' hashes -- is renamed in last as the commit point. A kill
     before the marker leaves an entry whose hashes do not match, which checkpoint_restore refuses and the shader
@@ -171,7 +240,14 @@ def checkpoint_store(checkpoint, work, key, stem):
     spv, res = work / f'{key}.spv', work / f'{key}.res.json'
     if not (spv.is_file() and spv.stat().st_size and res.is_file() and res.stat().st_size): return False
     checkpoint.mkdir(parents=True, exist_ok=True)
-    hashes = [_atomic_copy(spv, checkpoint / f'{stem}.spv'), _atomic_copy(res, checkpoint / f'{stem}.res.json')]
+    # hashes: the pair's hashes when the caller just stored the same outputs in another
+    # checkpoint (local + shared): the files are linked again without re-reading gigabytes
+    # to hash what was hashed a moment ago. Returns the hashes (truthy), or False as before.
+    if hashes:
+        _atomic_copy(spv, checkpoint / f'{stem}.spv', hash_it=False)
+        _atomic_copy(res, checkpoint / f'{stem}.res.json', hash_it=False)
+    else:
+        hashes = [_atomic_copy(spv, checkpoint / f'{stem}.spv'), _atomic_copy(res, checkpoint / f'{stem}.res.json')]
     marker = checkpoint / f'{stem}.ok'
     fd, tmp = tempfile.mkstemp(prefix=f'.{stem}.', suffix='.tmp', dir=checkpoint)
     try:
@@ -181,7 +257,7 @@ def checkpoint_store(checkpoint, work, key, stem):
         try: os.unlink(tmp)
         except OSError: pass
         raise
-    return True
+    return hashes
 
 
 def checkpoint_restore(checkpoint, work, key, stage, stem):

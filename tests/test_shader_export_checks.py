@@ -45,6 +45,12 @@ class ExportChecks(unittest.TestCase):
         self.calls += 1; jobs = json.loads(Path(argv[2]).read_text()); dest = Path(argv[3])
         affected = self.bad_key is None or any(job['key'] == self.bad_key for job in jobs)
         if affected and self.behavior == 'launch-failed': raise OSError('translator unavailable')
+        if self.behavior == 'crash-once' and len(jobs) > 1 and self.calls == 1:
+            # the Ori death: the process is killed partway, no summary, no stderr, the rest missing
+            job = jobs[0]
+            (dest / f"{job['key']}.spv").write_bytes(module(self.stage))
+            (dest / f"{job['key']}.res.json").write_text(json.dumps(reflection(job['key'], self.stage)))
+            return subprocess.CompletedProcess(argv, -9, '', '')
         bad = 0
         for job in jobs:
             broken = self.bad_key is None or job['key'] == self.bad_key
@@ -59,6 +65,10 @@ class ExportChecks(unittest.TestCase):
         if affected and self.behavior in ('process-failed', 'crash-after-output'):
             return subprocess.CompletedProcess(argv, 17, '', 'injected translator failure')
         return subprocess.CompletedProcess(argv, 1 if bad else 0, summary, '')
+
+    def job_for(self, key, stage, rec, w):
+        code = Path(w) / f'{key}.code'; code.write_bytes(b'code-' + key.encode())
+        return {'key': key, 'attr': {}, 'code': str(code)}, b''
 
     def run_export(self):
         table = self.root / 'shader_map.tsv'
@@ -78,10 +88,11 @@ class ExportChecks(unittest.TestCase):
                    spirv_patches=lambda: {},   # the profile's SPIR-V patches: none in this fixture
                    a=SimpleNamespace(pkg=str(self.root/'pkg'), out=str(self.out), capture=None, keys='',
                                      jobs=self.jobs, dotnet='dotnet', zstd=self.zstd, report=str(self.report),
-                                     spirv_tools=None),
+                                     spirv_tools=None, checkpoint=None, shared_checkpoint=None,
+                                     batch=256, initial_jobs=0, reserve_mb=800),
                    STAGES={'vs': 0, 'cs': 5}, kinds_all=collections.Counter(),
                    captured=lambda _: {}, records=lambda _: [b'fixture'],
-                   job_for=lambda key, stage, rec, w: ({'key': key, 'attr': {}}, b''),
+                   job_for=self.job_for,
                    int_inputs=lambda _: {'0': 'uint'},
                    spirv_bindings=lambda _: (self.bindings, [1, 1, 1], {1: [0, 0, 0], 3: [0, 0, 0]}),
                    refl_bin=lambda cl,c1,hdr: struct.pack('<5I', 0, 0, *hdr),
@@ -155,6 +166,33 @@ void main(){d.smallest=min(d.a.x,d.a.y);d.packed=packHalf2x16(d.a);}
                 self.behavior = behavior; self.run_export()
                 self.assert_failed(self.bad_key, 'translator', [1])
 
+    def test_a_killed_batch_retries_only_its_missing_shaders_smaller(self):
+        # Ori 2026-12-13: batches died partway and their remainders (3,931 shaders) were given
+        # up on. Now the missing ones retry in smaller batches and the bundle completes.
+        self.shader_count = 8; self.behavior = 'crash-once'
+        self.run_export()
+        report = json.loads(self.report.read_text())
+        self.assertEqual(report['failed'], [])
+        with dmsv.Bundle(str(self.out)) as bundle:
+            self.assertEqual(len(bundle.entries), 8)
+        self.assertIn('retrying its 7 missing shaders in smaller batches', self.log.getvalue())
+
+    def test_identical_jobs_translate_once(self):
+        self.second_shader = True
+        orig = self.job_for
+        def same_code(key, stage, rec, w):
+            job, c1 = orig(key, stage, rec, w)
+            Path(job['code']).write_bytes(b'same code for both')
+            return job, c1
+        self.job_for = same_code
+        try: self.run_export()
+        finally: self.job_for = orig
+        report = json.loads(self.report.read_text())
+        self.assertEqual(report['failed'], [])
+        with dmsv.Bundle(str(self.out)) as bundle:
+            self.assertEqual([e[0] for e in bundle.entries], [1, 2])
+        self.assertIn('not translated twice', self.log.getvalue())
+
     def test_crashed_batch_retains_valid_output_from_same_batch(self):
         self.second_shader = True
         self.bad_key = '0000000000000002'
@@ -214,7 +252,7 @@ void main(){d.smallest=min(d.a.x,d.a.y);d.packed=packHalf2x16(d.a);}
         lines = self.log.getvalue().splitlines()
         self.assertIn('progress: translating 1 shaders: 0/1 shaders', lines)
         self.assertTrue(any(l.startswith('progress: translating 1 shaders: 1/1 shaders (1 of 1 batches,') for l in lines), lines)
-        self.assertTrue(any(l.startswith('translating 1 shaders: 1 batches,') for l in lines), lines)   # the time the pass took
+        self.assertTrue(any(l.startswith('translating 1 shaders: 1 batches of at most 256,') for l in lines), lines)   # the time the pass took
 
     def test_every_progress_line_means_something_to_the_porter(self):   # the porter reads these lines: a line it cannot read is a lost count
         sys.path.insert(0, str(ROOT))
@@ -285,7 +323,7 @@ void main(){d.smallest=min(d.a.x,d.a.y);d.packed=packHalf2x16(d.a);}
         lines = self.log.getvalue().splitlines()
         self.assertIn('progress: translating 1 shaders: 0/1 shaders', lines)
         self.assertTrue(any(l.startswith('progress: translating 1 shaders: 1/1 shaders (1 of 1 batches,') for l in lines), lines)
-        self.assertTrue(any(l.startswith('translating 1 shaders: 1 batches,') for l in lines), lines)   # the time the pass took
+        self.assertTrue(any(l.startswith('translating 1 shaders: 1 batches of at most 256,') for l in lines), lines)   # the time the pass took
 
     def test_every_progress_line_means_something_to_the_porter_phone_port(self):   # the porter reads these lines: a line it cannot read is a lost count
         sys.path.insert(0, str(ROOT))
@@ -346,6 +384,9 @@ class ProductValidation(unittest.TestCase):
             with self.subTest(code=code, summary=summary), self.assertRaises(RuntimeError):
                 shader_products.check_batch(subprocess.CompletedProcess([], code, summary, ''), 1)
         shader_products.check_batch(subprocess.CompletedProcess([], 1, 'translated: 0 ok, 1 failed\n', ''), 1)
+        with self.assertRaises(RuntimeError) as cm:   # a killed process leaves no stderr: the code is the diagnosis
+            shader_products.check_batch(subprocess.CompletedProcess([], -9, '', ''), 256)
+        self.assertIn('exit -9', str(cm.exception))
 
     def test_bundle_inventory_checked_without_reading_payloads_in_both_versions(self):
         import shader_products

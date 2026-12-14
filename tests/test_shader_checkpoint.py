@@ -16,7 +16,8 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / 'nxnative/dm/android/tools'))
 import shader_products   # noqa: E402
-from porter.phone_port import prune_shader_checkpoints, shader_checkpoint, shader_death_reason   # noqa: E402
+from porter import product_cache   # noqa: E402
+from porter.phone_port import ShaderIncomplete, prune_shader_checkpoints, shader_checkpoint, shader_death_reason   # noqa: E402
 
 KEY = '0123456789abcdef'
 
@@ -145,6 +146,48 @@ class PorterSide(unittest.TestCase):
     def test_an_ordinary_failure_keeps_its_own_message(self):
         self.assertIsNone(shader_death_reason('shader_vk.py exit code 1 (last red line: no shaders selected)'))
         self.assertIsNone(shader_death_reason('invalid shader export: no output'))
+
+
+class SpeedAndCompleteness(unittest.TestCase):
+    def test_the_batch_follows_the_memory_per_worker_bounded(self):
+        self.assertEqual(shader_products.batch_size(None, 4), 256)
+        self.assertEqual(shader_products.batch_size(8192, 8), 512)
+        self.assertEqual(shader_products.batch_size(3400, 4), 256)
+        self.assertEqual(shader_products.batch_size(1600, 1), 128)
+        self.assertLessEqual(shader_products.batch_size(10**9, 1), shader_products.MAX_BATCH_SHADERS)
+
+    def test_the_eta_is_measured_and_says_so_in_spanish(self):
+        self.assertIsNone(shader_products.eta_seconds(0, 52682, 100))
+        self.assertIsNone(shader_products.eta_seconds(100, 52682, 2))
+        eta = shader_products.eta_seconds(26341, 52682, 1173)   # Ori's halfway at its measured rate
+        self.assertAlmostEqual(eta, 1173, delta=2)
+        self.assertEqual(shader_products.format_eta(eta), 'quedan ~20 min')
+        self.assertEqual(shader_products.format_eta(40), 'quedan ~40 s')
+        self.assertEqual(shader_products.format_eta(None), '')
+
+    def test_identical_jobs_fingerprint_the_same_under_different_keys(self):
+        a = {'key': 'a' * 16, 'stage': 'ps', 'code': '/x/a.bin', 'attr': {}}
+        b = {'key': 'b' * 16, 'stage': 'ps', 'code': '/y/b.bin', 'attr': {}}
+        self.assertEqual(shader_products.job_fingerprint(a, b'code'),
+                         shader_products.job_fingerprint(b, b'code'))
+        self.assertNotEqual(shader_products.job_fingerprint(a, b'code'),
+                            shader_products.job_fingerprint(b, b'other code'))
+        self.assertNotEqual(shader_products.job_fingerprint(a, b'code'),
+                            shader_products.job_fingerprint({**b, 'attr': {'5': 'uint'}}, b'code'))
+
+    def test_an_incomplete_bundle_is_never_reused_as_ready(self):
+        # Ori 2026-12-13: 48,751 of 52,682 shaders stamped complete=False were then reused whole.
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); bundle, receipt = d / 'shaders.dmsv', d / 'shaders.dmsv.key'
+            bundle.write_bytes(b'partial bundle')
+            product_cache.stamp(receipt, 'k', bundle, '48,751 of 52,682 shaders', complete=False)
+            self.assertIsNone(product_cache.reused(receipt, 'k', bundle))
+            product_cache.stamp(receipt, 'k', bundle, '52,682 of 52,682 shaders', complete=True)
+            self.assertEqual(product_cache.reused(receipt, 'k', bundle), '52,682 of 52,682 shaders')
+
+    def test_incomplete_is_its_own_error_so_best_effort_cannot_swallow_it(self):
+        from porter.upstream import BuildError
+        self.assertTrue(issubclass(ShaderIncomplete, BuildError))
 
 
 if __name__ == '__main__':

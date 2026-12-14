@@ -33,6 +33,13 @@ __attribute__((weak)) ANativeWindow *dm_front_window(void) { return NULL; }
 __attribute__((weak)) int dm_external_active(void) { return 0; }
 __attribute__((weak)) int dm_overlay_dpi(void) { return 0; }
 static uint64_t g_presents;
+// Sin imagen por shaders faltantes (Ori 2026-12-13: frames y audio corriendo, presents shown 0,
+// draws skipped (no program 27048), pantalla negra sin controles ni motivo). mtl_present lo
+// enciende cuando el juego presenta sin imagen y hay draws saltados por falta de programa; el
+// present dibuja entonces el aviso en espanol y los controles sobre negro, en vez de nada.
+// Un juego que muestra imagen nunca lo enciende: el camino normal no cambia.
+static _Atomic int g_noimg_reason;
+extern struct { uint64_t draws, skip_prog, skip_rt, skip_pipe, passes, folded, dispatches, pipes_built, rt_kept, ns_exec, ns_desc, ns_pipe, max_pass_draws; } g_vkst;
 // Vulkan present IDs include generated frames and overlay redraws; only real frames have NVN tickets.
 enum { PRES_TIMES = 64 };
 static struct { uint64_t ticket, ns, ready_ns; } g_pres_t[PRES_TIMES];
@@ -577,7 +584,7 @@ static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImage
 enum { SP_DISC = OV_N, SP_BLACK, SP_WHITE, SP_ACCENT, SP_GREEN, SP_AMBER, SP_RED, SP_GREY, SP_N };   // (black, white, accent: solid blocks, the dimming and the layout editor's frames; green, amber, red, grey: the frame-time graph's bars and target line)
 #define OV_FPS_CHARS "0123456789 FPS-CBATOURNIQM.DELGVY渲染显示提交"   // (the temperature rows: "SOC 52C", "BAT 38C"; the driver row: "TURNIP 27.0.0", "QCOM 512.676.53", "NVIDIA ...", "ID 1AB2 ...")
 static struct { VkImage img; VkDeviceMemory mem; VkImageView view; VkSampler samp; VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkDescriptorPool pool; VkDescriptorSet set;
-                VkPipeline pipe; VkFormat pfmt; uint32_t w, h, sh, pw, ph, gh, gs, gl, cpr, pad; int fk; VkBuffer up; VkDeviceMemory upm; uint8_t *px, *map; uint64_t panel; int uploaded, lay, cver; float sp[SP_N][4];
+                VkPipeline pipe; VkFormat pfmt; uint32_t w, h, sh, pw, ph, gh, gs, gl, cpr, pad; int fk; VkBuffer up; VkDeviceMemory upm; uint8_t *px, *map; uint64_t panel; int uploaded, lay, cver, banner; float sp[SP_N][4];
                 VkRenderPass rp; VkFramebuffer fb[8]; VkImageView fbview[8]; VkExtent2D fbext[8]; } g_ov;
 static struct { const ov_theme *t; VkImage img; VkDeviceMemory mem; VkImageView view; VkDescriptorSet set; VkBuffer up; VkDeviceMemory upm; uint32_t upk; int ready; } g_tt[2];   // per layout
 // Without dynamic rendering (a Vulkan 1.1 / 1.2 device, V.has_dynrender) the overlay draws in a render pass object over the swapchain image: one pass for the swapchain's
@@ -1046,6 +1053,19 @@ static void ov_raster(uint8_t *px, uint32_t w, uint32_t h, uint32_t sh) {
         else if (OV_CTLS[i].kind == OV_BUTTON) cv_box(&strip, &OV_CTLS[i], b, fminf(b[2], b[3]) * 0.07f, C_WHITE);   // inset as the disc's 0.93
         else ov_circle(px, w, h + sh, x, y, r, 2.5f);
     }
+    if (atomic_load(&g_noimg_reason)) {   // el aviso, en la capa estatica; ov_render lo dibuja encima
+        ov_canvas cv = {px, w, 0, 0, w, h};
+        float bx = w * 0.06f, by = h * 0.05f, bw = w * 0.88f, bh = h * 0.24f;
+        cv_rrect(&cv, bx, by, bx + bw, by + bh, bh * 0.08f, C_BG);
+        const char *lines[3] = { "Sin imagen: faltan shaders",
+                                 "El juego corre, pero no se puede dibujar.",
+                                 "Volver a preparar el juego en KYVREN." };
+        for (int i = 0; i < 3; i++) {
+            int ts = (int)fmaxf(1, roundf(bh * (i ? 0.16f : 0.20f) / PF_CAP));
+            while (ts > 1 && cv_text_w(lines[i], ts) > bw * 0.92f) ts--;
+            cv_text(&cv, bx + (bw - cv_text_w(lines[i], ts)) / 2, by + bh * (0.24f + 0.27f * i), lines[i], ts, i ? C_DIM : C_WHITE);
+        }
+    }
 }
 typedef struct { float pos[4], uv[4], alpha; } ov_quad;
 static void ov_draw(VkCommandBuffer cb, const ov_quad *q) { vkCmdPushConstants(cb, g_ov.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof *q, q); vkCmdDraw(cb, 6, 1, 0, 0); }
@@ -1301,6 +1321,10 @@ static void ov_render(VkCommandBuffer cb, int mode, int menu, int fps) {
         if (g > 0) ov_sprite(cb, i, b[0], b[1], b[2], g);
     }
     if (tbound) vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);   // the rest is the procedural texture's
+    if (atomic_load(&g_noimg_reason) && menu < 0) {   // el aviso rasterizado en la capa estatica (mitad de resolucion: destino x2)
+        float bx = g_ov.w * 0.06f, by = g_ov.h * 0.05f, bw = g_ov.w * 0.88f, bh = g_ov.h * 0.24f;
+        ov_rect(cb, bx * 2, by * 2, (bx + bw) * 2, (by + bh) * 2, bx, by, bx + bw, by + bh, 1);
+    }
     if (edit) {   // every control's box faintly, the chosen one in the accent colour; the toolbar; the prompt over a darker frame
         int sel = (menu >> 8 & 255) - 1; float t = fmaxf(2, H * 0.003f);
         for (int i = 0; i < OV_N; i++) { float b[4]; ov_box(&OV_CTLS[i], W, H, b);
@@ -1422,6 +1446,11 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: thi
         VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_ov.set, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii};
         vkUpdateDescriptorSets(V.dev, 1, &wr, 0, NULL);
         g_ov.uploaded = 0; g_ov.panel = -1;
+    }
+    if (g_ov.px && g_ov.banner != atomic_load(&g_noimg_reason)) {   // el aviso aparecio o se fue: la capa estatica se rasteriza de nuevo, una vez
+        g_ov.banner = atomic_load(&g_noimg_reason);
+        ov_raster(g_ov.px, g_ov.w, g_ov.h, g_ov.sh);
+        g_ov.uploaded = 0;
     }
     uint32_t y0 = 0, rows = g_ov.h + g_ov.sh + g_ov.ph + g_ov.gh;   // the rows to upload
     // A fence this device's kgsl holds for half a second would freeze the whole menu: wait one frame's worth, and when the copy out of the buffer has not run yet keep
@@ -1749,17 +1778,17 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
     // 30 ms at most and give the frame up; the next redraw, 33 ms on, tries again with the newest state. Game frames still wait without a bound
     uint64_t wt = period < 0 ? 30000000ull : UINT64_MAX;
     if (vkWaitForFences(V.dev, 1, &g_pfence[k], 1, wt) == VK_TIMEOUT) return PRESENT_FAILED;
-    VkFormat want = im->fmt == VK_FORMAT_R8G8B8A8_SRGB || im->fmt == VK_FORMAT_B8G8R8A8_SRGB || im->fmt == VK_FORMAT_A8B8G8R8_SRGB_PACK32 ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    VkFormat want = im && (im->fmt == VK_FORMAT_R8G8B8A8_SRGB || im->fmt == VK_FORMAT_B8G8R8A8_SRGB || im->fmt == VK_FORMAT_A8B8G8R8_SRGB_PACK32) ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;   // im NULL: el aviso sin imagen, sobre negro
     if (want != g_want) { g_want = want; swap_destroy(); if (!swap_make()) return PRESENT_FAILED; }
     uint32_t idx; VkResult r = vkAcquireNextImageKHR(V.dev, g_swap, wt, g_acq[k], VK_NULL_HANDLE, &idx);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { swap_destroy(); if (!swap_make()) return PRESENT_FAILED; r = vkAcquireNextImageKHR(V.dev, g_swap, wt, g_acq[k], VK_NULL_HANDLE, &idx); }
     if (r == VK_TIMEOUT) return PRESENT_FAILED;
     if (r < 0) { vk_lsfg_forget(); VKRED_ONCE(90, "vkAcquireNextImageKHR: %d", r); return PRESENT_FAILED; }
-    int cx = crop ? crop[0] : 0, cy = crop ? crop[1] : 0, cw = crop && crop[2] ? crop[2] : (int)im->w, ch = crop && crop[3] ? crop[3] : (int)im->h;
+    int cx = crop ? crop[0] : 0, cy = crop ? crop[1] : 0, cw = crop && crop[2] ? crop[2] : im ? (int)im->w : (int)g_sext.width, ch = crop && crop[3] ? crop[3] : im ? (int)im->h : (int)g_sext.height;
     VkOffset3D offsets[2] = {{cx, cy, 0}, {cx + cw, cy + ch, 1}};
     if (vk_window_bottom_up()) { offsets[0].y = cy + ch; offsets[1].y = cy; }   // the window image is stored bottom-up (gfx_vk_exec.c)
     int wants_history = mode == PRESENT_CAPTURE || mode == PRESENT_HISTORY;
-    int capture = wants_history && vk_lsfg_prepare((VkExtent2D){(uint32_t)cw, (uint32_t)ch}, offsets);
+    int capture = im && wants_history && vk_lsfg_prepare((VkExtent2D){(uint32_t)cw, (uint32_t)ch}, offsets);
     int generated = mode == PRESENT_CAPTURE && capture && vk_lsfg_has_history();
     vkResetFences(V.dev, 1, &g_pfence[k]);
     int turned = g_pre != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;   // composed into g_rot.img, then copied turned into the swapchain image
@@ -1767,8 +1796,8 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
     VkCommandBuffer cb = g_pcb[k];
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT}; vkBeginCommandBuffer(cb, &bi);
     vk_img_barrier_all(cb);   // after everything submitted before on this queue
-    if (im->layout == VK_IMAGE_LAYOUT_UNDEFINED) { barrier(cb, im->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL); im->layout = VK_IMAGE_LAYOUT_GENERAL; }   // an imported frame buffer, first shown (gl_android.c)
-    VkImage source = im->img;
+    if (im && im->layout == VK_IMAGE_LAYOUT_UNDEFINED) { barrier(cb, im->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL); im->layout = VK_IMAGE_LAYOUT_GENERAL; }   // an imported frame buffer, first shown (gl_android.c)
+    VkImage source = im ? im->img : VK_NULL_HANDLE;
     VkImageView midpoint_view = VK_NULL_HANDLE;
     if (capture) {
         VkImage midpoint = vk_lsfg_record(cb, source, generated, &midpoint_view);
@@ -1789,6 +1818,7 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
     vk_pic_set((float)dx / g_sext.width, (float)dy / g_sext.height, (float)dw / g_sext.width, (float)dh / g_sext.height);
     int external = dm_external_active();
     int ovm = external ? 0 : dm_overlay_visible(), menu = external ? -1 : dm_menu_state(), fps = dm_overlay_fps();
+    if (!im && !external) ovm = 1;   // sin imagen: los controles se ven igual, sobre el aviso
     int ui = dmui_wants_frame ? dmui_wants_frame() : 0;   // the shared menu's pixels are wanted this frame (menu open)
     if (ui && dmui_vk_ensure) {   // once, lazily: the backend forms on this thread (the context's owner); its own submits take the queue mutex
         dmui_vk_info ii = {};
@@ -1803,10 +1833,10 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
     }
     atomic_store_explicit(&g_fg_on, fps && (fpso_rows(dm_fps_opts()) & FPSO_GRAPH), memory_order_relaxed);
     // the panel's raster is uploaded before the target's rendering scope starts, so the overlay can draw inside it
-    int ovon = (ovm || menu >= 0 || fps || ui) && overlay_ready(cb, k, menu) && (V.has_dynrender || ov_fb(idx));
+    int ovon = (ovm || menu >= 0 || fps || ui || !im) && overlay_ready(cb, k, menu) && (V.has_dynrender || ov_fb(idx));
     // a picture that grows by at least a sixteenth goes through SGSR 1.0; one that shrinks or fits stays with the blit (the same cost, no filter)
     int fsr = fsr_want();
-    int sr = (sr_on() || fsr) && dw * 16 >= cw * 17 && V.has_dynrender && im->samples == 1 && im->layers == 1 && im->d == 1 && sr_ready(k, im, midpoint_view);
+    int sr = im && (sr_on() || fsr) && dw * 16 >= cw * 17 && V.has_dynrender && im->samples == 1 && im->layers == 1 && im->d == 1 && sr_ready(k, im, midpoint_view);
     int use_fsr = sr && fsr && fsr_ready();   // FSR1 while DRS lowered the picture; SGSR otherwise, the blit if neither
     static int sr_was = -1, sr_ws = -1, sr_lw, sr_lh, sr_ldw, sr_ldh;   // the log follows the switch, a new picture size and a new sharpness, not every frame
     int sh = sr ? sr_sharp() : 0;
@@ -1853,8 +1883,10 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
         vkCmdClearColorImage(cb, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
         VkMemoryBarrier clear = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &clear, 0, NULL, 0, NULL);
-        VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {offsets[0], offsets[1]}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
-        vkCmdBlitImage(cb, source, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+        if (im) {   // sin imagen no hay nada que copiar: queda el negro y el aviso encima
+            VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {offsets[0], offsets[1]}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
+            vkCmdBlitImage(cb, source, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+        }
         lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         if (ovon) {
             barrier(cb, tgt, lay, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL); lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -2155,7 +2187,15 @@ static void *present_thread(void *arg) {
         if (e.im && swap_make()) {
             last = e;
             present_game_frame(e.im, e.has_crop ? e.crop : NULL, e.period, e.n, e.ready_ns, queued);
-        } else { vk_lsfg_forget(); dm_perf_framegen_rate(0); }
+        } else {
+            vk_lsfg_forget(); dm_perf_framegen_rate(0);
+            if (atomic_load(&g_noimg_reason) && swap_make()) {   // el aviso, dos veces por segundo: no un negro silencioso
+                static int64_t last_banner;
+                struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+                int64_t now = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+                if (now - last_banner > 500000000) { last_banner = now; present_window(NULL, NULL, -1, 0, PRESENT_REAL); }
+            }
+        }
         pthread_mutex_unlock(&g_present_mu);
         pthread_mutex_lock(&g_pq_mu); g_pq_tail++; g_pq_done = e.n; pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu);
     }
@@ -2232,8 +2272,15 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         void vk_dq_report(void); vk_dq_report();   // gfx_vk_dq.c, with DM_VK_MT_REPLAY
         pe = g_vkst.ns_exec; pd = g_vkst.ns_desc; pp = g_vkst.ns_pipe; ps = g_ns_submit; pb = g_ubd_bytes; pdr = g_vkst.draws; pg = g_gpu_ns; pkn = g_pkg_n; pkb = g_pkg_bytes; pkt = g_pkg_ns; psb = g_ns_set_build; psh = g_ns_set_hash; psn = g_ns_set_new; psm = g_set_memo;
     }
-    if (!im) { no_img++; return present_enqueue(NULL, NULL, n, period, ready_ns); }
-    if (im->layout != VK_IMAGE_LAYOUT_GENERAL) { undrawn++; return present_enqueue(NULL, NULL, n, period, ready_ns); }   // never drawn into: nothing to show yet
+    if (!im || im->layout != VK_IMAGE_LAYOUT_GENERAL) {
+        if (!im) no_img++; else undrawn++;
+        if (!shown && n >= 180 && g_vkst.skip_prog > 0 && !atomic_load(&g_noimg_reason)) {
+            atomic_store(&g_noimg_reason, 1);
+            VKLOG("[RED] sin imagen: el juego presenta pero no se dibuja (draws saltados sin programa %llu); faltan shaders en el paquete, volver a preparar el juego en KYVREN", (unsigned long long)g_vkst.skip_prog);
+        }
+        return present_enqueue(NULL, NULL, n, period, ready_ns);
+    }
+    if (atomic_load(&g_noimg_reason)) atomic_store(&g_noimg_reason, 0);   // llego la imagen: el aviso se va
     shown++; atomic_fetch_add(&g_fps_frames, 1); fg_note();
     { void dm_run_frame(void) __attribute__((weak)); if (dm_run_frame) dm_run_frame(); }   // Fase 0 telemetry: one presented frame
     if (shot_wanted(n)) shot(im, n);
