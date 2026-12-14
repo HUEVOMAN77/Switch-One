@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.nx.android.domain.KyvrenAchievements
 import com.nx.android.domain.MountEntry
 import com.nx.android.domain.MountFile
 import com.nx.android.domain.MountLibrary
@@ -39,6 +40,22 @@ class KyvrenStore(context: Context) {
     /** Cuántas veces se lanzó un juego desde KYVREN (hecho, para Logros). */
     var launches by mutableStateOf(prefs.getInt(KEY_LAUNCHES, 0))
         private set
+
+    /** Sesiones por title ID en mayúsculas: hecho observable para Logros. */
+    var sessionsByTitle by mutableStateOf(readIntMap(KEY_SESSIONS))
+        private set
+
+    /** Logros desbloqueados: id -> fecha (millis). Persiste entre sesiones. */
+    var achievementUnlocks by mutableStateOf(readLongMap(KEY_ACHIEVEMENTS))
+        private set
+
+    /** Foto de perfil puesta por Edward; [profilePhotoVersion] fuerza recarga. */
+    var profilePhotoVersion by mutableStateOf(
+        if (profilePhotoFile().isFile) 1 else 0
+    )
+        private set
+
+    val hasProfilePhoto: Boolean get() = profilePhotoVersion > 0 && profilePhotoFile().isFile
 
     /**
      * Modo Montaje (Fase 2): la carpeta de juegos elegida y lo que el último
@@ -116,6 +133,50 @@ class KyvrenStore(context: Context) {
         prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
         launches += 1
         prefs.edit().putInt(KEY_LAUNCHES, launches).apply()
+        val key = titleId.uppercase()
+        sessionsByTitle = sessionsByTitle + (key to ((sessionsByTitle[key] ?: 0) + 1))
+        writeIntMap(KEY_SESSIONS, sessionsByTitle)
+    }
+
+    /**
+     * Evalúa el catálogo contra hechos reales y guarda los desbloqueos con
+     * fecha. Devuelve solo los nuevos para avisar dentro de la app. La
+     * primera vez (sin registro previo) siembra en silencio lo ya cumplido:
+     * son logros viejos, no novedades.
+     */
+    fun recordAchievements(facts: KyvrenAchievements.Facts): List<KyvrenAchievements.Def> {
+        val seeded = prefs.getBoolean(KEY_ACHIEVEMENTS_SEEDED, false)
+        val fresh = KyvrenAchievements.newlyUnlocked(facts, achievementUnlocks.keys)
+        if (fresh.isEmpty()) {
+            if (!seeded) prefs.edit().putBoolean(KEY_ACHIEVEMENTS_SEEDED, true).apply()
+            return emptyList()
+        }
+        val now = System.currentTimeMillis()
+        achievementUnlocks = achievementUnlocks + fresh.associate { it.id to now }
+        writeLongMap(KEY_ACHIEVEMENTS, achievementUnlocks)
+        if (!seeded) {
+            prefs.edit().putBoolean(KEY_ACHIEVEMENTS_SEEDED, true).apply()
+            return emptyList()
+        }
+        return fresh
+    }
+
+    /** La foto de perfil, copiada a la carpeta propia de la app. */
+    fun profilePhotoFile(): File = File(filesDir, "kyvren-perfil")
+
+    fun setProfilePhoto(source: java.io.InputStream): Boolean = try {
+        source.use { input ->
+            profilePhotoFile().outputStream().use { output -> input.copyTo(output) }
+        }
+        profilePhotoVersion += 1
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    fun clearProfilePhoto() {
+        profilePhotoFile().delete()
+        profilePhotoVersion = 0
     }
 
     /**
@@ -186,6 +247,32 @@ class KyvrenStore(context: Context) {
         emptyList()
     }
 
+    private fun readIntMap(key: String): Map<String, Int> = try {
+        val obj = JSONObject(prefs.getString(key, "{}") ?: "{}")
+        obj.keys().asSequence().associateWith { obj.optInt(it) }.filterValues { it > 0 }
+    } catch (e: Exception) {
+        emptyMap()
+    }
+
+    private fun writeIntMap(key: String, values: Map<String, Int>) {
+        val obj = JSONObject()
+        values.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(key, obj.toString()).apply()
+    }
+
+    private fun readLongMap(key: String): Map<String, Long> = try {
+        val obj = JSONObject(prefs.getString(key, "{}") ?: "{}")
+        obj.keys().asSequence().associateWith { obj.optLong(it) }.filterValues { it > 0 }
+    } catch (e: Exception) {
+        emptyMap()
+    }
+
+    private fun writeLongMap(key: String, values: Map<String, Long>) {
+        val obj = JSONObject()
+        values.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(key, obj.toString()).apply()
+    }
+
     companion object {
         const val BG_STRIPES = "franjas"
         const val BG_CLOUDS = "nubes"
@@ -198,5 +285,8 @@ class KyvrenStore(context: Context) {
         private const val KEY_MOUNT_FOLDER = "carpeta_juegos"
         private const val KEY_MOUNT_FILES = "biblioteca_montaje"
         private const val KEY_FOLDER_PROMPT_DISMISSED = "aviso_carpeta_cerrado"
+        private const val KEY_SESSIONS = "sesiones_por_juego"
+        private const val KEY_ACHIEVEMENTS = "logros_desbloqueados"
+        private const val KEY_ACHIEVEMENTS_SEEDED = "logros_sembrados"
     }
 }

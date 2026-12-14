@@ -65,10 +65,13 @@ import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -120,6 +123,7 @@ import com.nx.android.domain.GameIdentity
 import com.nx.android.domain.GameStatus
 import com.nx.android.domain.ContainerSpace
 import com.nx.android.domain.KvpkLibrary
+import com.nx.android.domain.KyvrenAchievements
 import com.nx.android.domain.MountCache
 import com.nx.android.domain.MountFile
 import com.nx.android.domain.MountLaunchGuard
@@ -1854,10 +1858,32 @@ fun KyvrenRoot(
         onDispose { lifecycle?.removeObserver(observer) }
     }
 
+    // Logros: se evalúan contra hechos observables y los nuevos avisan
+    // dentro de la app. La primera siembra es silenciosa (logros viejos).
+    LaunchedEffect(
+        games.size, store.launches, store.favorites.size,
+        store.backgroundMode, store.hasProfilePhoto, store.sessionsByTitle,
+    ) {
+        val facts = KyvrenAchievements.Facts(
+            games = games.size,
+            prepared = games.count { library.statusOf(it) == GameStatus.DONE },
+            universal = games.count { it.pack?.universal == true },
+            launches = store.launches,
+            favorites = store.favorites.size,
+            customBackground = store.backgroundMode == KyvrenStore.BG_CUSTOM,
+            profilePhoto = store.hasProfilePhoto,
+            sessionsByTitle = store.sessionsByTitle,
+            namesByTitle = games.associate { it.titleId.uppercase() to it.label },
+        )
+        store.recordAchievements(facts).forEach { def ->
+            actions.onToast("🏆 Logro desbloqueado: ${def.title}")
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(KyvBlack)) {
         KyvrenBackground(store)
         Column(Modifier.fillMaxSize()) {
-            KyvrenTopBar()
+            KyvrenTopBar(store, actions)
             Row(Modifier.weight(1f).fillMaxWidth()) {
                 KyvrenSideMenu(section) { section = it }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -2443,11 +2469,24 @@ private fun KyvrenBackground(store: KyvrenStore) {
 }
 
 @Composable
-private fun KyvrenTopBar() {
+private fun KyvrenTopBar(store: KyvrenStore, actions: AppActions) {
     val context = LocalContext.current
     var clock by remember { mutableStateOf("") }
     var battery by remember { mutableStateOf(-1) }
     var wifi by remember { mutableStateOf(false) }
+    var profileDialog by remember { mutableStateOf(false) }
+    // Selector de imagen del sistema: sin permisos nuevos, la foto se
+    // copia a la carpeta propia y persiste entre sesiones.
+    val pickProfilePhoto = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                context.contentResolver.openInputStream(uri)?.let { store.setProfilePhoto(it) }
+            }.getOrNull() == true
+            actions.onToast(if (ok) "Foto de perfil aplicada" else "No pude copiar esa imagen")
+        }
+    }
     LaunchedEffect(Unit) {
         while (true) {
             clock = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
@@ -2495,11 +2534,55 @@ private fun KyvrenTopBar() {
         }
         Box(
             Modifier.size(38.dp).clip(CircleShape).border(2.dp, KyvRed, CircleShape)
-                .background(Color(0xFF1A1A20)),
+                .background(Color(0xFF1A1A20))
+                .clickable {
+                    if (store.hasProfilePhoto) profileDialog = true
+                    else pickProfilePhoto.launch("image/*")
+                },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Filled.Person, contentDescription = "Tu perfil", tint = KyvWhite, modifier = Modifier.size(22.dp))
+            val photo: ImageBitmap? = if (store.hasProfilePhoto) {
+                key(store.profilePhotoVersion) {
+                    val bmp by rememberGameIcon(store.profilePhotoFile().absolutePath, 256)
+                    bmp
+                }
+            } else {
+                null
+            }
+            if (photo != null) {
+                Image(
+                    bitmap = photo,
+                    contentDescription = "Tu foto de perfil",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(Icons.Filled.Person, contentDescription = "Tu perfil", tint = KyvWhite, modifier = Modifier.size(22.dp))
+            }
         }
+    }
+    if (profileDialog) {
+        AlertDialog(
+            onDismissRequest = { profileDialog = false },
+            title = { Text("Tu foto de perfil") },
+            text = { Text("Podés cambiarla por otra de tu galería o quitarla.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    profileDialog = false
+                    pickProfilePhoto.launch("image/*")
+                }) { Text("Cambiar foto") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        profileDialog = false
+                        store.clearProfilePhoto()
+                        actions.onToast("Foto de perfil quitada")
+                    }) { Text("Quitar") }
+                    TextButton(onClick = { profileDialog = false }) { Text("Cancelar") }
+                }
+            },
+        )
     }
 }
 
@@ -3030,18 +3113,19 @@ private fun KyvrenHistory(store: KyvrenStore, games: List<GameEntry>, onOpen: (G
 
 @Composable
 private fun KyvrenAchievements(store: KyvrenStore, games: List<GameEntry>, library: LibraryState) {
-    val prepared = games.count { library.statusOf(it) == GameStatus.DONE }
-    val universal = games.count { it.pack?.universal == true }
-    val achievements = listOf(
-        Triple("Primer juego", "Agregá tu primer juego a KYVREN", games.isNotEmpty()),
-        Triple("Sin perfil", "Prepará un juego con la capa universal", universal >= 1),
-        Triple("A jugar", "Lanzá un juego desde KYVREN", store.launches >= 1),
-        Triple("Biblioteca en marcha", "Tené 5 juegos en tu biblioteca", games.size >= 5),
-        Triple("Favorito", "Marcá un juego como favorito", store.favorites.isNotEmpty()),
-        Triple("Tu fondo", "Poné tu propia imagen de fondo", store.backgroundMode == KyvrenStore.BG_CUSTOM),
-        Triple("Cinco partidas", "Lanzá juegos 5 veces", store.launches >= 5),
-        Triple("Colección lista", "Tené 5 juegos preparados y listos", prepared >= 5),
+    val facts = KyvrenAchievements.Facts(
+        games = games.size,
+        prepared = games.count { library.statusOf(it) == GameStatus.DONE },
+        universal = games.count { it.pack?.universal == true },
+        launches = store.launches,
+        favorites = store.favorites.size,
+        customBackground = store.backgroundMode == KyvrenStore.BG_CUSTOM,
+        profilePhoto = store.hasProfilePhoto,
+        sessionsByTitle = store.sessionsByTitle,
+        namesByTitle = games.associate { it.titleId.uppercase() to it.label },
     )
+    val catalog = KyvrenAchievements.catalog(facts)
+    val satisfied = KyvrenAchievements.satisfied(facts)
     Column(Modifier.fillMaxSize().padding(end = 18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(4.dp).height(26.dp).background(KyvRed))
@@ -3049,13 +3133,15 @@ private fun KyvrenAchievements(store: KyvrenStore, games: List<GameEntry>, libra
             Text("Logros", color = KyvWhite, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(14.dp))
             Text(
-                "${achievements.count { it.third }} de ${achievements.size}",
+                "${catalog.count { it.id in satisfied }} de ${catalog.size}",
                 color = KyvMuted, fontSize = 15.sp,
             )
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "Logros de KYVREN: hechos reales de tu consola, sin inventar nada de adentro de los juegos.",
+            "Logros de KYVREN: hechos reales de tu consola, guardados con su fecha. " +
+                "Los niveles de adentro de cada juego no se pueden detectar sin leer su memoria, " +
+                "así que no se inventan.",
             color = KyvMuted, fontSize = 13.5.sp,
         )
         Spacer(Modifier.height(16.dp))
@@ -3065,7 +3151,9 @@ private fun KyvrenAchievements(store: KyvrenStore, games: List<GameEntry>, libra
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            gridItems(achievements) { (name, desc, unlocked) ->
+            gridItems(catalog) { def ->
+                val unlocked = def.id in satisfied
+                val at = store.achievementUnlocks[def.id]
                 Row(
                     Modifier.clip(RoundedCornerShape(16.dp))
                         .background(KyvPanel.copy(alpha = 0.9f))
@@ -3091,10 +3179,16 @@ private fun KyvrenAchievements(store: KyvrenStore, games: List<GameEntry>, libra
                     }
                     Spacer(Modifier.width(14.dp))
                     Column {
-                        Text(name, color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text(desc, color = KyvMuted, fontSize = 13.sp)
+                        Text(def.title, color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(def.description, color = KyvMuted, fontSize = 13.sp)
                         Text(
-                            if (unlocked) "Desbloqueado" else "Bloqueado",
+                            when {
+                                unlocked && at != null -> "Desbloqueado el " +
+                                    SimpleDateFormat("d 'de' MMMM 'de' yyyy", Locale("es"))
+                                        .format(Date(at))
+                                unlocked -> "Desbloqueado"
+                                else -> "Bloqueado"
+                            },
                             color = if (unlocked) KyvRed else KyvMuted,
                             fontSize = 12.sp, fontWeight = FontWeight.Bold,
                         )
