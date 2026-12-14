@@ -260,6 +260,9 @@ object KvpkLibrary {
     fun knownFailure(pack: File, info: Info, hostPath: String? = null): String? {
         val file = info.file ?: return info.reason
         if (info.broken) return info.reason
+        // Árbol NXZR: el marcador de fallo lo escribió el aviso falso de
+        // mountCheck sobre un contenedor sano; no condena el paquete.
+        if (file.isDirectory) return null
         val (fingerprint, reason) = readMarker(File(pack, FAILURE_FILE)) ?: return null
         return if (fingerprint == fingerprint(file, hostPath)) {
             reason.ifBlank { "el lector del host no pudo leer el paquete comprimido" }

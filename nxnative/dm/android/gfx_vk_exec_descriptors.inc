@@ -190,10 +190,20 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
     }
     if (num && !storage) ii->sampler = samp_for(st, b, h, 1);
     if (!ii->imageView) {
-        if (g_tracing) VKLOG("  texture binding %d handle %#llx id %d: no texture (%s) → a dummy view", b->binding, (unsigned long long)h, tid, !tid ? "ID 0" : g_var_now == 3 ? "variant 3" : !t ? "the ID is not registered" : "no view");
         // A texture buffer in a slot the translator read as 2D rows of 16384 texels (a 1D integer fetch with no type answer, Program.cs RecordTexelFetch1D; flag 8,
-        // shader_vk.py): the Apple host binds the buffer as such rows (nvn_mtl.m tbuf_as_2d), this backend has no image over a buffer, so the shader reads the dummy.
-        // Fire Emblem: Three Houses' eye layer read its lighting tables (slots 18-20) so: white, noisy eyes. The profile's answer table fixes it (the slot becomes a texel buffer)
+        // shader_vk.py): the Apple host binds the buffer as such rows (nvn_mtl.m tbuf_as_2d), Vulkan has no image over a buffer, so vk_tbuf_2d_view copies the rows
+        // into a 16384-wide image (gfx_vk_tex.c). Sampled only, and not an array or multisampled declaration, whose view type the rows image is not; anything it
+        // cannot copy keeps the dummy below. Fire Emblem: Three Houses' eye layer read its lighting tables (slots 18-20) through the dummy: white, noisy eyes;
+        // UE4's bone matrices (slots 0-1) through it collapsed the skinned bodies and the scene came out black
+        if (t && t->d.target == NVN_TEXTURE_TARGET_BUFFER && (b->flags & 8) && !storage && !(b->flags & 3) && (ii->imageView = vk_tbuf_2d_view(t))) {
+            const vkfmt_t *f = vk_fmt(t->d.format);
+            num = f && f->is_int ? (f->is_sint ? 2 : 1) : 0;
+            if (num) ii->sampler = samp_for(st, b, h, 1);   // integer texels unfiltered, as the view above would have taken (that switch is before this branch)
+            return num;
+        }
+        if (g_tracing) VKLOG("  texture binding %d handle %#llx id %d: no texture (%s) → a dummy view", b->binding, (unsigned long long)h, tid, !tid ? "ID 0" : g_var_now == 3 ? "variant 3" : !t ? "the ID is not registered" : "no view");
+        // The rows copy could not be made (gfx_vk_tex.c vk_tbuf_2d_view says why, once): the dummy, and the profile's answer table still fixes it for good
+        // (the slot becomes a texel buffer)
         if (t && t->d.target == NVN_TEXTURE_TARGET_BUFFER && (b->flags & 8)) {
             static uint64_t seen[64]; static int ns; uint64_t key = S.sh[st] ? S.sh[st]->key : 0, id = key ^ (uint64_t)(uint16_t)b->reg << 48; int dup = 0;
             for (int i = 0; i < ns; i++) dup |= seen[i] == id;

@@ -824,6 +824,15 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 fromCompressed = true,
             )
         }
+        if (file.isDirectory) {
+            // Contenedor NXZR: info.file es el árbol romfs_nxzr, no un
+            // romfs.kvpk. Su presencia ya la verificó detect() y lo sirve
+            // DM_ROMFS_ZSTD; mountCheck solo sabe leer .kvpk y respondía
+            // "fallback" sobre un paquete sano (aviso falso). Se limpia
+            // el marcador que esa respuesta dejó escrito.
+            KvpkLibrary.clearFailure(pack)
+            return MountVerdict(fromCompressed = true)
+        }
         if (KvpkLibrary.okMatches(pack, file, host)) {
             return MountVerdict(fromCompressed = true)
         }

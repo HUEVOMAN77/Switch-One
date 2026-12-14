@@ -167,6 +167,7 @@ vkimg_t *vk_tex_by_id(int tid, const view_t **view_out, const tex_t **tex_out); 
 VkSampler vk_samp_by_id(int sid);
 extern __thread VkFormat vk_view_fmt; extern __thread uint32_t vk_view_layers; extern __thread VkImageUsageFlags vk_view_usage;   // the format, layer count and inherited usage of the view vk_tex_view last returned on this thread
 VkImageView vk_dummy_view(int dim, int arrayed, int ms, int storage, int is_int);
+VkImageView vk_tbuf_2d_view(const tex_t *t);   // a texture buffer read as 2D rows of 16384 texels (flag 8): its rows copied into a cached 16384-wide image, VK_NULL_HANDLE when it cannot be (the dummy then)
 VkSampler vk_dummy_sampler(void);
 VkBufferView vk_dummy_tbuf(int storage);
 void vk_end_pass_land(void);   // vk_end_pass, then the deferred uniform updates land (before copies, dispatches, the submission's end)

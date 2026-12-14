@@ -120,6 +120,7 @@ static int g_ev_layout;   // the event's state byte read 1 or 2 when the rendere
 // path untouched, Wonder included.
 static void *g_ev;          // the game's renderer event object (SDK 4: rebound to a host kernel event at open)
 static int g_sdk4_direct;   // SDK 4: render directly and signal g_ev from the host, never the SDK's public exec
+static _Atomic uint8_t *g_sdk4_sys;   // SDK 4: the real AudioRenderSystem from the Update/impl hooks (g_handle[0] is not the impl there: mode/device read off it never read 1/1, so every thread render returned early and only catch-up frames produced sound)
 static Result render_once(uint8_t *sys, int16_t *dst, int *nout);
 static void ev_check(void) {
     void **slot = (void **)g_handle[1]; if (!g_ev_layout || !slot || !*slot) return;
@@ -155,7 +156,9 @@ static void render_main(void *arg) {
             got = g_cq_n[h % CQ]; if (got) memcpy(b->ptr, g_cq[h % CQ], (size_t)got * 4);   // (copied before the slot is handed back)
             atomic_store(&g_cq_head, h + 1); popped = 1;
         } else if (g_sdk4_direct) {   // SDK 4: generate + CPU processing + capture in render_once, then signal the host-bound event (see g_ev above)
-            g_frame_n = 0; render_once((uint8_t *)g_handle[0] + 0x60, g_frame, &g_frame_n); got = g_frame_n; if (got) memcpy(b->ptr, g_frame, (size_t)got * 4);
+            uint8_t *sys = atomic_load(&g_sdk4_sys); g_frame_n = 0;
+            Result rc = sys ? render_once(sys, g_frame, &g_frame_n) : RES_FAIL; got = g_frame_n; if (got) memcpy(b->ptr, g_frame, (size_t)got * 4);
+            if (sys && (rc || !got)) { static int fl; if (fl < 3) LOG("[RED] audren: SDK 4 thread render rc %#x got %d (%d so far)", rc, got, ++fl); }
             if (g_ev) hle_signal_bound_system_event(g_ev);   // every render signals, output or not: the game paces its updates on it
         } else {   // SDK: generate commands → CPU processing (output taken in the host takeover) → signal the game's renderer event
             ev_check(); g_frame_n = 0; exec(g_handle[0], g_handle[1]); got = g_frame_n; if (got) memcpy(b->ptr, g_frame, (size_t)got * 4);
@@ -229,7 +232,7 @@ HLE_FORCE("_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE", "close 
     static void (*orig)(void *, void *); if (!orig) orig = gsym("_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE");
     // Join the render thread first (it checks g_open every round and at most every 10 ms while waiting for the output): it may be inside exec(), which uses the renderer the SDK is about to free.
     // A fixed 20 ms sleep used to stand in for this, and a renderer reopened inside that window ran a second thread over the first one's static buffers
-    if (obj == g_handle[0] && g_render_tt) { atomic_store(&g_open, 0); dm_guest_thread_join(g_render_tt); g_render_tt = NULL; g_ev = NULL; g_sdk4_direct = 0; }
+    if (obj == g_handle[0] && g_render_tt) { atomic_store(&g_open, 0); dm_guest_thread_join(g_render_tt); g_render_tt = NULL; g_ev = NULL; g_sdk4_direct = 0; atomic_store(&g_sdk4_sys, NULL); }
     void *owned = objmap_del(obj);
     orig(obj, state);
     free(owned);   // the host-backed CPU work buffer (ar_open), after the render thread has joined and the SDK is done
@@ -456,7 +459,7 @@ static Result render_once(uint8_t *sys, int16_t *dst, int *nout) {
     return RES_OK;
 }
 HLE_FORCE("_ZN2nn5audio6server24AudioRendererManagerImpl17AudioRendererImpl29ExecuteAudioRendererRenderingEv", "render one frame manually: SDK generates commands + CPU processing, the host takes the DeviceSink output",
-          Result, h_ar_ImplExec, uint8_t *impl) { return render_once(impl + 0x60, g_frame, &g_frame_n); }   // the AudioRenderSystem sits at +0x60 inside AudioRendererImpl
+          Result, h_ar_ImplExec, uint8_t *impl) { if (g_sdk4_direct) atomic_store(&g_sdk4_sys, impl + 0x60); return render_once(impl + 0x60, g_frame, &g_frame_n); }   // the AudioRenderSystem sits at +0x60 inside AudioRendererImpl
 // SDK 20 (The Legend of Zelda: Breath of the Wild 1.9.0): the public ExecuteAudioRendererRendering (sdk+0x221e90) calls the AudioRendererImpl version through the vtable (sdk+0x22ca88, just x0 += 0x60 and a jump through the PLT to here),
 // so the takeover above is never reached. The original generates commands here without the update lock; with the render thread on the original and the game thread's RequestUpdate rendering catch-up frames ("nothing rendered since the last update"),
 // both sides wrote the same command buffer at once and CommandListProcessor::Process sometimes read a half-written command list and crashed (once at 60 s and once at 134 s in the shrine). Taken over here, so rendering goes through the host's locked render as well
@@ -475,6 +478,7 @@ HLE_FORCE("_ZN2nn5audio6server17AudioRenderSystem29ExecuteAudioRendererRendering
 // queued frame updated with nothing rendered since, which rendered the next catch-up frame, and so on (Big Brain Academy: Brain vs. Brain, one catch-up per update instead of 37 a run)
 HLE_FORCE("_ZN2nn5audio6server17AudioRenderSystem6UpdateEPvmS3_mPKvm", "renderer update: if nothing was rendered since the last update, render a catch-up frame first (so effects get initialized), then hand over to the SDK",
           Result, h_ars_Update, uint8_t *sys, void *o, size_t on, void *p, size_t pn, const void *in, size_t inn) {
+    if (g_sdk4_direct) atomic_store(&g_sdk4_sys, sys);
     static Result (*orig)(void *, void *, size_t, void *, size_t, const void *, size_t); if (!orig) orig = gsym("_ZN2nn5audio6server17AudioRenderSystem6UpdateEPvmS3_mPKvm");
     static uint64_t last_r = ~0ull;
     static _Atomic uint64_t last_u_ns; static _Atomic int ntr;

@@ -1117,6 +1117,38 @@ VkBufferView vk_dummy_tbuf(int storage) {
 // back, so parameters a compute shader wrote earlier in the same submission are stale there; a storage one keeps the dummy (its writes would go to the copy).
 typedef struct { uint64_t mem, pool; uint32_t fmt, n; } tbkey;   // pool: the chunk's serial (vkpool_t.serial)
 static nvn_hmap g_tbuf_cache = {.klen = sizeof(tbkey)}; static pthread_mutex_t g_tbuf_mu = PTHREAD_MUTEX_INITIALIZER;
+// tbuf_as_2d (vk_tbuf_2d_view below, after vk_tex_row_view): a buffer texture a shader reads as 2D rows of 16384 texels, copied into a 2D image of
+// that width. Cached by storage like the texel buffer views (address, pool serial, format, element count, and the swizzle its view carries): the
+// view handle must stay the same across draws or no descriptor set is ever reused, and the copy is redone once per upload command buffer
+// (gen: g_up_gen), not once per bind. A failed entry (no view) is kept too, so a key that cannot be copied does not retry on every draw. Entries
+// go with their pool (vk_tbuf_drop_pool) and, past TBUF2D_MAX entries or TBUF2D_BUDGET bytes of images, the ones not bound in the current upload
+// buffer go first, so a game streaming buffer textures through one long-lived pool cannot grow this without bound; destruction is deferred past
+// the current submission, as img_drop's is. bytes is the image's texel bytes, counted under the lock at insert and at removal
+typedef struct { uint64_t mem, pool; uint32_t fmt, n, swz, pad; } tb2key;
+typedef struct { vkimg_t *im; VkImageView view; uint64_t gen, bytes; } tb2ent;
+static nvn_hmap g_tbuf2d_cache = {.klen = sizeof(tb2key)}; static pthread_mutex_t g_tbuf2d_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned g_tbuf2d_n; static uint64_t g_tbuf2d_bytes;
+enum { TBUF2D_MAX = 128 }; enum { TBUF2D_BUDGET = 256 << 20 };
+static void tbuf2d_drop(tb2ent *e) {   // the entry is already out of the cache; under g_tbuf2d_mu or not (the deferred frees take their own locks, as in img_drop)
+    if (!e) return;
+    if (e->view) vk_defer_free_view(e->view);
+    if (e->im) { if (e->im->sub) vk_defer_free_image_sub(e->im->img, e->im->sub); else vk_defer_free_image(e->im->img, e->im->mem); free(e->im); }
+    free(e);
+}
+static void tbuf2d_drop_pool(uint64_t serial) {
+    for (int n = 64; n == 64;) {   // 64 keys a pass (nvn_hm_del rehashes), the entries dropped outside the lock, as vk_tbuf_drop_pool's views are
+        tb2key ks[64]; tb2ent *es[64]; n = 0;
+        pthread_mutex_lock(&g_tbuf2d_mu);
+        for (uint32_t i = 0; i < g_tbuf2d_cache.cap && n < 64; i++) {
+            if (!g_tbuf2d_cache.vals[i]) continue;
+            memcpy(&ks[n], g_tbuf2d_cache.keys + (size_t)i * g_tbuf2d_cache.klen, sizeof ks[n]);
+            if (ks[n].pool == serial) n++;
+        }
+        int ne = 0; for (int j = 0; j < n; j++) { tb2ent *e = nvn_hm_del(&g_tbuf2d_cache, &ks[j]); if (e) { es[ne++] = e; g_tbuf2d_n--; g_tbuf2d_bytes -= e->bytes; } }
+        pthread_mutex_unlock(&g_tbuf2d_mu);
+        for (int j = 0; j < ne; j++) tbuf2d_drop(es[j]);
+    }
+}
 // A pool chunk goes (gfx_vk_core.c mtl_pool_del): the views over its buffer leave the cache and are destroyed once the GPU is past the submission open or next (vk_defer_free_bview,
 // listed before the buffer itself). Keyed by the serial they were never handed out again (a pool made at the same address has another serial), but never destroyed either: one
 // VkBufferView and one entry per buffer texture bound from every pool ever made stayed for the life of the process (a game that makes and drops pools as it streams kept growing)
@@ -1133,6 +1165,7 @@ void vk_tbuf_drop_pool(uint64_t serial) {
         pthread_mutex_unlock(&g_tbuf_mu);
         for (int j = 0; j < nv; j++) vk_defer_free_bview(vs[j]);
     }
+    tbuf2d_drop_pool(serial);   // the tbuf_as_2d copies of its buffer textures go with it (their images are their own, but the key names this pool)
 }
 unsigned g_tbuf_copies;   // views over a per-bind copy in scratch memory (gfx_vk_exec.c stage_set: such a stage is not kept for later draws, rmemo)
 VkBufferView vk_tbuf_view(const tex_t *t, int storage) {
@@ -1240,6 +1273,88 @@ VkBufferView vk_tex_row_view(const tex_t *t) {
     static unsigned nc; if (nc++ < 4) VKLOG("2D texture %ux%u format %#x flags %#x (%s) bound in a texture buffer slot: row 0 read as %u texels (android_tbuf_2d_row)",
                                             t->d.width, t->d.height, t->d.format, t->d.flags, linear ? "pitch-linear" : "block-linear", w);
     return v;
+}
+// The other way round: a texture buffer bound in a slot the translator read as 2D rows of 16384 texels (flag 8, gfx_vk_exec.c tex_desc_for: a 1D
+// integer fetch with no type answer). The Apple host binds the buffer as such rows (nvn_mtl.m tbuf_as_2d); Vulkan has no image over a buffer, so
+// the rows are copied from the pool buffer into a cached 16384-wide 2D image in the upload command buffer, once per upload buffer however many
+// draws bind it (UE4's bone matrices in slots 0-1: through the dummy's zeros the skinned bodies collapsed and the scene came out black). Only
+// plain texels: a compressed, CPU-decoded, transcoded or depth format, or one whose guest texel size is not the host's, keeps the dummy, as does
+// a buffer no single pool buffer holds whole (a chunk crossing, a range vk_buf_at cannot place), a misaligned one (a buffer-to-image copy's
+// offset is a multiple of the texel size, as lin_copy requires), or one too large for a 16384-wide image on this device. The last row is copied
+// only as far as the buffer goes, never past its end; the rest of it was cleared at the image's first use and no copy ever writes it, so it stays
+// zero. The copy sits in the upload buffer, which runs before the submission's draws: contents a compute shader writes into the pool earlier in
+// the same submission are one submission stale here, as lin_copy's are; CPU-written tables (the bone matrices) are current. Called only where
+// the dummy was bound before (tex_desc_for, sampled and flag 8), so nothing that drew correctly changes
+VkImageView vk_tbuf_2d_view(const tex_t *t) {
+    const vkfmt_t *f = vk_fmt(t->d.format);
+    uint32_t n = t->d.width;   // a buffer texture's width is its element count (vk_tbuf_view)
+    int bw, bh, gb = nvn_fmt_bpb(t->d.format, &bw, &bh);
+    if (!f || !f->bpb || f->compressed || f->dec || f->transcoded || f->depth || f->stencil || bw != 1 || bh != 1 || gb != (int)f->bpb) return VK_NULL_HANDLE;
+    if (!t->mem || !n) return VK_NULL_HANDLE;
+    uint32_t rows = (uint32_t)(((uint64_t)n + 16383) / 16384);
+    if (16384u > V.props.limits.maxImageDimension2D || rows > V.props.limits.maxImageDimension2D) {
+        VKRED_ONCE(181, "texture buffer of %u texels read as 2D rows: a 16384x%u image is past this device's limit (%u): zeros", n, rows, V.props.limits.maxImageDimension2D);
+        return VK_NULL_HANDLE; }
+    if ((uint64_t)n * f->bpb > (256ull << 20)) {   // no bone or lighting table is this large; a bigger copy is not worth the memory it would take
+        VKRED_ONCE(182, "texture buffer of %u texels (%llu bytes) read as 2D rows: too large to copy into an image: zeros", n, (unsigned long long)n * f->bpb);
+        return VK_NULL_HANDLE; }
+    uint64_t addr = (uint64_t)(uintptr_t)t->mem;
+    vkpool_t *pl = vk_pool_of(addr, 1);
+    if (!pl) return VK_NULL_HANDLE;
+    tb2key k; memset(&k, 0, sizeof k); k.mem = addr; k.pool = pl->serial; k.fmt = (uint32_t)t->d.format; k.n = n; k.swz = t->set_swz ? (uint32_t)t->swz + 1 : 0;
+    pthread_mutex_lock(&g_tbuf2d_mu);
+    tb2ent *e = nvn_hm_get(&g_tbuf2d_cache, &k);
+    if (e && !e->view) { pthread_mutex_unlock(&g_tbuf2d_mu); return VK_NULL_HANDLE; }   // a cached failure: the same key fails the same way
+    if (e && e->gen == g_up_gen) { VkImageView v = e->view; pthread_mutex_unlock(&g_tbuf2d_mu); return v; }   // already copied into this upload buffer
+    VkBuffer b; VkDeviceSize off;
+    if (!vk_buf_at(addr, (uint64_t)n * f->bpb, &b, &off) || off % f->bpb) {
+        VKRED_ONCE(183, "texture buffer of %u texels format %#x read as 2D rows: not whole in one pool buffer, or misaligned: %s", n, t->d.format, e ? "the rows copied before are read" : "zeros");
+        VkImageView v = e ? e->view : VK_NULL_HANDLE;   // stale rows over zeros, and gen untouched, so the next bind tries the copy again
+        pthread_mutex_unlock(&g_tbuf2d_mu); return v;
+    }
+    if (!e) {
+        e = calloc(1, sizeof *e);
+        if (!e) { pthread_mutex_unlock(&g_tbuf2d_mu); return VK_NULL_HANDLE; }
+        e->gen = ~0ull;   // never an upload buffer's generation, so the first bind always copies
+        VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(V.pd, f->vk, &fp);
+        if ((fp.optimalTilingFeatures & (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) == (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) {
+            tex_t ct = *t;   // the rows as a plain 2D texture of 16384 by rows, one level, one layer (img_new reads only the description)
+            ct.d.width = 16384; ct.d.height = (int)rows; ct.d.depth = 1; ct.d.levels = 1; ct.d.samples = 0; ct.d.target = 1; ct.d.flags = 0;
+            e->im = img_new(&ct, f);
+        }
+        if (e->im) {
+            VkImageViewUsageCreateInfo uci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, NULL, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+            VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, &uci, 0, e->im->img, VK_IMAGE_VIEW_TYPE_2D, f->vk,
+                                        sample_swizzle(&f->swz, t, NULL, 0), {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+            if (vkCreateImageView(V.dev, &ci, NULL, &e->view)) e->view = VK_NULL_HANDLE;
+        }
+        if (!e->view) {   // the image, if one was made, goes now; the entry stays as the cached failure
+            if (e->im) { if (e->im->sub) vk_defer_free_image_sub(e->im->img, e->im->sub); else vk_defer_free_image(e->im->img, e->im->mem); free(e->im); e->im = NULL; }
+            VKRED_ONCE(184, "texture buffer of %u texels format %#x read as 2D rows: its 16384x%u image could not be made: zeros", n, t->d.format, rows);
+        } else { static unsigned nc; if (nc++ < 8) VKLOG("texture buffer of %u texels format %#x read as 2D rows: copied into a 16384x%u image (tbuf_as_2d)", n, t->d.format, rows); }
+        if (e->view) e->bytes = (uint64_t)16384 * rows * f->bpb;
+        while (g_tbuf2d_n >= TBUF2D_MAX || g_tbuf2d_bytes + e->bytes > TBUF2D_BUDGET) {   // make room: an entry not bound in this upload buffer goes (its destruction is deferred, so a set built earlier still reads it safely)
+            tb2key vk_; tb2ent *victim = NULL;
+            for (uint32_t i = 0; i < g_tbuf2d_cache.cap && !victim; i++) {
+                tb2ent *o = g_tbuf2d_cache.vals[i];
+                if (o && o->gen != g_up_gen) { memcpy(&vk_, g_tbuf2d_cache.keys + (size_t)i * g_tbuf2d_cache.klen, sizeof vk_); victim = o; }
+            }
+            if (!victim) break;   // everything cached is bound in this upload buffer: grow past the cap rather than drop a live view
+            nvn_hm_del(&g_tbuf2d_cache, &vk_); g_tbuf2d_n--; g_tbuf2d_bytes -= victim->bytes; tbuf2d_drop(victim);
+        }
+        nvn_hm_put(&g_tbuf2d_cache, &k, e); g_tbuf2d_n++; g_tbuf2d_bytes += e->bytes;
+        if (!e->view) { pthread_mutex_unlock(&g_tbuf2d_mu); return VK_NULL_HANDLE; }
+    }
+    VkCommandBuffer cb = vk_upload_cmd();
+    vk_img_barrier_all(cb);   // after the reads of earlier submissions, as lin_copy's copy is ordered
+    if (e->im->layout != VK_IMAGE_LAYOUT_GENERAL) vk_tex_prepare(cb, e->im);   // first use: GENERAL, cleared (the last row's tail stays zero)
+    uint32_t full = n / 16384, rem = n % 16384;
+    VkBufferImageCopy r[2]; uint32_t nr = 0;
+    if (full) r[nr++] = (VkBufferImageCopy){off, 16384, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {16384, full, 1}};
+    if (rem) r[nr++] = (VkBufferImageCopy){off + (VkDeviceSize)full * 16384 * f->bpb, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, (int32_t)full, 0}, {rem, 1, 1}};
+    vkCmdCopyBufferToImage(cb, b, e->im->img, VK_IMAGE_LAYOUT_GENERAL, nr, r);
+    e->gen = g_up_gen;
+    VkImageView v = e->view; pthread_mutex_unlock(&g_tbuf2d_mu); return v;
 }
 // A depth / stencil image read back by the CPU (mtl_read_texels) is copied aspect by aspect: a buffer copy of the depth aspect holds 2 bytes a texel (D16) or 4 (D32F; D24
 // in the low 24 bits of 4) and one of the stencil aspect 1, tightly packed, whatever the combined texel's size. The guest's texels (bpb bytes each) are rebuilt from them:
