@@ -1839,11 +1839,55 @@ class PhonePort(pipeline.Port):
             except ShaderIncomplete:
                 raise   # never ready at half: the checkpoint resumes it, a shaderless pack does not ship
             except Exception as e:   # best effort means every failure of the stage, not only BuildError (a missing tool, a full disk, a bad capture)
+                # FighterZ (2026-12-14): the translation finished whole (10,691 of 10,691)
+                # and a later step of the stage still failed, so this handler shipped a
+                # shaderless pack that opened black and exited. A bundle that exists on
+                # disk is never thrown away by a bookkeeping failure after it: recover
+                # it whole, or fail the preparation in Spanish -- never ready shaderless
+                # when the shaders were in fact translated.
+                if self._recover_shader_bundle(e):
+                    return
                 self.dmsv = None
                 PROG.end('none: no shader bundle in this pack (see below)')
                 say(f'[RED] shaders: none translated for this universal pack ({type(e).__name__}: {e}); the game still loads, each shader it asks for is captured at its first use, and making the universal pack again translates the captures')
             return
         self._shaders_translated()
+
+    def _recover_shader_bundle(self, cause):
+        """A finished bundle beside a failed stage step: link it into the pack.
+
+        Candidates, newest first: the partial the export just wrote and the bundle a
+        previous preparation swapped in, each with its report. A whole bundle is
+        swapped in and used; an incomplete one raises ShaderIncomplete (the
+        checkpoint resumes it); no bundle at all returns False and the universal
+        best-effort path keeps its meaning (shaders the split could not discover)."""
+        aw = getattr(self, 'aw', None)
+        if aw is None: return False
+        import shader_products
+        for bundle in (aw / 'shaders.dmsv.partial', aw / 'shaders.dmsv'):
+            report = Path(str(bundle) + '.report.json')
+            if not bundle.is_file() or not report.is_file(): continue
+            try:
+                count, expected, complete = shader_products.check_bundle(
+                    bundle, json.loads(report.read_text(encoding='utf-8')))
+            except (OSError, ValueError, TypeError, KeyError):
+                continue   # not a readable bundle: not evidence of translated shaders
+            if count == 0: continue
+            if not complete:
+                raise ShaderIncomplete(
+                    f'preparación incompleta: faltan {expected - count:,} de {expected:,} shaders; '
+                    f'el juego no quedó listo. Volvé a preparar: retoma del checkpoint y solo traduce '
+                    f'los que faltan, sin empezar de cero')
+            dest = aw / 'shaders.dmsv'
+            if bundle != dest:
+                nsp.swap_in(bundle, dest)
+                report.replace(Path(str(dest) + '.report.json'))
+            self.dmsv = dest
+            say(f'[RED] shaders: un paso posterior a la traducción falló ({type(cause).__name__}: {cause}), '
+                f'pero el paquete de shaders estaba completo ({count:,} de {expected:,}) y se enlazó al juego')
+            PROG.end(f'{count:,} of {expected:,} shaders (recovered whole bundle)')
+            return True
+        return False
 
     def _shaders_translated(self):
         if getattr(self, 'gl', False) or getattr(self, 'vk_passthrough', False):   # OpenGL ES: the driver compiles its shaders; native Vulkan: the game's SPIR-V goes to the driver as it is
@@ -2260,6 +2304,9 @@ class PhonePort(pipeline.Port):
             except ValueError as e:
                 raise BuildError(str(e)) from e
             say('game.cfg: the deduced constants travel in the pack (no profile); the host logs each one it applies')
+        if getattr(self, 'dmsv', None) is not None and not Path(self.dmsv).is_file():
+            raise BuildError('preparación incompleta: el paquete de shaders no está en su lugar; '
+                             'el juego no quedó listo. Volvé a preparar: los shaders ya traducidos se reutilizan')
         man = datapack.build(dst, profile=self.ap, version=self.pkg_ver, display=self.display, patched=self.patched, romfs=romfs, romfs_at=romfs_at, shaders=self.dmsv,
                              romfs_mount=mount_env_value(mount_dumps) if mount_dumps else None, mount_keys=str(self.o.keys) if mount_dumps else None,
                              romfs_container=container_stats,

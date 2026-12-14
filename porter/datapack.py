@@ -163,6 +163,7 @@ def build(dst, *, profile, version, display, patched, romfs, shaders, aoc=None, 
     if drivers: man['drivers'] = list(drivers)
     if exe: man['exe'] = exe   # the Linux line's own executable in the pack (host/dmhost), which the launcher runs
     if profile_h: man['profile_h'] = profile_h
+    man['shaders'] = bool(shaders)   # the app can warn before launch instead of a black screen
     if game_cfg: man['universal'] = True   # no profile, no profile_h: the host is the universal one, the constants are game.cfg
     if romfs_mount: man['romfs_mount'] = romfs_mount   # Modo Montaje: the dump rom is read from, so the app can say so (and warn before it is moved)
     if romfs_container: man['romfs_container'] = dict(romfs_container)   # contenedor NXZR: árbol + manifiesto + cuentas, para la app y para volver al clásico sabiendo qué podar
