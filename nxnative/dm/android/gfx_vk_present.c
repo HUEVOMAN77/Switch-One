@@ -100,6 +100,14 @@ static uint64_t g_real_presented, g_generated_presented;   // successful hand-ov
 // picture (Donkey Kong Country Returns HD presents RGBA8_SRGB, NVN format 0x38; issue #4). The Switch scans the window texture's bytes out as they are, and an SRGB -> SRGB blit
 // decodes and encodes them again. UNORM games keep the UNORM swapchain. The overlay drawn after the blit is encoded too in an sRGB swapchain, so it shows a little lighter there
 static VkFormat g_want = VK_FORMAT_R8G8B8A8_UNORM;
+static VkCompositeAlphaFlagBitsKHR g_calpha;   // the swapchain's chosen composite alpha (0: no swapchain yet), for the frame probe
+static VkCompositeAlphaFlagsKHR g_calpha_supported;
+enum { PATH_NONE, PATH_BLIT, PATH_BLIT_NEAREST, PATH_SR, PATH_FSR, PATH_SAMPLED, PATH_NO_BLIT };
+static _Atomic int g_last_path, g_last_turned;   // the path the last present_window took (the probe runs before the queue, so it reports this)
+static const char *path_name(int p) {
+    return p == PATH_BLIT ? "blit" : p == PATH_BLIT_NEAREST ? "blit-nearest (no linear filter feature)" : p == PATH_SR ? "SGSR" :
+           p == PATH_FSR ? "FSR1" : p == PATH_SAMPLED ? "sampled draw (blit invalid)" : p == PATH_NO_BLIT ? "no blit (invalid, no sampled fallback)" : "none";
+}
 static VkSemaphore g_acq[8], g_done_sem[8]; static VkFence g_pfence[8]; static VkCommandPool g_ppool; static VkCommandBuffer g_pcb[8]; static uint32_t g_pi;
 static ANativeWindow *g_win;
 static VkImageView g_sview[8];
@@ -169,7 +177,7 @@ static void swap_destroy(void) {
     if (g_swap) { pthread_mutex_lock(&g_vk_queue_mu); vkQueueWaitIdle(V.q); pthread_mutex_unlock(&g_vk_queue_mu);
                   vk_lsfg_destroy(); ov_fb_drop(); for (uint32_t i = 0; i < g_nsimg; i++) if (g_sview[i]) { vkDestroyImageView(V.dev, g_sview[i], NULL); g_sview[i] = VK_NULL_HANDLE; }
                   for (uint32_t i = 0; i < g_nsimg; i++) { vkDestroySemaphore(V.dev, g_done_sem[i], NULL); g_done_sem[i] = VK_NULL_HANDLE; }
-                  vkDestroySwapchainKHR(V.dev, g_swap, NULL); g_swap = VK_NULL_HANDLE; rot_drop_image(); g_pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR; }
+                  vkDestroySwapchainKHR(V.dev, g_swap, NULL); g_swap = VK_NULL_HANDLE; rot_drop_image(); g_pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR; g_calpha = 0; g_calpha_supported = 0; }
 #ifdef DM_LINUX
     if (g_surf) { surface_retire(g_surf); g_surf = VK_NULL_HANDLE; }   // made on the window's thread: destroyed there too, a pass later
 #else
@@ -543,11 +551,12 @@ static int swap_make(void) {
     // The game window is opaque. INHERIT makes the compositor take the image's alpha as the window's, and a game that
     // leaves its backbuffer alpha at 0 (UE4 titles such as FighterZ) would vanish into black while the overlay, which
     // writes its own alpha, stayed visible. OPAQUE on every platform; INHERIT only where OPAQUE is not offered.
-    const VkCompositeAlphaFlagBitsKHR calpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
-    VKLOG("swapchain composite alpha: supported %#x, chosen %s", caps.supportedCompositeAlpha, calpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ? "OPAQUE" : "INHERIT (OPAQUE not offered)");
+    g_calpha_supported = caps.supportedCompositeAlpha;
+    g_calpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    VKLOG("swapchain composite alpha: supported %#x, chosen %s (the presented alpha is also forced to 1 in the image itself, on every path)", caps.supportedCompositeAlpha, g_calpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ? "OPAQUE" : "INHERIT (OPAQUE not offered)");
     VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, NULL, 0, g_surf, n, g_sfmt, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, g_next, 1,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, g_pre,
-        calpha, VK_PRESENT_MODE_FIFO_KHR, 1, VK_NULL_HANDLE};
+        g_calpha, VK_PRESENT_MODE_FIFO_KHR, 1, VK_NULL_HANDLE};
     VkResult r = vkCreateSwapchainKHR(V.dev, &ci, NULL, &g_swap);
     if (r) { VKLOG("[RED] swapchain creation failed: %d", r); swap_destroy(); return 0; }
     g_nsimg = 8; vkGetSwapchainImagesKHR(V.dev, g_swap, &g_nsimg, g_simg);
@@ -1775,6 +1784,45 @@ static int fsr_ready(void) {   // g_sr's objects are ready (sr_ready ran); 0: SG
     g_fsr.pfmt = g_sfmt;
     return 1;
 }
+// Blit validity, checked before the blit is recorded: an invalid blit (MSAA source into the 1-sample swapchain, a
+// format without BLIT_SRC/BLIT_DST, a source without TRANSFER_SRC) is undefined behaviour on some drivers and a
+// black picture with a visible overlay on others. When the blit is invalid the sampled SGSR draw takes its place
+// where it can read the texture; where it cannot (MSAA needs a resolve first), the reason is logged and the blit
+// is skipped instead of recorded invalid.
+static VkFormatFeatureFlags fmt_features(VkFormat f) {   // cached: present_window asks every frame
+    static struct { VkFormat f; VkFormatFeatureFlags v; } cache[4]; static unsigned next;
+    for (int i = 0; i < 4; i++) if (cache[i].f == f) return cache[i].v;
+    VkFormatProperties p; vkGetPhysicalDeviceFormatProperties(V.pd, f, &p);
+    // vkimg does not record its tiling; accept either tiling's features rather than break a blit that works today
+    VkFormatFeatureFlags v = p.optimalTilingFeatures | p.linearTilingFeatures;
+    cache[next++ % 4] = (typeof(cache[0])){f, v};
+    return v;
+}
+static const char *blit_bad(vkimg_t *im, VkFilter *filter) {   // NULL: the blit is valid (filter LINEAR, or NEAREST without the linear feature)
+    static char why[192];
+    *filter = VK_FILTER_LINEAR;
+    if (!im) return "no window texture";
+    if (im->samples != 1) { snprintf(why, sizeof why, "source is MSAA (samples %u): a blit into the 1-sample swapchain is invalid and a sampled draw cannot read it; it needs a resolve first", im->samples); return why; }
+    if (im->usage && !(im->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) { snprintf(why, sizeof why, "source usage %#x lacks TRANSFER_SRC", im->usage); return why; }
+    VkFormatFeatureFlags sf = fmt_features(im->fmt), df = fmt_features(g_sfmt);
+    if (!(sf & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) { snprintf(why, sizeof why, "source format %d lacks BLIT_SRC (features %#x)", im->fmt, sf); return why; }
+    if (!(df & VK_FORMAT_FEATURE_BLIT_DST_BIT)) { snprintf(why, sizeof why, "swapchain format %d lacks BLIT_DST (features %#x)", g_sfmt, df); return why; }
+    if (!(sf & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) *filter = VK_FILTER_NEAREST;
+    return NULL;
+}
+static int sampled_ok(vkimg_t *im) {   // the SGSR draw can read this texture (float sampler, one sample/layer/slice)
+    if (!im || !V.has_dynrender || im->samples != 1 || im->layers != 1 || im->d != 1) return 0;
+    switch (im->fmt) {   // integer formats need an integer sampler the SGSR shader is not
+    case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT:
+    case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16_SINT:
+    case VK_FORMAT_R16G16B16A16_UINT: case VK_FORMAT_R16G16B16A16_SINT: case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT:
+    case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT: return 0;
+    default: break;
+    }
+    VkFormatFeatureFlags f = fmt_features(im->fmt);
+    return (f & (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) ==
+           (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
+}
 // The menu UI's submit-lock callbacks (menu/dmui.c → the Vulkan backend's own submits): the game's
 // render threads and the backend's font uploads share one queue under this mutex.
 static void ov_dmui_qlock(void) { extern pthread_mutex_t g_vk_queue_mu; pthread_mutex_lock(&g_vk_queue_mu); }
@@ -1845,17 +1893,41 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
     }
     atomic_store_explicit(&g_fg_on, fps && (fpso_rows(dm_fps_opts()) & FPSO_GRAPH), memory_order_relaxed);
     // the panel's raster is uploaded before the target's rendering scope starts, so the overlay can draw inside it
-    int ovon = (ovm || menu >= 0 || fps || ui || !im) && overlay_ready(cb, k, menu) && (V.has_dynrender || ov_fb(idx));
+    // overlay_ready runs even with the gamepad hidden: its alpha-only pipeline forces the presented alpha to 1 on
+    // every path below, whatever compositeAlpha the surface offered (blit, FSR and the rotation preserve the
+    // source alpha, and the overlay blend preserves the destination's, so alpha 0 could otherwise survive to the
+    // compositor). Wonder's alpha is already 1: no visible change there.
+    int ov_ready = overlay_ready(cb, k, menu);
+    int ov_scope = ov_ready && (V.has_dynrender || ov_fb(idx));
+    int ovon = (ovm || menu >= 0 || fps || ui || !im) && ov_scope;
+    int alpha_on = ov_scope && g_ov.pipe_alpha != VK_NULL_HANDLE;
+    if (!alpha_on) VKRED_ONCE(117, "alpha force unavailable (overlay ready %d, scope %d, pipe_alpha %p): a backbuffer alpha of 0 may show black", ov_ready, ov_scope, (void *)g_ov.pipe_alpha);
     // a picture that grows by at least a sixteenth goes through SGSR 1.0; one that shrinks or fits stays with the blit (the same cost, no filter)
     int fsr = fsr_want();
     int sr = im && (sr_on() || fsr) && dw * 16 >= cw * 17 && V.has_dynrender && im->samples == 1 && im->layers == 1 && im->d == 1 && sr_ready(k, im, midpoint_view);
     int use_fsr = sr && fsr && fsr_ready();   // FSR1 while DRS lowered the picture; SGSR otherwise, the blit if neither
+    VkFilter blit_filter = VK_FILTER_LINEAR;
+    const char *bad = !sr && im && !generated ? blit_bad(im, &blit_filter) : NULL;   // a generated midpoint is the blit source, not im
+    int sampled = 0;
+    if (bad && sampled_ok(im) && sr_ready(k, im, NULL)) { sr = 1; sampled = 1; }   // SGSR at sharpness 0 in place of the invalid blit (im itself, not a framegen midpoint)
+    int path = !im ? PATH_NONE : sampled ? PATH_SAMPLED : sr ? (use_fsr ? PATH_FSR : PATH_SR) : bad ? PATH_NO_BLIT :
+               blit_filter == VK_FILTER_NEAREST ? PATH_BLIT_NEAREST : PATH_BLIT;
+    atomic_store(&g_last_path, path); atomic_store(&g_last_turned, turned);
+    { static int last_path = -1, last_turned = -1; static char last_bad[192];
+      if (path != last_path || turned != last_turned || (bad && strcmp(bad, last_bad))) {
+          VKLOG("present path: %s%s, crop %d,%d %dx%d into %d,%d %dx%d, source fmt %d samples %u layers %u usage %#x, swapchain fmt %d, compositeAlpha %s (supported %#x)%s%s",
+                path_name(path), turned ? " +rotated" : "", cx, cy, cw, ch, dx, dy, dw, dh,
+                im ? im->fmt : 0, im ? im->samples : 0, im ? im->layers : 0, im ? im->usage : 0, g_sfmt,
+                g_calpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ? "OPAQUE" : g_calpha ? "INHERIT" : "none", g_calpha_supported,
+                bad ? "; blit invalid: " : "", bad ? bad : "");
+          last_path = path; last_turned = turned; snprintf(last_bad, sizeof last_bad, "%s", bad ? bad : "");
+      } }
     static int sr_was = -1, sr_ws = -1, sr_lw, sr_lh, sr_ldw, sr_ldh;   // the log follows the switch, a new picture size and a new sharpness, not every frame
-    int sh = sr ? sr_sharp() : 0;
-    if (sr && (sr_was != 1 || sr_lw != cw || sr_lh != ch || sr_ldw != dw || sr_ldh != dh || sr_ws != sh))
+    int sh = sr && !sampled ? sr_sharp() : 0;
+    if (sr && !sampled && (sr_was != 1 || sr_lw != cw || sr_lh != ch || sr_ldw != dw || sr_ldh != dh || sr_ws != sh))
         VKLOG("[perf] super resolution on: %s %dx%d into %dx%d, sharpness %d%%", use_fsr ? "FSR1 (DRS)" : "SGSR 1.0 (edge direction)", cw, ch, dw, dh, sh);
-    else if (!sr && sr_was == 1) VKLOG("[perf] super resolution off: the blit scales the picture");
-    sr_was = sr; sr_lw = cw; sr_lh = ch; sr_ldw = dw; sr_ldh = dh; sr_ws = sh;
+    else if (!(sr && !sampled) && sr_was == 1) VKLOG("[perf] super resolution off: the blit scales the picture");
+    sr_was = sr && !sampled; sr_lw = cw; sr_lh = ch; sr_ldw = dw; sr_ldh = dh; sr_ws = sh;
     VkImageLayout lay;
     if (sr) {
         // One rendering scope for the upscale and the overlay: dynamic rendering needs no render pass, and the game's picture is read (12 taps) and
@@ -1883,9 +1955,16 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
         if (ovon) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
-            ov_force_alpha(cb); ov_render(cb, ovm, menu, fps);
+            ov_render(cb, ovm, menu, fps);
         }
         if (ui && dmui_frame) dmui_frame(cb, (float)g_sext.width, (float)g_sext.height);   // the shared menu, in this scope, after the picture
+        if (alpha_on) {   // last in the scope, RGB untouched: FSR, the overlay blend and the menu UI can all leave alpha below 1
+            VkViewport avp = {0, 0, (float)g_sext.width, (float)g_sext.height, 0, 1}; VkRect2D asc = {{0, 0}, g_sext};
+            vkCmdSetViewport(cb, 0, 1, &avp); vkCmdSetScissor(cb, 0, 1, &asc);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
+            ov_force_alpha(cb);
+        }
         vkCmdEndRendering(cb);
         lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     } else {
@@ -1895,12 +1974,12 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
         vkCmdClearColorImage(cb, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
         VkMemoryBarrier clear = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &clear, 0, NULL, 0, NULL);
-        if (im) {   // sin imagen no hay nada que copiar: queda el negro y el aviso encima
+        if (im && !bad) {   // sin imagen no hay nada que copiar: queda el negro y el aviso encima; un blit invalido tampoco se graba (motivo en el log de camino)
             VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {offsets[0], offsets[1]}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
-            vkCmdBlitImage(cb, source, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+            vkCmdBlitImage(cb, source, VK_IMAGE_LAYOUT_GENERAL, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, blit_filter);
         }
         lay = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        if (ovon) {
+        if (ovon || alpha_on) {   // the scope also opens with the gamepad hidden, for the alpha force alone
             barrier(cb, tgt, lay, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL); lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, tview, lay, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE};
             VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, g_sext}, 1, 0, 1, &ca, NULL, NULL};
@@ -1912,8 +1991,14 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
             VkViewport vp = {0, 0, (float)g_sext.width, (float)g_sext.height, 0, 1}; VkRect2D sc = {{0, 0}, g_sext};
             vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &sc);
-            ov_force_alpha(cb); ov_render(cb, ovm, menu, fps);
+            if (ovon) ov_render(cb, ovm, menu, fps);
             if (ui && dmui_frame) dmui_frame(cb, (float)g_sext.width, (float)g_sext.height);   // the shared menu (both rendering forms: dynamic here or the render pass above)
+            if (alpha_on) {   // last in the scope, RGB untouched: the blit copied the source alpha as it was
+                vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &sc);
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
+                ov_force_alpha(cb);
+            }
             if (V.has_dynrender) vkCmdEndRendering(cb); else vkCmdEndRenderPass(cb);
         }
     }
@@ -1933,6 +2018,13 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
         static const float cw[6] = {0, 1, -1, 0, 0, 1}, ccw[6] = {0, -1, 1, 0, 1, 0};
         vkCmdPushConstants(cb, g_rot.layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof cw, g_pre == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? cw : ccw);
         vkCmdDraw(cb, 3, 1, 0, 0);
+        if (alpha_on) {   // rot.frag preserves the source alpha: force the final swapchain image's too (the alpha quad is full clip space, any viewport)
+            VkViewport avp = {0, 0, (float)g_next.width, (float)g_next.height, 0, 1}; VkRect2D asc = {{0, 0}, g_next};
+            vkCmdSetViewport(cb, 0, 1, &avp); vkCmdSetScissor(cb, 0, 1, &asc);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
+            ov_force_alpha(cb);
+        }
         vkCmdEndRendering(cb);
         barrier(cb, g_simg[idx], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     } else barrier(cb, g_simg[idx], lay, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -2003,31 +2095,70 @@ static void shot(vkimg_t *im, uint64_t n) {
     free(row); fclose(f);
     VKLOG("frame %llu written to %s (%ux%u)", (unsigned long long)n, path, w, h);
 }
-// Frame probe: at a few presents, read the game's window texture back and log what is actually in it -- non-black
-// share, brightest channel, alpha range, centre pixel. This is the number that says whether the picture arrives
-// black already drawn (the loss is upstream: render targets / copies) or arrives with colour (the loss is in the
-// present itself). Same readback path as shot(); a handful of presents per run, never in the steady state.
-static void probe_frame(vkimg_t *im, uint64_t n) {
-    if (!im || im->layout != VK_IMAGE_LAYOUT_GENERAL || im->samples != 1) return;
+// Frame probe: at a few presents, BEFORE the !im / layout gate in mtl_present, log what the window texture is and
+// what is in it. The old probe sat after that gate and returned in silence for MSAA, so a missing probe line was
+// itself the symptom (no texture, never drawn, or MSAA presenting black under the overlay) with nothing saying
+// which. Now every sample present logs a line: im yes/no, layout, format, size, samples, layers, crop, the path
+// the last present took and the chosen compositeAlpha; then the crop (not the whole texture) is read back when it
+// can be read as bytes -- 8-bit RGBA/BGRA only, never assuming 4 bytes per pixel for other formats -- logging
+// non-black share, brightest channel, alpha range and centre pixel, or the reason the readback was skipped. That
+// is the number that says whether the picture arrives black already drawn (the loss is upstream) or arrives with
+// colour (the loss is in the present itself). Same readback path as shot(); a handful of presents per run.
+static int fmt_8bit_rgba(VkFormat f, int *bgra) {
+    switch (f) {
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_A8B8G8R8_UNORM_PACK32: case VK_FORMAT_A8B8G8R8_SRGB_PACK32: *bgra = 0; return 1;
+    case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB: *bgra = 1; return 1;
+    default: return 0;
+    }
+}
+static void probe_frame(vkimg_t *im, uint64_t n, const int crop[4]) {
+    int cx = crop ? crop[0] : 0, cy = crop ? crop[1] : 0;
+    int cw = crop && crop[2] ? crop[2] : im ? (int)im->w : 0, ch = crop && crop[3] ? crop[3] : im ? (int)im->h : 0;
+    VKLOG("frame probe %llu: im %s, layout %d, fmt %d, %ux%u d %u layers %u levels %u samples %u usage %#x, crop %d,%d %dx%d (bottom-up %d), last present path %s%s, compositeAlpha %s (supported %#x), swapchain fmt %d %ux%u",
+          (unsigned long long)n, im ? "yes" : "no", im ? (int)im->layout : -1, im ? im->fmt : 0,
+          im ? im->w : 0, im ? im->h : 0, im ? im->d : 0, im ? im->layers : 0, im ? im->levels : 0, im ? im->samples : 0, im ? im->usage : 0,
+          cx, cy, cw, ch, vk_window_bottom_up(), path_name(atomic_load(&g_last_path)), atomic_load(&g_last_turned) ? " +rotated" : "",
+          g_calpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ? "OPAQUE" : g_calpha ? "INHERIT" : "none (no swapchain yet)", g_calpha_supported,
+          g_sfmt, g_sext.width, g_sext.height);
+    if (!im) { VKLOG("frame probe %llu: no window texture (vk_tex returned NULL): black + overlay is what presents; readback skipped", (unsigned long long)n); return; }
+    if (im->layout != VK_IMAGE_LAYOUT_GENERAL) {
+        VKLOG("frame probe %llu: layout %d is not GENERAL (%d): the texture was never drawn or is not ready, so nothing of it presents; readback skipped",
+              (unsigned long long)n, (int)im->layout, (int)VK_IMAGE_LAYOUT_GENERAL);
+        return;
+    }
+    if (im->samples != 1) {
+        VKLOG("frame probe %llu: MSAA source (samples %u): readback skipped (a copy to buffer needs a resolve first); the present path line says how it is shown",
+              (unsigned long long)n, im->samples);
+        return;
+    }
+    int bgra;
+    if (!fmt_8bit_rgba(im->fmt, &bgra)) {
+        VKLOG("frame probe %llu: format %d is not 8-bit RGBA/BGRA: readback skipped rather than misread its bytes as 4-byte pixels", (unsigned long long)n, im->fmt);
+        return;
+    }
+    int x0 = cx < 0 ? 0 : cx, y0 = cy < 0 ? 0 : cy, x1 = cx + cw, y1 = cy + ch;
+    if (x1 > (int)im->w) x1 = (int)im->w;
+    if (y1 > (int)im->h) y1 = (int)im->h;
+    if (x1 <= x0 || y1 <= y0) { VKLOG("frame probe %llu: crop %d,%d %dx%d lies outside the %ux%u texture; readback skipped", (unsigned long long)n, cx, cy, cw, ch, im->w, im->h); return; }
     void mtl_sub_begin(void); uint64_t mtl_sub_commit(void); int mtl_wait(uint64_t, uint64_t);
-    uint32_t w = im->w, h = im->h; VkBuffer sb; VkDeviceSize so;
+    uint32_t w = (uint32_t)(x1 - x0), h = (uint32_t)(y1 - y0); VkBuffer sb; VkDeviceSize so;
     mtl_sub_begin();
-    uint8_t *p = vk_scratch((VkDeviceSize)w * h * 4, 16, &sb, &so);
-    if (!p) return;
+    uint8_t *px = vk_scratch((VkDeviceSize)w * h * 4, 16, &sb, &so);
+    if (!px) { VKLOG("frame probe %llu: no scratch buffer for the %ux%u crop; readback skipped", (unsigned long long)n, w, h); return; }
     VkCommandBuffer cb = vk_cmd(); vk_img_barrier_all(cb);
-    VkBufferImageCopy c = {so, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
+    VkBufferImageCopy c = {so, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {x0, y0, 0}, {w, h, 1}};
     vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, sb, 1, &c);
     mtl_wait(mtl_sub_commit(), ~0ull);
-    int bgra = im->fmt == VK_FORMAT_B8G8R8A8_UNORM || im->fmt == VK_FORMAT_B8G8R8A8_SRGB;
     uint64_t total = (uint64_t)w * h, nonblack = 0, asum = 0; int mx = 0, amin = 255, amax = 0;
-    for (uint64_t i = 0; i < total; i++) { const uint8_t *px = p + 4 * i;
-        int r = px[bgra ? 2 : 0], g = px[1], b = px[bgra ? 0 : 2], a = px[3];
+    for (uint64_t i = 0; i < total; i++) { const uint8_t *q = px + 4 * i;
+        int r = q[bgra ? 2 : 0], g = q[1], b = q[bgra ? 0 : 2], a = q[3];
         if (r > 8 || g > 8 || b > 8) nonblack++;
         int m = r > g ? (r > b ? r : b) : (g > b ? g : b); if (m > mx) mx = m;
         if (a < amin) amin = a; if (a > amax) amax = a; asum += (uint64_t)a; }
-    const uint8_t *cen = p + 4 * ((size_t)(h / 2) * w + w / 2);
-    VKLOG("frame probe %llu: window texture %ux%u format %d, non-black %.1f%%, brightest %d, alpha min %d max %d mean %.0f, centre rgba %d %d %d %d",
-          (unsigned long long)n, w, h, im->fmt, total ? 100.0 * (double)nonblack / (double)total : 0, mx, amin, amax,
+    const uint8_t *cen = px + 4 * ((size_t)(h / 2) * w + w / 2);
+    VKLOG("frame probe %llu: crop readback %ux%u at %d,%d format %d, non-black %.1f%%, brightest %d, alpha min %d max %d mean %.0f, centre rgba %d %d %d %d",
+          (unsigned long long)n, w, h, x0, y0, im->fmt, total ? 100.0 * (double)nonblack / (double)total : 0, mx, amin, amax,
           total ? (double)asum / (double)total : 0, cen[bgra ? 2 : 0], cen[1], cen[bgra ? 0 : 2], cen[3]);
 }
 static pthread_mutex_t g_present_mu = PTHREAD_MUTEX_INITIALIZER;   // the swapchain against the window going away (vk_window_lost, on the main thread)
@@ -2277,6 +2408,16 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     { int disp = V.has_dtiming && dm_front_window() && (n <= 240 || g_pres_recorded);
       present_time_begin(n, disp ? 0 : ready_ns, ready_ns); }
     vkimg_t *im = vk_tex(t);
+    // A game that crops its layer through vi (hle_vi.c) and not through its NVN window: The Legend of Zelda: Link's Awakening in handheld mode keeps a 1920x1080
+    // window texture, draws into its 1280x720 corner and calls vi::SetLayerCrop 0,0 1280x720. Without the window's own crop the whole texture was shown and the picture
+    // sat at its own size in one corner of the screen. The vi crop stands in only when the window has none and it lies inside the image. Resolved before the
+    // probe and the gate below, so both see the crop that will actually present
+    int vcrop[4];
+    if (im && im->layout == VK_IMAGE_LAYOUT_GENERAL && !(crop && crop[2] > 0 && crop[3] > 0)) {
+        void dm_vi_layer_crop(int c[4]); dm_vi_layer_crop(vcrop);
+        if (vcrop[2] > 0 && vcrop[3] > 0 && vcrop[0] + vcrop[2] <= (int)im->w && vcrop[1] + vcrop[3] <= (int)im->h) crop = vcrop;
+    }
+    if (n == 60 || n == 120 || n == 300 || n == 600 || n == 1200 || n == 2400) probe_frame(im, n, crop);   // before the gate: a sample present always logs
     static uint64_t no_img, undrawn, shown;
     if (n == 600) { void crash_handlers_check(const char *when); crash_handlers_check("after 600 presents"); }
     if (n % 600 == 0) {
@@ -2323,19 +2464,10 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     shown++; atomic_fetch_add(&g_fps_frames, 1); fg_note();
     { void dm_run_frame(void) __attribute__((weak)); if (dm_run_frame) dm_run_frame(); }   // Fase 0 telemetry: one presented frame
     if (shot_wanted(n)) shot(im, n);
-    if (n == 120 || n == 300 || n == 600 || n == 1200 || n == 2400) probe_frame(im, n);
     { void vk_pass_dump_poll(uint64_t done); uint64_t vk_fence_done(void); vk_pass_dump_poll(vk_fence_done()); void vk_pass_frame(void); vk_pass_frame(); void vk_tex_sweep(void); vk_tex_sweep(); }
     if (n % 1800 == 0) {   // every ~30 s: the pipeline cache to disk on a thread of its own (an Android app can be killed without any exit path)
         void vk_pipeline_cache_save(void); pthread_t th; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
         pthread_create(&th, &a, (void *(*)(void *))(void *)vk_pipeline_cache_save, NULL); pthread_attr_destroy(&a);
-    }
-    // A game that crops its layer through vi (hle_vi.c) and not through its NVN window: The Legend of Zelda: Link's Awakening in handheld mode keeps a 1920x1080
-    // window texture, draws into its 1280x720 corner and calls vi::SetLayerCrop 0,0 1280x720. Without the window's own crop the whole texture was shown and the picture
-    // sat at its own size in one corner of the screen. The vi crop stands in only when the window has none and it lies inside the image
-    int vcrop[4];
-    if (im && !(crop && crop[2] > 0 && crop[3] > 0)) {
-        void dm_vi_layer_crop(int c[4]); dm_vi_layer_crop(vcrop);
-        if (vcrop[2] > 0 && vcrop[3] > 0 && vcrop[0] + vcrop[2] <= (int)im->w && vcrop[1] + vcrop[3] <= (int)im->h) crop = vcrop;
     }
     return present_enqueue(im, crop, n, period, ready_ns);
 }
@@ -2367,6 +2499,7 @@ uint64_t vk_present_vkimg(vkimg_t *im, double period) {
       present_time_begin(n, disp ? 0 : (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec, 0); }
     atomic_fetch_add(&g_fps_frames, 1); fg_note();
     { void dm_run_frame(void) __attribute__((weak)); if (dm_run_frame) dm_run_frame(); }   // Fase 0 telemetry: one presented frame
+    if (n == 60 || n == 120 || n == 300 || n == 600 || n == 1200 || n == 2400) probe_frame(im, n, NULL);
     if (shot_wanted(n) && im->layout == VK_IMAGE_LAYOUT_GENERAL) shot(im, n);
     return present_enqueue(im, NULL, n, period, 0);
 }
