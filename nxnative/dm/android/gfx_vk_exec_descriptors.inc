@@ -138,6 +138,7 @@ static int img_fmt_cls(uint8_t f) {
 }
 static uint64_t g_num_um, g_num_im;   // stage_set: the sampled bindings of the stage being built that got uint / int views (bit = binding index)
 extern uint64_t g_tex_gen;
+uint64_t g_dummy_tex, g_dummy_tbuf, g_dummy_img;   // bindings that fell back to a dummy (zeros), counted for the frame probe
 static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImageInfo *ii, int storage) {   // the view's view_num
     int tid = (int)(h & 0xfffff); const view_t *v = NULL; const tex_t *t = NULL;
     ii->imageLayout = VK_IMAGE_LAYOUT_GENERAL; ii->sampler = storage ? VK_NULL_HANDLE : samp_for(st, b, h, 0); ii->imageView = VK_NULL_HANDLE;
@@ -212,6 +213,7 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
                     "Answer it in the profile's shader_facts_manual.tsv: %016llx {\"tex\":{\"%d\":\"buffer\"}}", (unsigned long long)key, (int)b->reg, (unsigned long long)key, (int)b->reg); }
         }
         const vkfmt_t *f = t ? vk_fmt(t->d.format) : NULL;
+        if (storage) g_dummy_img++; else g_dummy_tex++;
         ii->imageView = vk_dummy_view(b->dim == 0xff ? 1 : b->dim, b->flags & 1, (b->flags & 2) != 0, storage, f && f->is_int); num = f && f->is_int ? (f->is_sint ? 2 : 1) : 0;
     }
     return num;
@@ -641,7 +643,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                     LOG("[RED] [vk] shader %016llx reads texture slot %d as a texel buffer (the answer table says buffer) but a texture of target %d is bound there: it reads zeros",
                         (unsigned long long)key, (int)b->reg, (int)t->d.target); }
             }
-            if (!bv[nbv]) bv[nbv] = vk_dummy_tbuf(b->kind == RK_IMG_TBUF);
+            if (!bv[nbv]) { g_dummy_tbuf++; bv[nbv] = vk_dummy_tbuf(b->kind == RK_IMG_TBUF); }
             else if (i < 64) { int num = view_num(t, NULL); if (num == 1) g_num_um |= 1ull << i; else if (num == 2) g_num_im |= 1ull << i; }   // texel buffers read and write their words alike (storage ones too: gfx_vk_shader.c spv_int_images)
             wr->pTexelBufferView = &bv[nbv++]; wr->descriptorType = b->kind == RK_IMG_TBUF ? VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER; nw++;
             continue; }

@@ -2121,7 +2121,7 @@ static void probe_frame(vkimg_t *im, uint64_t n, const int crop[4]) {
           cx, cy, cw, ch, vk_window_bottom_up(), path_name(atomic_load(&g_last_path)), atomic_load(&g_last_turned) ? " +rotated" : "",
           g_calpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ? "OPAQUE" : g_calpha ? "INHERIT" : "none (no swapchain yet)", g_calpha_supported,
           g_sfmt, g_sext.width, g_sext.height);
-    if (!im) { VKLOG("frame probe %llu: no window texture (vk_tex returned NULL): black + overlay is what presents; readback skipped", (unsigned long long)n); return; }
+    if (!im) { void vk_probe_targets(uint64_t, VkImage); vk_probe_targets(n, VK_NULL_HANDLE); VKLOG("frame probe %llu: no window texture (vk_tex returned NULL): black + overlay is what presents; readback skipped", (unsigned long long)n); return; }
     if (im->layout != VK_IMAGE_LAYOUT_GENERAL) {
         VKLOG("frame probe %llu: layout %d is not GENERAL (%d): the texture was never drawn or is not ready, so nothing of it presents; readback skipped",
               (unsigned long long)n, (int)im->layout, (int)VK_IMAGE_LAYOUT_GENERAL);
@@ -2160,6 +2160,10 @@ static void probe_frame(vkimg_t *im, uint64_t n, const int crop[4]) {
     VKLOG("frame probe %llu: crop readback %ux%u at %d,%d format %d, non-black %.1f%%, brightest %d, alpha min %d max %d mean %.0f, centre rgba %d %d %d %d",
           (unsigned long long)n, w, h, x0, y0, im->fmt, total ? 100.0 * (double)nonblack / (double)total : 0, mx, amin, amax,
           total ? (double)asum / (double)total : 0, cen[bgra ? 2 : 0], cen[1], cen[bgra ? 0 : 2], cen[3]);
+    { void vk_probe_targets(uint64_t, VkImage); extern uint64_t g_dummy_tex, g_dummy_tbuf, g_dummy_img;
+      VKLOG("frame probe %llu: dummy bindings so far: sampled %llu, texel-buffer %llu, storage-image %llu (a dummy reads zeros)",
+            (unsigned long long)n, (unsigned long long)g_dummy_tex, (unsigned long long)g_dummy_tbuf, (unsigned long long)g_dummy_img);
+      vk_probe_targets(n, im->img); }
 }
 static pthread_mutex_t g_present_mu = PTHREAD_MUTEX_INITIALIZER;   // the swapchain against the window going away (vk_window_lost, on the main thread)
 void vk_window_lost(void) { pthread_mutex_lock(&g_present_mu); swap_destroy(); g_win = NULL; dm_perf_framegen_rate(0); pthread_mutex_unlock(&g_present_mu); }

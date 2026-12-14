@@ -1414,3 +1414,95 @@ void mtl_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNc
     mtl_wait(mtl_sub_commit(), ~0ull);
     for (size_t z = 0; z < depth; z++) for (size_t y = 0; y < rows; y++) memcpy(dst + z * img + y * row, p + (z * rows + y) * pitch, pitch < row ? pitch : row);
 }
+
+// Intermediate-target probe (FighterZ black scene, 2026-12-14): the window texture already
+// arrives black with only UI text and grey fades in it, so the loss is upstream. At the same
+// sample presents as probe_frame (gfx_vk_present.c), read back the large colour images the
+// game has live (scene / GBuffer / HDR / tonemap targets) plus small LUT-sized ones, and log
+// how much colour each holds. That splits the chain with numbers: a colour HDR target with a
+// black window is the tonemap/LUT/copy after it; a black HDR target with colour GBuffers is
+// lighting; everything black is the scene draws, their textures or their bindings. Read-only:
+// one copy-to-buffer submission per image, the probe_frame path; nothing is written back.
+static int probe_bpp(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: case VK_FORMAT_R8_SRGB: return 1;
+    case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R16_SFLOAT: case VK_FORMAT_R16_UNORM: return 2;
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB:
+    case VK_FORMAT_A8B8G8R8_UNORM_PACK32: case VK_FORMAT_A8B8G8R8_SRGB_PACK32: case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_R16G16_SFLOAT: case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R32_SFLOAT: return 4;
+    case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_SNORM: return 8;
+    case VK_FORMAT_R32G32B32A32_SFLOAT: return 16;
+    default: return 0;
+    }
+}
+static double probe_half(uint16_t h) {
+    int s = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023; double v;
+    if (e == 31) v = m ? 0 : 65504.0; else if (e == 0) v = m * 5.9604645e-8; else v = (1.0 + m / 1024.0) * ldexp(1.0, e - 15);
+    return s ? -v : v;
+}
+static void probe_pixel(const uint8_t *q, VkFormat f, double rgb[3]) {
+    rgb[0] = rgb[1] = rgb[2] = 0;
+    switch (f) {
+    case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SRGB: rgb[0] = q[0] / 255.0; break;
+    case VK_FORMAT_R8G8_UNORM: rgb[0] = q[0] / 255.0; rgb[1] = q[1] / 255.0; break;
+    case VK_FORMAT_R16_SFLOAT: { uint16_t h; memcpy(&h, q, 2); rgb[0] = probe_half(h); } break;
+    case VK_FORMAT_R16G16_SFLOAT: for (int i = 0; i < 2; i++) { uint16_t h; memcpy(&h, q + 2 * i, 2); rgb[i] = probe_half(h); } break;
+    case VK_FORMAT_R32_SFLOAT: { float v; memcpy(&v, q, 4); rgb[0] = v; } break;
+    case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB:
+        rgb[0] = q[2] / 255.0; rgb[1] = q[1] / 255.0; rgb[2] = q[0] / 255.0; break;
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: { uint32_t v; memcpy(&v, q, 4);
+        rgb[0] = probe_half((uint16_t)((v & 0x7ff) << 4)); rgb[1] = probe_half((uint16_t)(((v >> 11) & 0x7ff) << 4));
+        rgb[2] = probe_half((uint16_t)(((v >> 22) & 0x3ff) << 5)); } break;
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: { uint32_t v; memcpy(&v, q, 4);
+        rgb[0] = (v & 1023) / 1023.0; rgb[1] = ((v >> 10) & 1023) / 1023.0; rgb[2] = ((v >> 20) & 1023) / 1023.0; } break;
+    case VK_FORMAT_R16G16B16A16_SFLOAT: for (int i = 0; i < 3; i++) { uint16_t h; memcpy(&h, q + 2 * i, 2); rgb[i] = probe_half(h); } break;
+    case VK_FORMAT_R16G16B16A16_UNORM: for (int i = 0; i < 3; i++) { uint16_t h; memcpy(&h, q + 2 * i, 2); rgb[i] = h / 65535.0; } break;
+    case VK_FORMAT_R32G32B32A32_SFLOAT: for (int i = 0; i < 3; i++) { float v; memcpy(&v, q + 4 * i, 4); rgb[i] = v; } break;
+    default: rgb[0] = q[0] / 255.0; rgb[1] = q[1] / 255.0; rgb[2] = q[2] / 255.0; break;   // RGBA8 family
+    }
+}
+void vk_probe_targets(uint64_t n, VkImage window) {
+    void mtl_sub_begin(void); uint64_t mtl_sub_commit(void); int mtl_wait(uint64_t, uint64_t);
+    enum { MAXL = 14, MAXS = 6 };
+    vkimg_t *large[MAXL], *small[MAXS]; int nl = 0, ns = 0, live = 0, gpuw = 0, pkg = 0;
+    pthread_mutex_lock(&g_img_mu);
+    for (int m = 0; m < 2; m++) { nvn_hmap *h = m ? &g_by_serial : &g_by_key;
+        for (uint32_t i = 0; i < h->cap; i++) { vkimg_t *im = h->vals[i]; if (!im) continue;
+            int dup = 0; for (int j = 0; j < nl; j++) dup |= large[j]->img == im->img;
+            for (int j = 0; j < ns; j++) dup |= small[j]->img == im->img;
+            if (dup) continue;
+            live++; gpuw += im->gpu_w != 0; pkg += im->packaged != 0;
+            if (im->img == window || im->layout != VK_IMAGE_LAYOUT_GENERAL || im->samples != 1 ||
+                !(im->aspect & VK_IMAGE_ASPECT_COLOR_BIT) || !probe_bpp(im->fmt)) continue;
+            uint64_t area = (uint64_t)im->w * im->h;
+            if (area >= 256ull * 256 && im->d == 1) {   // a scene-sized target, largest first
+                if (nl == MAXL && area <= (uint64_t)large[MAXL - 1]->w * large[MAXL - 1]->h) continue;
+                int j = nl < MAXL ? nl++ : MAXL - 1;
+                while (j > 0 && (uint64_t)large[j - 1]->w * large[j - 1]->h < area) { large[j] = large[j - 1]; j--; }
+                large[j] = im;
+            } else if (!im->packaged && area >= 1024 && area <= 65536 && ns < MAXS) small[ns++] = im;   // LUT-sized, never uploaded
+        } }
+    pthread_mutex_unlock(&g_img_mu);
+    VKLOG("target probe %llu: %d live images (%d gpu-written, %d packaged), reading %d large + %d LUT-sized",
+          (unsigned long long)n, live, gpuw, pkg, nl, ns);
+    for (int k = 0; k < nl + ns; k++) { vkimg_t *im = k < nl ? large[k] : small[k - nl];
+        int bpp = probe_bpp(im->fmt); uint32_t w = im->w, hh = im->h, dd = im->d ? im->d : 1;
+        mtl_sub_begin(); VkBuffer sb; VkDeviceSize so;
+        uint8_t *px = vk_scratch((VkDeviceSize)w * hh * dd * (uint32_t)bpp, 16, &sb, &so);
+        if (!px) { mtl_sub_commit(); VKLOG("target probe %llu: %ux%ux%u fmt %d: no scratch, skipped", (unsigned long long)n, w, hh, dd, im->fmt); continue; }
+        VkCommandBuffer cb = vk_cmd(); vk_img_barrier_all(cb);
+        VkBufferImageCopy c = {so, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, hh, dd}};
+        vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, sb, 1, &c);
+        mtl_wait(mtl_sub_commit(), ~0ull);
+        uint64_t total = (uint64_t)w * hh * dd, step = total > 262144 ? total / 262144 : 1, seen = 0, nonblack = 0;
+        double mx = 0, sum = 0, cen[3];
+        for (uint64_t i = 0; i < total; i += step) { double rgb[3]; probe_pixel(px + (size_t)i * bpp, im->fmt, rgb);
+            double v = rgb[0] > rgb[1] ? (rgb[0] > rgb[2] ? rgb[0] : rgb[2]) : (rgb[1] > rgb[2] ? rgb[1] : rgb[2]);
+            if (v > 0.03) nonblack++; if (v > mx) mx = v; sum += v; seen++; }
+        probe_pixel(px + (size_t)(total / 2) * bpp, im->fmt, cen);
+        VKLOG("target probe %llu: %s %ux%ux%u fmt %d nvn %#x layers %u levels %u gpu_w %d packaged %d used %llu rt_last %llu: non-black %.1f%%, brightest %.3f, mean %.3f, centre rgb %.3f %.3f %.3f",
+              (unsigned long long)n, k < nl ? "large" : "lut", w, hh, dd, im->fmt, im->nvn_format, im->layers, im->levels,
+              im->gpu_w, im->packaged, (unsigned long long)im->used, (unsigned long long)im->rt_last,
+              seen ? 100.0 * (double)nonblack / (double)seen : 0, mx, seen ? sum / (double)seen : 0, cen[0], cen[1], cen[2]);
+    }
+}
