@@ -35,3 +35,13 @@ and the table.
 An artboard is read as the canvas writes it: the controls are the `<button>`s inside the `<!-- Controls` block, named by their `aria-label`; anything else
 there except the input readout and the captions is a decoration, drawn with the control nearest to it; the `{{...}}` holes are filled per state from the
 artboard's `renderVals` (a held button's `g`, the accent colour, the opacity).
+
+## FighterZ: recoloured in code, no pack
+
+Dragon Ball FighterZ (`0100A250097F0000`) has no row in `themes.tsv` and no pack here: it is packed with `ergo`, and
+`dm/android/overlay_theme.c` (`dbz_recolour`) recolours that atlas in memory, sprite by sprite, only when the title
+ID is FighterZ's: every button black with an orange border and a white letter, the stick bases black with orange
+rings, each knob an orange sphere with four red stars, all translucent as a watermark and with no logo buttons. The
+buttons keep their place, size, shape and letters. That route needs no PC atlas regeneration (`theme_render.py`) and
+no new PNG; a real `dbz` pack (artboards, atlases, a `themes.tsv` row) would replace it, and the recolour would then
+have to go, or it would repaint the pack's own colours.

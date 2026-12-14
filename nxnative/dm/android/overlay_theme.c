@@ -90,6 +90,94 @@ static int ctl_index(const char *name) {   // theme.tsv's name of a control (ove
     return -1;
 }
 
+// Dragon Ball FighterZ (0100A250097F0000) only: its gamepad as Edward's reference -- every button black with an
+// orange border and a white letter, the stick bases black with orange rings, each knob an orange sphere with four
+// red stars -- but translucent, a watermark over the game, and with no logo buttons. There is no dbz pack in
+// dm/android/themes (a pack's atlas is a PNG, made on a PC with devtools/theme_render.py); instead the pack
+// FighterZ is packed with (ergo, themes.tsv has no row for it) is recoloured here, in memory, sprite by sprite,
+// once per layout, before its atlas reaches the GPU. Every sprite keeps its place, size, shape and letter: in the
+// ergo design the fill is grey and the border and letter ice-blue at a stronger alpha, so a pixel's own colour
+// says which part it is (ice-blue is far bluer than the grey fill) and its alpha separates the letter from the
+// border. Idle sprites are drawn at 80% of their alpha (the watermark); a held button keeps its full alpha and
+// its own offset, and the design's held accent overlay makes its fill read as ink, so it fills orange under its
+// white letter (the menu button's held overlay is opaque, so its whole pill goes orange). No other game
+// is touched: the gate is the title ID the shell passes in DM_GAME_ID (the compiled DM_GAME_ID of a per-game build
+// when the environment has none), and every other title's atlas goes to the GPU exactly as read.
+static int dbz_game(void) {
+    const char *id = getenv("DM_GAME_ID");
+#ifdef DM_GAME_ID
+    if (!id || !*id) id = DM_GAME_ID;
+#endif
+    if (!id) return 0;
+    const char *want = "0100A250097F0000";
+    for (int i = 0; want[i]; i++) {
+        char c = id[i]; if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        if (c != want[i]) return 0;
+    }
+    return id[16] == 0;
+}
+static void dbz_star(ov_theme *t, float cx, float cy, float r, const uint8_t rgb[3], float alpha) {   // a flat five-pointed star, straight alpha over the atlas
+    if (r < 2) return;
+    float vx[10], vy[10];
+    for (int i = 0; i < 10; i++) {
+        float a = -1.5707963f + i * 0.6283185f, rr = i & 1 ? r * 0.382f : r;   // outer points and the valleys between them
+        vx[i] = cx + rr * cosf(a); vy[i] = cy + rr * sinf(a);
+    }
+    int x0 = (int)(cx - r) - 1, x1 = (int)(cx + r) + 1, y0 = (int)(cy - r) - 1, y1 = (int)(cy + r) + 1;
+    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 >= t->w) x1 = t->w - 1; if (y1 >= t->h) y1 = t->h - 1;
+    for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
+        int cover = 0;
+        for (int sy = 0; sy < 2; sy++) for (int sx = 0; sx < 2; sx++) {   // 2x2 samples: the atlas is drawn scaled, its own filtering does the rest
+            float px = x + 0.25f + 0.5f * sx, py = y + 0.25f + 0.5f * sy; int in = 0;
+            for (int i = 0, j = 9; i < 10; j = i++)
+                if ((vy[i] > py) != (vy[j] > py) && px < (vx[j] - vx[i]) * (py - vy[i]) / (vy[j] - vy[i]) + vx[i]) in = !in;
+            cover += in;
+        }
+        if (!cover) continue;
+        uint8_t *p = t->px + 4 * ((size_t)y * t->w + x);
+        float sa = alpha * cover / 4.0f / 255.0f, da = p[3] / 255.0f, oa = sa + da * (1 - sa);
+        if (oa <= 0) continue;
+        for (int k = 0; k < 3; k++) p[k] = (uint8_t)((rgb[k] * sa + p[k] * da * (1 - sa)) / oa + 0.5f);
+        p[3] = (uint8_t)(oa * 255 + 0.5f);
+    }
+}
+static void dbz_recolour(ov_theme *t) {
+    static const uint8_t fill[3] = {12, 12, 14}, fill_held[3] = {64, 34, 10},
+                         border[3] = {245, 130, 20}, border_held[3] = {255, 170, 60},
+                         letter[3] = {245, 245, 245}, sphere[3] = {245, 140, 24}, shine[3] = {255, 196, 107},
+                         star[3] = {217, 40, 30};
+    for (int i = 0; i < t->n; i++) {
+        const ov_tsprite *s = &t->sp[i];
+        if (s->state == OVT_DECOR) continue;   // a decoration is not a button: left as it is (ergo has none)
+        int held = s->state == OVT_HELD, knob = s->state == OVT_KNOB;
+        int menu_held = held && !strcmp(OV_LAYOUTS[0][s->ctl].name, "menu");
+        int x0 = (int)s->u, y0 = (int)s->v, x1 = x0 + (int)s->w, y1 = y0 + (int)s->h;
+        if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > t->w) x1 = t->w; if (y1 > t->h) y1 = t->h;
+        float cx = s->u + s->w / 2, cy = s->v + s->h / 2, m = s->w < s->h ? s->w : s->h;
+        for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+            uint8_t *p = t->px + 4 * ((size_t)y * t->w + x);
+            if (!p[3]) continue;
+            const uint8_t *c;
+            if (knob) {   // the orange sphere: lighter towards its top left, as the reference's ball
+                float dx = (x - cx) / (m / 2), dy = (y - cy) / (m / 2);
+                float d = sqrtf((dx + 0.38f) * (dx + 0.38f) + (dy + 0.42f) * (dy + 0.42f));
+                float f = d < 1.1f ? (1.1f - d) / 1.1f * 0.55f : 0;
+                for (int k = 0; k < 3; k++) p[k] = (uint8_t)(sphere[k] + (shine[k] - sphere[k]) * f + 0.5f);
+            } else {
+                int ink = p[2] - p[0] >= 32;   // ice-blue (border, letter, rings) against the grey fill
+                c = ink ? (p[3] >= 215 && !menu_held ? letter : held ? border_held : border) : held ? fill_held : fill;
+                p[0] = c[0]; p[1] = c[1]; p[2] = c[2];
+            }
+            if (knob && p[3] < 160) p[3] = 160;   // the sphere reads as a ball, not as the button fill it was
+            if (!held) p[3] = (uint8_t)(p[3] * 0.80f + 0.5f);   // the watermark: more transparent than the reference
+        }
+        if (knob)   // four red stars, two by two, as the reference's sphere
+            for (int sy = -1; sy <= 1; sy += 2) for (int sx = -1; sx <= 1; sx += 2)
+                dbz_star(t, cx + sx * m * 0.17f, cy + sy * m * 0.17f, m * 0.11f, star, 205);
+    }
+    LOG("[overlay] FighterZ gamepad: black, orange border, sphere knobs, watermark (dbz_recolour, %d sprites)", t->n);
+}
+
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static ov_theme g_th[2]; static int g_tried[2];
 const ov_theme *dm_overlay_theme(int layout) {
@@ -125,7 +213,8 @@ const ov_theme *dm_overlay_theme(int layout) {
         if (bad || !t->px || !t->n || t->dh <= 0 || t->scale <= 0) {
             if (!bad) LOG("[RED] [overlay] the gamepad theme has no %s layout: the gamepad is drawn without a theme", LAYOUT[layout]);
             free(t->px); free(t->sp); memset(t, 0, sizeof *t);
-        } else { t->layout = layout; LOG("[overlay] gamepad theme, %s layout: %d sprites, atlas %dx%d", LAYOUT[layout], t->n, t->w, t->h); }
+        } else { t->layout = layout; if (dbz_game()) dbz_recolour(t);
+                 LOG("[overlay] gamepad theme, %s layout: %d sprites, atlas %dx%d", LAYOUT[layout], t->n, t->w, t->h); }
     }
     pthread_mutex_unlock(&g_mu);
     return t->n ? t : NULL;
