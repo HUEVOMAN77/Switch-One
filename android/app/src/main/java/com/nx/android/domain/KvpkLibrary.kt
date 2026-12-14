@@ -96,16 +96,54 @@ object KvpkLibrary {
             }
         }
         val inside = File(pack, FILE_NAME)
-        return when {
+        when {
             inside.isFile && inside.length() > 0L ->
-                Info(Kind.READY, inside, inside.length())
-            inside.isFile -> Info(
+                return Info(Kind.READY, inside, inside.length())
+            inside.isFile -> return Info(
                 Kind.BROKEN, inside, 0,
                 "el archivo comprimido ${inside.name} está vacío: parece una " +
                     "preparación cortada",
             )
-            else -> NONE
         }
+        // Contenedor verificado NXZR (el método vigente): pedir
+        // --romfs-kvpk hoy produce este contenedor, no romfs.kvpk
+        // (porter/phone_port.py container_wanted). Sin reconocerlo, una
+        // preparación buena terminaba con «No se pudo preparar el
+        // contenedor» y no auto-lanzaba (FighterZ, 2026-12-14), aunque
+        // el paquete estaba entero. La verdad del paquete: el campo
+        // romfs_container del manifiesto (árbol + bytes guardados) o,
+        // sin manifiesto legible, DM_ROMFS_ZSTD=1 con DM_ROMFS
+        // apuntando a un árbol presente. Declarado pero ausente = roto.
+        val man = runCatching {
+            File(pack, "nx2a-data.json").takeIf { it.isFile }?.readText()
+        }.getOrNull()
+        val treePath = man?.let {
+            Regex("\"romfs_container\"\\s*:\\s*\\{[^}]*\"tree\"\\s*:\\s*\"([^\"]+)\"")
+                .find(it)?.groupValues?.get(1)
+        }
+        val stored = man?.let {
+            Regex("\"romfs_container\"\\s*:\\s*\\{[^}]*\"bytes\"\\s*:\\s*(\\d+)")
+                .find(it)?.groupValues?.get(1)?.toLongOrNull()
+        } ?: 0L
+        val envTree = if (MountLaunchGuard.envValue(pack, "DM_ROMFS_ZSTD") == "1") {
+            MountLaunchGuard.envValue(pack, "DM_ROMFS")
+        } else {
+            null
+        }
+        val declaredTree = treePath ?: envTree
+        if (declaredTree != null) {
+            val tree = resolve(pack, declaredTree)
+            return if (tree.isDirectory) {
+                Info(Kind.READY, tree, stored)
+            } else {
+                Info(
+                    Kind.BROKEN, tree, 0,
+                    "el paquete declara su contenedor verificado en " +
+                        "${tree.absolutePath} y ese árbol ya no está",
+                )
+            }
+        }
+        return NONE
     }
 
     /** Una ruta del env/manifiesto: absoluta tal cual, relativa contra el paquete. */

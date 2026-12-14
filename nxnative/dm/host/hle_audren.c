@@ -334,6 +334,19 @@ static int capture(const uint8_t *cl, size_t len, int16_t *dst) {
 }
 // Render one frame (generate commands + CPU processing); dst = output (stereo int16, *nout samples). The two callers (render thread, catch-up) are serialized by a host lock: they share one command buffer
 static pthread_mutex_t g_render_mu = PTHREAD_MUTEX_INITIALIZER;
+// Update-vs-render serialization for the nn::os::MutexType SDKs (4.x and older): a host recursive mutex instead of
+// the guest lock word. FighterZ (SDK 4.5.0) still aborted in the first render with the guest lock held through
+// Process + capture (2026-12-14, render #1 log present, Break after the DeviceSink capture): the detected lock
+// offset (+0x1d0, read off the Update prologue) is not a lock this SDK's UnlockMutex accepts, or the word is
+// shared with another field. The host mutex gives the same exclusion (h_ars_Update holds it across the SDK
+// Update, render_once across generate + Process + capture) without writing guest memory; recursive because the
+// SDK Update may reach the render hook on the same thread (catch-up).
+static pthread_mutex_t g_update_mu;
+static pthread_once_t g_update_mu_once = PTHREAD_ONCE_INIT;
+static void update_mu_init(void) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); pthread_mutex_init(&g_update_mu, &a); pthread_mutexattr_destroy(&a); }
+static int g_os_mutex;   // the SDK's update lock is nn::os::MutexType: serialize on the host, never touch the guest word
+static void update_lock_host(void) { pthread_once(&g_update_mu_once, update_mu_init); pthread_mutex_lock(&g_update_mu); }
+static void update_unlock_host(void) { pthread_mutex_unlock(&g_update_mu); }
 static _Atomic uint64_t g_updates, g_renders, g_catchups;
 // SDK 20's AudioRenderSystem (The Legend of Zelda: Breath of the Wild 1.9.0) has another layout: the member functions for mode / device / command buffer are inlined (sdk+0x22a70c ExecuteAudioRendererRendering:
 //   +0x48 rendering device and +0x4c execution mode, both must be 1; +0xf8 / +0x100 command buffer start / length), GenerateCommand takes a Span<std::byte> and returns a Span (x0 start, x1 length: the generated command list),
@@ -386,7 +399,7 @@ static Result render_once(uint8_t *sys, int16_t *dst, int *nout) {
         mu_off = gen20 ? 0x2d0 : 0x1f0; g_sink_id = gen20 ? 0x14 : 0x13;
         int os_mutex = 0;
         // SdkMutexType is looked up only when the SDK uses it: SDK 3.5.1 has none (OCTOPATH TRAVELER: LockMutex at +0x1f8)
-        if (!gen20 && update_lock(&mu_off, &os_mutex) && os_mutex) { lock = gsym("_ZN2nn2os9LockMutexEPNS0_9MutexTypeE"); unlock = gsym("_ZN2nn2os11UnlockMutexEPNS0_9MutexTypeE"); }
+        if (!gen20 && update_lock(&mu_off, &os_mutex) && os_mutex) { g_os_mutex = 1; lock = unlock = NULL; }   // host mutex below, guest word untouched
         else { lock = gsym("_ZN2nn2os12SdkMutexType4LockEv"); unlock = gsym("_ZN2nn2os12SdkMutexType6UnlockEv"); }
         LOG("audren: AudioRenderSystem in the SDK %s layout (update lock %s at +%#zx)", gen20 ? "20" : "16", os_mutex ? "nn::os::MutexType" : "SdkMutexType", mu_off);
         tmax = gsym("_ZN2nn5audio3dsp20CommandListProcessor17SetProcessTimeMaxEj"); setup = gsym("_ZN2nn5audio3dsp20CommandListProcessor5SetupEPKvm");
@@ -402,7 +415,7 @@ static Result render_once(uint8_t *sys, int16_t *dst, int *nout) {
     // SDK 4.5.0: Break in the first render, the same millisecond the render thread started and the game was already updating). Holding mu_off through
     // Process + capture serializes render against Update; neither calls back into Update, so it cannot deadlock, and a frame is at most a few ms.
     uint8_t *cl; size_t n;
-    lock(sys + mu_off);
+    if (g_os_mutex) update_lock_host(); else lock(sys + mu_off);
     if (gen20) { span_t sp = gen20(sys, *(uint8_t **)(sys + 0xf8), *(size_t *)(sys + 0x100)); cl = sp.p; n = sp.n; }
     else { cl = cbuf(sys); n = gen(sys, cl, cbsz(sys)); }
     uint64_t rn = atomic_fetch_add(&g_renders, 1) + 1;
@@ -410,7 +423,7 @@ static Result render_once(uint8_t *sys, int16_t *dst, int *nout) {
     uint64_t proc[16] __attribute__((aligned(16))) = {0};   // CommandListProcessor (0x58 bytes; 0x60 in SDK 21, whose Process reads +0x58)
     tmax(proc, 0xffffffffu); setup(proc, cl, n); process(proc);
     if (dst) *nout = capture(cl, n, dst);
-    unlock(sys + mu_off);
+    if (g_os_mutex) update_unlock_host(); else unlock(sys + mu_off);
     // render time per frame (budget: 5 ms per frame): mean / max every 2000 frames
     static uint64_t sum, mx, cnt; uint64_t d = now_ns() - t0; sum += d; if (d > mx) mx = d;
     if (++cnt == 2000) { LOG("audren: render time mean %.2f ms / max %.2f ms (5 ms budget per frame, last 2000 frames); catch-up renders so far %llu", sum / 2000 / 1e6, mx / 1e6, (unsigned long long)atomic_load(&g_catchups)); sum = mx = cnt = 0; }
@@ -470,7 +483,12 @@ HLE_FORCE("_ZN2nn5audio6server17AudioRenderSystem6UpdateEPvmS3_mPKvm", "renderer
         pthread_mutex_unlock(&g_order_mu);
     }
     if (tr && u < 200) LOG("audren update #%llu t=%.3f ms, %llu frames rendered since the last update", (unsigned long long)u, now_ns() / 1e6, (unsigned long long)(atomic_load(&g_renders) - (last_r == ~0ull ? 0 : last_r)));
+    // On the nn::os::MutexType SDKs the render side serializes on the host mutex (render_once), so the SDK
+    // Update itself must hold it too, or an Update could still land mid-Process. Recursive: a catch-up render
+    // reached from inside the SDK Update on this thread re-enters instead of deadlocking.
+    if (g_os_mutex) update_lock_host();
     Result res = orig(sys, o, on, p, pn, in, inn);
+    if (g_os_mutex) update_unlock_host();
     last_r = atomic_load(&g_renders);
     return res;
 }

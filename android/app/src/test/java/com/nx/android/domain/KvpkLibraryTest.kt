@@ -96,6 +96,38 @@ class KvpkLibraryTest {
     }
 
     @Test
+    fun `a verified NXZR container pack is ready, not a failed preparation`() {
+        // FighterZ 2026-12-14: pedir contenedor produce NXZR, no
+        // romfs.kvpk; sin reconocerlo la UI decía «No se pudo preparar
+        // el contenedor» sobre un paquete entero.
+        val pack = tmp.newFolder()
+        val tree = File(tmp.newFolder("work"), "romfs_nxzr/v0")
+        tree.mkdirs()
+        File(pack, "env.txt").writeText(
+            "DM_ROMFS=${tree.absolutePath}\nDM_ROMFS_ZSTD=1\n"
+        )
+        File(pack, "nx2a-data.json").writeText(
+            "{\"romfs_container\": {\"tree\": \"${tree.absolutePath}\", " +
+                "\"bytes\": 1234567}}"
+        )
+        val info = KvpkLibrary.detect(pack)
+        assertTrue(info.ready)
+        assertTrue(info.compressed)
+        assertEquals(1234567L, info.bytes)
+    }
+
+    @Test
+    fun `a declared NXZR container whose tree is gone is broken`() {
+        val pack = tmp.newFolder()
+        File(pack, "env.txt").writeText(
+            "DM_ROMFS=${File(tmp.root, "gone").absolutePath}\nDM_ROMFS_ZSTD=1\n"
+        )
+        val info = KvpkLibrary.detect(pack)
+        assertEquals(KvpkLibrary.Kind.BROKEN, info.kind)
+        assertTrue(info.reason!!.contains("ya no está"))
+    }
+
+    @Test
     fun `the guard plays direct without a known failure`() {
         val info = KvpkLibrary.detect(packWithKvpk())
         assertEquals(
