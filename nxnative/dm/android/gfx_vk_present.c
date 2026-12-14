@@ -544,6 +544,7 @@ static int swap_make(void) {
     // leaves its backbuffer alpha at 0 (UE4 titles such as FighterZ) would vanish into black while the overlay, which
     // writes its own alpha, stayed visible. OPAQUE on every platform; INHERIT only where OPAQUE is not offered.
     const VkCompositeAlphaFlagBitsKHR calpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    VKLOG("swapchain composite alpha: supported %#x, chosen %s", caps.supportedCompositeAlpha, calpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ? "OPAQUE" : "INHERIT (OPAQUE not offered)");
     VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, NULL, 0, g_surf, n, g_sfmt, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, g_next, 1,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, g_pre,
         calpha, VK_PRESENT_MODE_FIFO_KHR, 1, VK_NULL_HANDLE};
@@ -583,7 +584,7 @@ static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImage
 enum { SP_DISC = OV_N, SP_BLACK, SP_WHITE, SP_ACCENT, SP_GREEN, SP_AMBER, SP_RED, SP_GREY, SP_N };   // (black, white, accent: solid blocks, the dimming and the layout editor's frames; green, amber, red, grey: the frame-time graph's bars and target line)
 #define OV_FPS_CHARS "0123456789 FPS-CBATOURNIQM.DELGVY渲染显示提交"   // (the temperature rows: "SOC 52C", "BAT 38C"; the driver row: "TURNIP 27.0.0", "QCOM 512.676.53", "NVIDIA ...", "ID 1AB2 ...")
 static struct { VkImage img; VkDeviceMemory mem; VkImageView view; VkSampler samp; VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkDescriptorPool pool; VkDescriptorSet set;
-                VkPipeline pipe; VkFormat pfmt; uint32_t w, h, sh, pw, ph, gh, gs, gl, cpr, pad; int fk; VkBuffer up; VkDeviceMemory upm; uint8_t *px, *map; uint64_t panel; int uploaded, lay, cver, banner; float sp[SP_N][4];
+                VkPipeline pipe, pipe_alpha; VkFormat pfmt; uint32_t w, h, sh, pw, ph, gh, gs, gl, cpr, pad; int fk; VkBuffer up; VkDeviceMemory upm; uint8_t *px, *map; uint64_t panel; int uploaded, lay, cver, banner; float sp[SP_N][4];
                 VkRenderPass rp; VkFramebuffer fb[8]; VkImageView fbview[8]; VkExtent2D fbext[8]; } g_ov;
 static struct { const ov_theme *t; VkImage img; VkDeviceMemory mem; VkImageView view; VkDescriptorSet set; VkBuffer up; VkDeviceMemory upm; uint32_t upk; int ready; } g_tt[2];   // per layout
 // Without dynamic rendering (a Vulkan 1.1 / 1.2 device, V.has_dynrender) the overlay draws in a render pass object over the swapchain image: one pass for the swapchain's
@@ -1269,6 +1270,12 @@ static void ov_frame(VkCommandBuffer cb, int sp, const float b[4], float t, floa
     float x0 = b[0] - b[2] - t, x1 = b[0] + b[2] + t, y0 = b[1] - b[3] - t, y1 = b[1] + b[3] + t;
     ov_block(cb, sp, x0, y0, x1, y0 + t, alpha); ov_block(cb, sp, x0, y1 - t, x1, y1, alpha); ov_block(cb, sp, x0, y0 + t, x0 + t, y1 - t, alpha); ov_block(cb, sp, x1 - t, y0 + t, x1, y1 - t, alpha);
 }
+static void ov_force_alpha(VkCommandBuffer cb) {   // inside the overlay rendering scope, before ov_render; overlay pipeline bound by the caller
+    if (!g_ov.pipe_alpha) return;
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe_alpha);
+    ov_block(cb, SP_WHITE, 0, 0, (float)g_sext.width, (float)g_sext.height, 1);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
+}
 static void ov_render(VkCommandBuffer cb, int mode, int menu, int fps) {
     float W = (float)g_sext.width, H = (float)g_sext.height, op = dm_overlay_opacity();
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); int64_t now = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
@@ -1409,6 +1416,12 @@ static int overlay_ready(VkCommandBuffer cb, uint32_t k, int menu) {   // k: thi
         if (!V.has_dynrender && !orp) { vkDestroyShaderModule(V.dev, vm, NULL); vkDestroyShaderModule(V.dev, fm, NULL); return 0; }
         VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, orp ? NULL : &rci, 0, 2, ss, &vi, &ia, NULL, &vs, &rs, &ms, NULL, &cbs, &dy, g_ov.layout, orp};
         VkResult r = vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &g_ov.pipe);
+        // The same overlay draw with only the alpha channel written and no blending: a full-screen white block through it
+        // forces the presented image's alpha to 1 whatever the game left in its backbuffer and whatever the WSI does with
+        // compositeAlpha (Turnip's Android WSI may ignore OPAQUE). RGB is untouched. Wonder's alpha is already 1: no change.
+        if (!r) { ba.blendEnable = 0; ba.colorWriteMask = VK_COLOR_COMPONENT_A_BIT;
+                  if (g_ov.pipe_alpha) { vkDestroyPipeline(V.dev, g_ov.pipe_alpha, NULL); g_ov.pipe_alpha = VK_NULL_HANDLE; }
+                  if (vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &g_ov.pipe_alpha)) g_ov.pipe_alpha = VK_NULL_HANDLE; }
         vk_pipeline_cache_changed();
         vkDestroyShaderModule(V.dev, vm, NULL); vkDestroyShaderModule(V.dev, fm, NULL);
         if (r) { VKRED_ONCE(92, "overlay pipeline failed: %d", r); return 0; }
@@ -1870,7 +1883,7 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
         if (ovon) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
-            ov_render(cb, ovm, menu, fps);
+            ov_force_alpha(cb); ov_render(cb, ovm, menu, fps);
         }
         if (ui && dmui_frame) dmui_frame(cb, (float)g_sext.width, (float)g_sext.height);   // the shared menu, in this scope, after the picture
         vkCmdEndRendering(cb);
@@ -1899,7 +1912,7 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
             VkViewport vp = {0, 0, (float)g_sext.width, (float)g_sext.height, 0, 1}; VkRect2D sc = {{0, 0}, g_sext};
             vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &sc);
-            ov_render(cb, ovm, menu, fps);
+            ov_force_alpha(cb); ov_render(cb, ovm, menu, fps);
             if (ui && dmui_frame) dmui_frame(cb, (float)g_sext.width, (float)g_sext.height);   // the shared menu (both rendering forms: dynamic here or the render pass above)
             if (V.has_dynrender) vkCmdEndRendering(cb); else vkCmdEndRenderPass(cb);
         }
@@ -1989,6 +2002,33 @@ static void shot(vkimg_t *im, uint64_t n) {
     for (uint32_t y = 0; y < h; y++) { const uint8_t *s = p + (size_t)y * w * 4; for (uint32_t x = 0; x < w; x++) { row[3 * x] = s[4 * x + (bgra ? 2 : 0)]; row[3 * x + 1] = s[4 * x + 1]; row[3 * x + 2] = s[4 * x + (bgra ? 0 : 2)]; } fwrite(row, 1, (size_t)w * 3, f); }
     free(row); fclose(f);
     VKLOG("frame %llu written to %s (%ux%u)", (unsigned long long)n, path, w, h);
+}
+// Frame probe: at a few presents, read the game's window texture back and log what is actually in it -- non-black
+// share, brightest channel, alpha range, centre pixel. This is the number that says whether the picture arrives
+// black already drawn (the loss is upstream: render targets / copies) or arrives with colour (the loss is in the
+// present itself). Same readback path as shot(); a handful of presents per run, never in the steady state.
+static void probe_frame(vkimg_t *im, uint64_t n) {
+    if (!im || im->layout != VK_IMAGE_LAYOUT_GENERAL || im->samples != 1) return;
+    void mtl_sub_begin(void); uint64_t mtl_sub_commit(void); int mtl_wait(uint64_t, uint64_t);
+    uint32_t w = im->w, h = im->h; VkBuffer sb; VkDeviceSize so;
+    mtl_sub_begin();
+    uint8_t *p = vk_scratch((VkDeviceSize)w * h * 4, 16, &sb, &so);
+    if (!p) return;
+    VkCommandBuffer cb = vk_cmd(); vk_img_barrier_all(cb);
+    VkBufferImageCopy c = {so, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
+    vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, sb, 1, &c);
+    mtl_wait(mtl_sub_commit(), ~0ull);
+    int bgra = im->fmt == VK_FORMAT_B8G8R8A8_UNORM || im->fmt == VK_FORMAT_B8G8R8A8_SRGB;
+    uint64_t total = (uint64_t)w * h, nonblack = 0, asum = 0; int mx = 0, amin = 255, amax = 0;
+    for (uint64_t i = 0; i < total; i++) { const uint8_t *px = p + 4 * i;
+        int r = px[bgra ? 2 : 0], g = px[1], b = px[bgra ? 0 : 2], a = px[3];
+        if (r > 8 || g > 8 || b > 8) nonblack++;
+        int m = r > g ? (r > b ? r : b) : (g > b ? g : b); if (m > mx) mx = m;
+        if (a < amin) amin = a; if (a > amax) amax = a; asum += (uint64_t)a; }
+    const uint8_t *cen = p + 4 * ((size_t)(h / 2) * w + w / 2);
+    VKLOG("frame probe %llu: window texture %ux%u format %d, non-black %.1f%%, brightest %d, alpha min %d max %d mean %.0f, centre rgba %d %d %d %d",
+          (unsigned long long)n, w, h, im->fmt, total ? 100.0 * (double)nonblack / (double)total : 0, mx, amin, amax,
+          total ? (double)asum / (double)total : 0, cen[bgra ? 2 : 0], cen[1], cen[bgra ? 0 : 2], cen[3]);
 }
 static pthread_mutex_t g_present_mu = PTHREAD_MUTEX_INITIALIZER;   // the swapchain against the window going away (vk_window_lost, on the main thread)
 void vk_window_lost(void) { pthread_mutex_lock(&g_present_mu); swap_destroy(); g_win = NULL; dm_perf_framegen_rate(0); pthread_mutex_unlock(&g_present_mu); }
@@ -2283,6 +2323,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     shown++; atomic_fetch_add(&g_fps_frames, 1); fg_note();
     { void dm_run_frame(void) __attribute__((weak)); if (dm_run_frame) dm_run_frame(); }   // Fase 0 telemetry: one presented frame
     if (shot_wanted(n)) shot(im, n);
+    if (n == 120 || n == 300 || n == 600 || n == 1200 || n == 2400) probe_frame(im, n);
     { void vk_pass_dump_poll(uint64_t done); uint64_t vk_fence_done(void); vk_pass_dump_poll(vk_fence_done()); void vk_pass_frame(void); vk_pass_frame(); void vk_tex_sweep(void); vk_tex_sweep(); }
     if (n % 1800 == 0) {   // every ~30 s: the pipeline cache to disk on a thread of its own (an Android app can be killed without any exit path)
         void vk_pipeline_cache_save(void); pthread_t th; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
