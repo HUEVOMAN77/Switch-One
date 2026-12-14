@@ -90,3 +90,42 @@ los 149 capturados en corrida). Si algo se corta a mitad, la siguiente
 repreparación retoma del checkpoint y solo traduce lo que falta. El juego
 queda listo solo al 100 %; si no llega, lo dice en español y no se marca
 listo.
+
+## Corrección 2026-12-13 noche: el crecimiento no escaló, y el checkpoint se destruía
+
+Registro `Mhhusic_0_swbb.zip`: repreparación de más de 1 hora, congelada y cerrada por el
+sistema, **sin `android_shaders.log`** — solo stage logs hasta `shader_split` (52.638 shaders).
+Memoria del registro: 3.954 MB disponibles de 7.349 MB. Dos causas en el código, no en el
+teléfono:
+
+1. **El checkpoint se borraba antes de traducir.** La carpeta se llamaba
+   `checkpoint-<clave de entradas>` y la clave incluye el código del exportador: cada
+   actualización de la app cambiaba la clave y la preparación borraba sincrónicamente la
+   carpeta vieja — hasta ~146.000 archivos chicos (52.682 entradas × 3) en la flash del
+   teléfono, sin progreso ni log todavía — y empezaba de cero. Por eso no hay
+   `android_shaders.log`: la etapa ni llegó al traductor. Ahora la carpeta es una sola y
+   estable por juego (el stem de cada entrada ya hashea el job completo, así que una entrada
+   inválida simplemente no se restaura), la carpeta vieja `checkpoint-<clave>` se **adopta**
+   por renombre — lo que Edward ya pagó sigue contando — y todo borrado de checkpoint se
+   renombra al instante y se elimina en un proceso desacoplado, nunca en el camino de la
+   preparación.
+2. **Crecer workers overshootó.** La comprobación de crecimiento leía la memoria libre con
+   los workers entre lotes y la comparaba con el pico de un hijo ya terminado: seguía
+   agregando procesos .NET hasta ocho, contendiendo por 4 núcleos grandes + 4 chicos, swap y
+   calor. Resultado medido: más lento que los 4 fijos que terminaron en 39 min esa tarde, y
+   cierre del sistema. El plan ahora es el conteo probado que la memoria libre paga al
+   empezar (5 con los 3.954 MB del registro), **fijo**, que solo baja si un lote muere.
+
+Además, el scheduler ya no se frena a sí mismo: guardar el checkpoint era serial en el hilo
+que repone workers (hashear y enlazar 256 salidas, dos veces con la carpeta compartida)
+mientras los workers esperaban; ahora lo hace un pool lateral, solo carpeta local (la
+compartida es de solo lectura aquí; el bundle terminado ya viaja por la caché compartida de
+bundles), la restauración es paralela, el stem y la huella salen de una sola lectura del
+código, los escaneos finales (inputs enteros, inputs de fragmento: 26k + 26k módulos) van en
+hijos fork acotados a 4, y el log de cada etapa se vacía línea a línea para que un cierre
+deje el progreso alcanzado en el registro compartido.
+
+Expectativa honesta con los números medidos: a 5,6 shaders/s por worker, 5 workers son
+~28/s y 52.682 shaders ≈ 31 min de traducción desde cero, menos lo que el checkpoint
+adoptado ya tenga. No es una promesa de 15 min: traducir 52 mil shaders por adelantado en
+este teléfono cuesta eso; el tiempo que muestra la UI es el medido en vivo.

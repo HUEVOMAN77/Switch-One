@@ -117,21 +117,40 @@ class Checkpoint(unittest.TestCase):
 
 
 class PorterSide(unittest.TestCase):
-    def test_the_checkpoint_folder_is_keyed_on_the_inputs(self):
-        d = Path('/build/shader')
-        self.assertEqual(shader_checkpoint(d, 'a' * 64), d / 'checkpoint-aaaaaaaaaaaaaaaa')
-        self.assertNotEqual(shader_checkpoint(d, 'a' * 64), shader_checkpoint(d, 'b' * 64))
+    def test_the_checkpoint_folder_is_stable_whatever_the_input_key(self):
+        # Keying the folder on the input key made every app update prune the old folder first:
+        # up to ~146,000 small files deleted synchronously before translation started (Ori,
+        # 2026-12-13 night: over an hour, frozen, out, no android_shaders.log). The entry stem
+        # already hashes the job, so one stable folder is safe and the paid-for entries survive.
+        d = Path(tempfile.mkdtemp(prefix='nx2a_test_stable_'))
+        try:
+            self.assertEqual(shader_checkpoint(d, 'a' * 64), d / 'checkpoint')
+            self.assertEqual(shader_checkpoint(d, 'b' * 64), d / 'checkpoint')
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
-    def test_stale_checkpoints_are_pruned_and_the_kept_one_survives(self):
+    def test_a_legacy_checkpoint_folder_is_adopted_not_deleted(self):
+        d = Path(tempfile.mkdtemp(prefix='nx2a_test_adopt_'))
+        try:
+            legacy = d / 'checkpoint-0123456789abcdef'; legacy.mkdir()
+            (legacy / 'entry.ok').write_text('hashes', encoding='utf-8')
+            older = d / 'checkpoint-fedcba9876543210'; older.mkdir()
+            got = shader_checkpoint(d, 'c' * 64)
+            self.assertEqual(got, d / 'checkpoint')
+            self.assertEqual((got / 'entry.ok').read_text(encoding='utf-8'), 'hashes')
+            self.assertFalse(older.exists())   # retired to the background trash, not kept in the way
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_pruning_never_deletes_synchronously_in_the_preparation_path(self):
         d = Path(tempfile.mkdtemp(prefix='nx2a_test_prune_'))
         try:
-            keep = shader_checkpoint(d, 'a' * 64); keep.mkdir()
-            stale = shader_checkpoint(d, 'b' * 64); stale.mkdir()
+            keep = shader_checkpoint(d); keep.mkdir()
             (d / 'pkg').mkdir()
             prune_shader_checkpoints(d, keep=keep)
-            self.assertTrue(keep.is_dir()); self.assertFalse(stale.exists()); self.assertTrue((d / 'pkg').is_dir())
+            self.assertTrue(keep.is_dir()); self.assertTrue((d / 'pkg').is_dir())
             prune_shader_checkpoints(d)   # a finished bundle needs no checkpoint
-            self.assertFalse(keep.exists())
+            self.assertFalse(keep.exists())   # renamed aside at once; deletion runs detached
         finally:
             shutil.rmtree(d, ignore_errors=True)
 

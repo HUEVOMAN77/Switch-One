@@ -327,7 +327,10 @@ def run(cmd, log, env=None, cwd=None, on_line=None):
     try:
         with open(log, 'w') as f:
             for line in p.stdout:
-                f.write(line); tail.append(line)
+                # Flush per line: a stage the system kills (Ori's shader preparation, over an
+                # hour then out) must leave its log with the progress it reached, not an empty
+                # or missing file the shared log cannot show.
+                f.write(line); f.flush(); tail.append(line)
                 if line.startswith('[RED] '): reds.append(line.rstrip('\n'))
                 if on_line:
                     try: on_line(line.rstrip('\n'))

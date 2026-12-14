@@ -38,22 +38,68 @@ def shader_progress(line):
     return step, done, total, note
 
 
-def shader_checkpoint(shader_dir, key):
-    """The shader translation's checkpoint folder for one bundle input key: deterministic, so a retry after the
-    system killed the app (Ori: 52,638 shaders, the phone's screen restarting at ~50%) resumes where it stopped
-    instead of retranslating from zero, and a changed input key gets a fresh folder (the old one is pruned)"""
-    return Path(shader_dir) / f'checkpoint-{key[:16]}'
+def shader_checkpoint(shader_dir, key=None):
+    """The shader translation's checkpoint folder: one stable folder per game, whatever the bundle's
+    input key. An entry's stem already hashes the whole job and the code area
+    (shader_products.checkpoint_stem), so an entry a changed input invalidates is simply not
+    restored -- it never needed a new folder. Keying the folder on the input key (the old
+    checkpoint-<key>) meant every app update that touched the export's sources pruned the old
+    folder first: for Ori that is up to ~146,000 small files deleted synchronously before
+    translation even started, on the phone's flash, with no progress and no log yet (2026-12-13
+    night: over an hour, frozen, out, and the shared log had no android_shaders.log because the
+    stage had not reached the translator). A legacy checkpoint-<key> folder is adopted by rename
+    -- the entries Edward already paid for keep counting -- and any other legacy folder goes to
+    the background trash, never a synchronous delete in the preparation's path"""
+    shader_dir = Path(shader_dir)
+    stable = shader_dir / 'checkpoint'
+    try:
+        legacy = sorted(shader_dir.glob('checkpoint-*'))
+    except OSError:
+        legacy = []
+    if not stable.exists() and legacy:
+        # Adopt the legacy folder with the most finished entries: that is the run that got furthest.
+        def entries(d):
+            try: return sum(1 for _ in d.glob('*.ok'))
+            except OSError: return 0
+        best = max(legacy, key=entries)
+        try:
+            best.rename(stable)
+            legacy.remove(best)
+        except OSError:
+            pass
+    for d in legacy:
+        _trash_checkpoint(d)
+    return stable
+
+
+def _trash_checkpoint(folder):
+    """Move a checkpoint folder aside and delete it in a detached process: deleting ~146,000
+    small files is minutes of flash work that must never sit in the preparation's path or freeze
+    the phone at the end of a successful one. The rename is instant; the deletion is best effort
+    and survives this process where the system lets it"""
+    folder = Path(folder)
+    if not folder.exists(): return
+    trash = folder.with_name(f'.checkpoint-trash-{int(time.time() * 1000)}')
+    try:
+        folder.rename(trash)
+    except OSError:
+        return
+    try:
+        subprocess.Popen([sys.executable, '-c',
+                          'import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)', str(trash)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass   # left as trash: the next preparation renames nothing over it, and space is reclaimed later
 
 
 def prune_shader_checkpoints(shader_dir, keep=None):
-    """Remove checkpoint folders that are not `keep`: a stale key's entries can never be reused, and a finished
-    bundle needs no checkpoint at all. Best effort -- a folder that will not go is left, never fatal"""
-    try: folders = list(Path(shader_dir).glob('checkpoint-*'))
+    """Retire checkpoint folders that are not `keep` (a finished bundle needs none): renamed to
+    the background trash, never deleted synchronously -- see _trash_checkpoint. Best effort"""
+    try: folders = list(Path(shader_dir).glob('checkpoint*'))
     except OSError: return
     for d in folders:
         if keep is not None and d == Path(keep): continue
-        try: nsp.rmtree(d)
-        except OSError: pass
+        if d.is_dir(): _trash_checkpoint(d)
 
 
 def shader_death_reason(error):
@@ -1871,17 +1917,20 @@ class PhonePort(pipeline.Port):
             elif m := re.match(r'(translating|compressing) (\d+) shaders', s): PROG.set(step=f'{m.group(1)} {int(m.group(2)):,} shaders')   # compressing: the bundle's SPIR-V (dmsv.py)
             elif s.startswith('[RED] '): say(s)
         workers, avail = self.translation_workers()   # read again: the split in front may have taken some memory
-        # The speed plan (porter/memory.py plan): start at the proven worker count, grow toward
-        # one per core while the measured translator peak and the free memory allow, batch sized
-        # by the memory per worker. --jobs still caps the ceiling.
+        # The speed plan (porter/memory.py plan): the proven worker count the free memory affords,
+        # fixed for the whole stage -- growing toward one per core overshot on the Nova 10 (the
+        # growth check read free memory while workers were between batches and a peak measured on
+        # a finished child, then eight .NET processes contended for 4 big + 4 little cores, swap
+        # and heat: slower than four, and the system closed it). --jobs still caps the ceiling.
         start, cap, batch = memory.plan(avail, os.cpu_count() or 8, forced=self.o.low_mem)
         if self.o.jobs > 0: cap = min(cap, self.o.jobs); start = min(start, cap)
         free = 'the device reports no memory' if avail is None else f'{avail:.0f} MB free'
-        say(f'shader translation: {start} worker(s), up to {cap} as memory allows, batches of {batch} '
+        say(f'shader translation: {start} worker(s), batches of {batch} '
             f'({memory.basis(avail, self.o.low_mem)}; {free})')
-        # The checkpoint: keyed on the bundle's inputs, so a system kill loses only the batches in flight and a
-        # retry resumes; a changed key starts fresh and the stale folder goes. The bundle itself is still only
-        # swapped in whole below -- a kill never marks a half bundle ready.
+        # The checkpoint: one stable folder, entries keyed by their job's stem, so a system kill
+        # loses only the batches in flight, a retry resumes, and an app update never throws the
+        # paid-for entries away. The bundle itself is still only swapped in whole below -- a kill
+        # never marks a half bundle ready.
         checkpoint = shader_checkpoint(self.work / 'shader', key)
         prune_shader_checkpoints(self.work / 'shader', keep=checkpoint)
         resumed = len(list(checkpoint.glob('*.ok'))) if checkpoint.is_dir() else 0

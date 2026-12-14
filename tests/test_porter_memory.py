@@ -134,29 +134,31 @@ class TranslationWorkersTest(unittest.TestCase):
         self.assertEqual((8, None), self.workers(None))
 
 
-if __name__ == '__main__':
-    unittest.main()
 
 
 class PlanTest(unittest.TestCase):
-    """The speed plan: start proven, grow to one per core as measured memory allows, batch by memory"""
+    """The speed plan: the proven fixed count the free memory affords, never grown. Growing
+    toward one per core overshot on Edward's Nova 10 (2026-12-13 night: over an hour, frozen,
+    closed by the system, against 39 min finished at 4 fixed workers that afternoon)"""
 
-    def test_ori_shaped_memory_starts_at_four_and_may_grow_to_eight(self):
-        start, cap, batch = memory.plan(3400, 8)   # (3400-800)//600 = 4, as Edward's run
-        self.assertEqual((start, cap), (4, 8))
-        self.assertEqual(batch, 256)
+    def test_ori_shaped_memory_is_four_fixed_workers(self):
+        self.assertEqual(memory.plan(3400, 8), (4, 4, 256))   # (3400-800)//600 = 4, as Edward's finished run
 
-    def test_room_to_spare_takes_bigger_batches(self):
-        self.assertEqual(memory.plan(8192, 8), (8, 8, 512))
+    def test_edwards_latest_log_is_five_fixed_workers(self):
+        self.assertEqual(memory.plan(3954, 8), (5, 5, 256))   # his 2026-12-13 night device log
 
-    def test_tight_memory_takes_smaller_batches_so_more_workers_fit(self):
-        start, cap, batch = memory.plan(1600, 8)
-        self.assertEqual(batch, 128)
-        self.assertEqual(cap, 8)
+    def test_room_to_spare_still_caps_at_one_per_core_and_the_proven_batch(self):
+        self.assertEqual(memory.plan(8192, 8), (8, 8, 256))
+
+    def test_tight_memory_runs_fewer_workers_not_smaller_batches(self):
+        self.assertEqual(memory.plan(1600, 8), (1, 1, 256))
 
     def test_the_low_memory_mode_keeps_its_ceiling(self):
-        start, cap, batch = memory.plan(8192, 8, forced=True)
-        self.assertEqual((start, cap), (2, 2))
+        self.assertEqual(memory.plan(8192, 8, forced=True), (2, 2, 256))
 
     def test_no_room_is_still_no_room(self):
         self.assertEqual(memory.plan(900, 8)[0], 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

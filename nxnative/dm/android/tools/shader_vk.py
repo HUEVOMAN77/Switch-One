@@ -34,8 +34,8 @@ ap.add_argument('--spirv-tools', help="the folder of spirv-dis, spirv-as and spi
 ap.add_argument('--checkpoint', help='a folder keeping each finished batch\'s outputs, so a killed run resumes where it stopped (one folder per set of inputs)')
 ap.add_argument('--shared-checkpoint', help='a checkpoint folder shared between games (one per translator build): a shader another game already translated under the same job is reused, and this run\'s outputs are left there for the next game')
 ap.add_argument('--batch', type=int, default=shader_products.BATCH_SHADERS, help='shaders per translation process (the porter sizes it from the free memory; bounded)')
-ap.add_argument('--initial-jobs', type=int, default=0, help='translation processes to start with; the run grows toward --jobs while the measured memory says another fits (0: start at --jobs)')
-ap.add_argument('--reserve-mb', type=int, default=800, help='MB of free memory kept in reserve when growing the concurrency')
+ap.add_argument('--initial-jobs', type=int, default=0, help='translation processes, fixed for the whole stage (0: --jobs); never grown, shrunk only if a batch dies')
+ap.add_argument('--reserve-mb', type=int, default=800, help='kept for compatibility; the worker count is fixed by --initial-jobs')
 a = ap.parse_args()
 
 GAME = dmsh_chain.load_game()
@@ -456,6 +456,29 @@ def final_map(items, J, w, patches=None, tools=''):
     _final_init(w, patches, tools)
     return fork_map(_final_one, items, J)
 
+_SCAN_W = None
+_SCAN_KIND = ''
+
+def _scan_one(item):
+    """One shader of a whole-set scan (integer inputs, fragment inputs) in a forked child:
+    reading and decoding every vertex/fragment module in series is minutes of one core on a
+    phone for a game like Ori (26k + 26k modules). Returns (key, value, error)"""
+    k, stage = item
+    try:
+        product = shader_products.output(_SCAN_W, k, stage)
+        if product is None: return k, None, None
+        if _SCAN_KIND == 'int': return k, int_inputs(product[0]), None
+        return k, spirv_bindings(product[0])[2][1][0], None
+    except Exception as e:
+        return k, None, str(e)
+
+def scan_map(kind, items, w):
+    global _SCAN_W, _SCAN_KIND
+    _SCAN_W, _SCAN_KIND = w, kind
+    if len(items) <= 1 or not hasattr(os, 'fork'):
+        return [_scan_one(it) for it in items]
+    return fork_map(_scan_one, items, 4)
+
 def main():
     # The progress lines are at most this many seconds apart: a translation of minutes is not a silence, a log of thousands of lines is no help either. The last one of a pass always goes out.
     BEAT = 3.0
@@ -473,6 +496,7 @@ def main():
     cap = {k: v for k, v in captured(a.capture).items() if k not in loc}
     if cap: print(f'{len(cap)} shaders captured at run time: {" ".join(f"{k} ({st})" for k, (st, _) in sorted(cap.items()))}', flush=True)
     keys = sorted(k for k in (a.keys.split(',') if a.keys else [*loc, *cap]) if k in loc or k in cap)
+    print(f'preparing {len(keys)} shader jobs ...', flush=True)
     packs = {}
     w = tempfile.mkdtemp(prefix='shvk_', dir=os.environ.get('WORK'))
     jobs, c1s, stages = {}, {}, {}
@@ -519,9 +543,10 @@ def main():
         try:
             jp = os.path.join(w, f'job_{next_job()}.json'); Path(jp).write_text(json.dumps([jobs[k] for k in ch]), encoding='utf-8')
             # A hung translator must not freeze the preparation for good: a batch gets a generous
-            # bound (Ori's averaged ~45 s for 256 under contention) and a timeout retries smaller.
+            # bound (Ori's averaged ~45 s for 256 at the proven worker count; 128 s is generous)
+            # and a timeout retries smaller instead of holding a worker slot for minutes.
             result = subprocess.run([a.dotnet, XLATE_DLL, jp, w], capture_output=True, text=True, errors='replace',
-                                    timeout=max(90, 2 * len(ch)))
+                                    timeout=max(60, len(ch) // 2))
             shader_products.check_batch(result, len(ch))
             return [result], None, False
         except (FileNotFoundError, PermissionError) as e:
@@ -544,43 +569,40 @@ def main():
                 if e2: error = e2
             still = [k for k in missing if not valid_output(k)]
             return results, (error if still else None), died
-    def stem(k):
-        # The checkpoint entry of k's current job: a pass that changed the job (integer inputs, fetch1d, the
-        # geometry mask) hashes differently, so it never reuses the earlier pass's output for the same key
-        return shader_products.checkpoint_stem(k, jobs[k], Path(jobs[k]['code']).read_bytes())
-    def mem_available_mb():
-        try:
-            for ln in open('/proc/meminfo'):
-                if ln.startswith('MemAvailable:'): return int(ln.split()[1]) / 1024
-        except OSError: pass
-        return None
-    def child_peak_mb():
-        # The largest finished translator process so far (RUSAGE_CHILDREN's ru_maxrss is the peak
-        # of the biggest child, in KB on Linux): the measured price of one more worker, instead
-        # of the budget guess that left half the Nova 10's cores idle on Ori.
-        try:
-            import resource
-            return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
-        except Exception: return None
+    def stem_fp(k):
+        # The checkpoint stem and the dedup fingerprint of k's current job, from one read of its code
+        # area: a pass that changed the job (integer inputs, fetch1d, the geometry mask) hashes
+        # differently, so it never reuses the earlier pass's output for the same key
+        code = Path(jobs[k]['code']).read_bytes()
+        return (shader_products.checkpoint_stem(k, jobs[k], code),
+                shader_products.job_fingerprint(jobs[k], code))
     def translate(selected, step):
-        """Translate the shaders in bounded batches, starting at --initial-jobs processes and
-        growing toward --jobs while the measured peak of a translator process and the free
-        memory (re-read at every batch) say another worker fits beside the reserve; a killed
-        batch shrinks the concurrency again. Each finished batch is checkpointed (local and
-        shared) before it counts, so progress moves per batch, a system kill loses at most the
-        batches in flight, and the next run -- or the next game, through the shared folder --
-        reuses every valid entry. Identical jobs under different keys translate once.
+        """Translate the shaders in bounded batches at a fixed worker count (--initial-jobs, the
+        count the free memory affords; porter/memory.py plan). The count never grows: growing
+        toward one per core overshot on Edward's Nova 10 (2026-12-13 night: over an hour, frozen,
+        closed by the system, against 39 min finished at 4 fixed workers that afternoon) because
+        the growth check read free memory between batches and a finished child's peak. A killed
+        batch shrinks the count. Checkpoint entries are stored by a side pool, local folder only,
+        so the scheduler refills a finished worker at once instead of serially hashing and
+        linking 256 outputs (twice, with the shared folder) while workers idle; the shared
+        folder is restore-only here (the finished bundle already travels through the shared
+        bundle cache). Restore is parallel for the same reason. Identical jobs translate once.
         The step is the name of the pass (the porter shows it)"""
         total, t0 = len(selected), time.time()
-        todo, stems = [], {}
         checkpoint = getattr(a, 'checkpoint', None)
         shared = getattr(a, 'shared_checkpoint', None)
+        stems, fps = {}, {}
         if checkpoint or shared:
-            stems = {k: stem(k) for k in selected}
-            for k in selected:
-                if checkpoint and shader_products.checkpoint_restore(checkpoint, w, k, STAGES[stages[k]], stems[k]): continue
-                if shared and shader_products.checkpoint_restore(shared, w, k, STAGES[stages[k]], stems[k]): continue
-                todo.append(k)
+            with cf.ThreadPoolExecutor(8) as pool:
+                for k, (stem, fp) in zip(selected, pool.map(stem_fp, selected)):
+                    stems[k], fps[k] = stem, fp
+            def restore(k):
+                if checkpoint and shader_products.checkpoint_restore(checkpoint, w, k, STAGES[stages[k]], stems[k]): return True
+                if shared and shader_products.checkpoint_restore(shared, w, k, STAGES[stages[k]], stems[k]): return True
+                return False
+            with cf.ThreadPoolExecutor(8) as pool:
+                restored = list(pool.map(restore, selected))
+            todo = [k for k, ok in zip(selected, restored) if not ok]
         else:
             todo = list(selected)
         done = total - len(todo)
@@ -590,7 +612,7 @@ def main():
         if len(todo) > 1:
             seen = {}
             for k in todo:
-                fp = shader_products.job_fingerprint(jobs[k], Path(jobs[k]['code']).read_bytes())
+                fp = fps.get(k) or stem_fp(k)[1]
                 if fp in seen: dup_of[k] = seen[fp]
                 else: seen[fp] = k; reps.append(k)
             if dup_of: print(f'{step}: {len(dup_of):,} shaders are identical to another job and are not translated twice', flush=True)
@@ -602,8 +624,15 @@ def main():
         if chunks:
             cap = max(1, a.jobs)
             limit = min(cap, getattr(a, 'initial_jobs', 0) or cap)
-            reserve = getattr(a, 'reserve_mb', 800) or 800
             pending = list(enumerate(chunks))
+            store_pool = cf.ThreadPoolExecutor(4)
+            store_futs = []
+            def store(k):
+                if not checkpoint: return
+                def one():
+                    try: shader_products.checkpoint_store(checkpoint, w, k, stems[k])
+                    except OSError as e: print(f'[RED] checkpoint: {k} not stored ({e}); a retry retranslates it', flush=True)
+                store_futs.append(store_pool.submit(one))
             with cf.ThreadPoolExecutor(cap) as ex:
                 in_flight = {}
                 finished = 0
@@ -620,12 +649,7 @@ def main():
                     # already retried the missing ones smaller. Keep its diagnostic for keys
                     # with no output, and validate each product at the end.
                     batch_errors.update(dict.fromkeys(ch, error))
-                    for k in ch:
-                        hashes = None
-                        for folder in (checkpoint, shared):
-                            if not folder: continue
-                            try: hashes = shader_products.checkpoint_store(folder, w, k, stems[k], hashes=hashes) or hashes
-                            except OSError as e: print(f'[RED] checkpoint: {k} not stored ({e}); a retry retranslates it', flush=True)
+                    for k in ch: store(k)
                     # The duplicates of this batch copy the representative's outputs (the
                     # reflection names its own key), or inherit its failure.
                     for k, rep in list(dup_of.items()):
@@ -637,11 +661,7 @@ def main():
                             res = json.loads(Path(w, rep + '.res.json').read_text(encoding='utf-8')); res['key'] = k
                             Path(w, k + '.res.json').write_text(json.dumps(res), encoding='utf-8')
                             batch_errors[k] = None
-                            hashes = None
-                            for folder in (checkpoint, shared):
-                                if folder:
-                                    try: hashes = shader_products.checkpoint_store(folder, w, k, stems[k], hashes=hashes) or hashes
-                                    except OSError: pass
+                            store(k)
                         else:
                             batch_errors[k] = batch_errors.get(rep)
                         done += 1
@@ -649,33 +669,29 @@ def main():
                     if died and limit > 1:
                         limit -= 1
                         print(f'{step}: a translator process died; concurrency down to {limit}', flush=True)
-                    elif limit < cap:
-                        avail, peak = mem_available_mb(), child_peak_mb()
-                        if avail is not None and peak and avail > reserve + peak * 1.2:
-                            limit += 1
-                            print(f'{step}: memory affords another worker ({avail:.0f} MB free, a translator peaked at {peak:.0f} MB); concurrency up to {limit}', flush=True)
                     now = time.time()
                     eta = shader_products.format_eta(shader_products.eta_seconds(done, total, now - t0))
                     print(f'progress: {step}: {done}/{total} shaders ({finished} of {len(chunks)} batches, {now - t0:.0f}s'
                           f'{", " + eta if eta else ""})', flush=True)
+            # The checkpoint must be whole before the pass counts as done: a kill after this
+            # point resumes from every entry, not from whatever the side pool had reached.
+            for f in store_futs: f.result()
+            store_pool.shutdown()
         print(f'{step}: {len(chunks)} batches of at most {batch_n}, {time.time() - t0:.0f} s'
               f' (the slowest batch {slowest:.0f} s)', flush=True)
-    print(f'translating {len(keys)} shaders in batches of at most {batch_n}, {min(max(1, a.jobs), getattr(a, "initial_jobs", 0) or max(1, a.jobs))} at a time (up to {max(1, a.jobs)}) ...', flush=True)
+    print(f'translating {len(keys)} shaders in batches of at most {batch_n}, {min(max(1, a.jobs), getattr(a, "initial_jobs", 0) or max(1, a.jobs))} at a time ...', flush=True)
     translate(keys, f'translating {len(keys):,} shaders')
     # second pass (as the Mac chain's dmsh_build.py finish): vertex shaders with inputs used only as integers, translated again with those inputs reported as uint (int_inputs)
     again = []
-    for k in keys:
-        if stages[k] != 'vs' or k in failures: continue
-        try:
-            product = shader_products.output(w, k, STAGES[stages[k]])
-            if product is None: continue
-            extra = {l: t for l, t in int_inputs(product[0]).items() if l not in jobs[k]['attr']}
-            if extra:
-                jobs[k]['attr'].update(extra)
-                # A failed retry must not retain the first pass's incompatible input interface.
-                for suffix in ('.spv', '.res.json'): os.unlink(os.path.join(w, k + suffix))
-                again.append(k)
-        except Exception as e: failures[k] = str(e)
+    for k, found, err in scan_map('int', [(k, STAGES[stages[k]]) for k in keys if stages[k] == 'vs' and k not in failures], w):
+        if err is not None: failures[k] = err; continue
+        if not found: continue
+        extra = {l: t for l, t in found.items() if l not in jobs[k]['attr']}
+        if extra:
+            jobs[k]['attr'].update(extra)
+            # A failed retry must not retain the first pass's incompatible input interface.
+            for suffix in ('.spv', '.res.json'): os.unlink(os.path.join(w, k + suffix))
+            again.append(k)
     if again:
         print(f'translating {len(again)} vertex shaders again with their integer inputs ...', flush=True)
         translate(again, f'translating {len(again):,} shaders again')
@@ -705,12 +721,9 @@ def main():
     # shaders. Forwarding 16 vec4s plus built-ins exceeds a 64-component geometry input limit.
     # Guest reads used for culling remain tracked independently. XFB keeps the conservative path.
     fragment_inputs = 0
-    for k in keys:
-        if stages[k] != 'ps' or k in failures: continue
-        try:
-            product = shader_products.output(w, k, STAGES[stages[k]])
-            if product is not None: fragment_inputs |= spirv_bindings(product[0])[2][1][0]
-        except Exception as e: failures[k] = str(e)
+    for k, mask, err in scan_map('frag', [(k, STAGES[stages[k]]) for k in keys if stages[k] == 'ps' and k not in failures], w):
+        if err is not None: failures[k] = err
+        elif mask: fragment_inputs |= mask
     geometry = [k for k in keys if stages[k] == 'gs' and not jobs[k].get('xfb') and k not in failures]
     for k in geometry:
         jobs[k]['gs_passthrough_mask'] = fragment_inputs & 0xffff
@@ -732,7 +745,7 @@ def main():
     # gigabytes together), and the entry's small parts come back.
     items = [(k, stages[k], c1s[k], gs_var[k] if k in gs_var else int(k, 16), handle_remaps.get(k), jobs[k].get('local'),
               failures.get(k), batch_errors.get(k)) for k in keys]
-    for key16, got, err in final_map(items, min(a.jobs, len(items)), w, patches, a.spirv_tools):
+    for key16, got, err in final_map(items, min(4, a.jobs, len(items)), w, patches, a.spirv_tools):
         if err is not None:
             failed.append([f'{key16:016x}', err])
             fails[err] += 1

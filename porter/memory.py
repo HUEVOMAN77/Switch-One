@@ -66,28 +66,18 @@ def basis(avail_mb, forced):
 
 
 def plan(avail_mb, cpus, forced=False):
-    """The whole translation plan: (workers to start with, workers it may grow to, batch size).
+    """The whole translation plan: (workers, workers ceiling, batch size) -- one fixed count.
 
-    Edward's Ori run (2026-12-13) is the measure: 52,682 shaders, batches of 256, 4 workers --
-    what jobs() afforded from the free memory -- took 2,347 s of translation (22.4 shaders/s).
-    That is the memory rule working as written, and it is too slow: the Nova 10 has 8 cores and
-    half of them sat idle because the 600 MB/worker budget is a guess, not a measurement. So the
-    plan starts at the proven count and lets shader_vk.py grow the concurrency while the measured
-    peak of a finished translator process and the free memory it re-reads say another worker
-    fits, up to one per core (the low-memory mode keeps its ceiling). A batch death shrinks it
-    again. The batch follows the memory per starting worker (shader_products.batch_size's rule,
-    mirrored here so the porter need not import the tools): room to spare, 512 a batch and half
-    the .NET starts; tight, 128 so more workers fit. At Ori's measured rate, 6 workers is ~26 min
-    of translation and 8 is ~20 min, if the memory and the little cores let it scale that far --
-    the estimate the progress line shows is measured live, not this arithmetic."""
+    Edward's Ori runs are the measure. 2026-12-13 afternoon: 52,682 shaders, batches of 256,
+    4 workers -- what jobs() afforded from the free memory -- translated in 2,347 s
+    (22.4 shaders/s) and finished. That night, with growth toward one worker per core, the same
+    phone took over an hour, froze and was closed by the system: the growth check read free
+    memory while workers sat between batches and compared it with a finished child's peak, so
+    it kept adding .NET processes until eight of them contended for 4 big + 4 little cores,
+    swap and heat. More workers than the memory affords is not faster on this phone; it is the
+    failure. So the plan is the proven count, fixed: what the free memory affords at the stage's
+    start (5 on Edward's latest log: 3,954 MB free), never grown, shrunk by shader_vk.py only
+    if a batch dies. The batch stays the proven 256: 512 halves the .NET starts but doubles a
+    worker's held work, and the starts were never the cost (a batch of 256 averaged ~45 s)."""
     start = jobs(avail_mb, cpus, forced=forced)
-    cap = min(cpus, FORCED_JOBS) if forced else cpus
-    if avail_mb is None or start < 1:
-        batch = 256
-    elif avail_mb >= 6144 and start >= 4:
-        batch = 512   # room to spare: half the .NET starts
-    elif avail_mb < 2048:
-        batch = 128   # tight: a smaller batch holds less, so the concurrency can still grow
-    else:
-        batch = 256   # the proven middle (Ori's run)
-    return start, max(start, cap), batch
+    return start, start, 256
