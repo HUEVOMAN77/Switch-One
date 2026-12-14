@@ -9,6 +9,7 @@
 #include "../gfx/tex/nvn_deswizzle.h"
 #include "nvn_hmap.h"
 #include <string.h>
+#include <unistd.h>   // gettid (the sampler log)
 #include <math.h>
 #include "../gfx/tex/nvn_bc.h"
 #include "../gfx/tex/nvn_transcode.h"

@@ -120,7 +120,7 @@ static int g_ev_layout;   // the event's state byte read 1 or 2 when the rendere
 // path untouched, Wonder included.
 static void *g_ev;          // the game's renderer event object (SDK 4: rebound to a host kernel event at open)
 static int g_sdk4_direct;   // SDK 4: render directly and signal g_ev from the host, never the SDK's public exec
-static _Atomic uint8_t *g_sdk4_sys;   // SDK 4: the real AudioRenderSystem from the Update/impl hooks (g_handle[0] is not the impl there: mode/device read off it never read 1/1, so every thread render returned early and only catch-up frames produced sound)
+static _Atomic(uint8_t *) g_sdk4_sys;   // SDK 4: the real AudioRenderSystem from the Update/impl hooks (g_handle[0] is not the impl there: mode/device read off it never read 1/1, so every thread render returned early and only catch-up frames produced sound)
 static Result render_once(uint8_t *sys, int16_t *dst, int *nout);
 static void ev_check(void) {
     void **slot = (void **)g_handle[1]; if (!g_ev_layout || !slot || !*slot) return;
