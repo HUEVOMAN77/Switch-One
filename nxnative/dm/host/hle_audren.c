@@ -396,16 +396,21 @@ static Result render_once(uint8_t *sys, int16_t *dst, int *nout) {
     if (md != 1 || dv != 1) return 0x40299;   // same as the original: manual rendering needs CPU + manual mode
     pthread_mutex_lock(&g_render_mu);
     uint64_t t0 = now_ns();
-    // Command generation must exclude the game thread's RequestUpdate (AudioRenderSystem::Update, which holds the mutex at mu_off): the original system thread (SendCommandToDsp) generates under the same lock. Processing (the CPU DSP) stays outside the lock, as in the original.
+    // Command generation must exclude the game thread's RequestUpdate (AudioRenderSystem::Update, which holds the mutex at mu_off): the original system thread (SendCommandToDsp) generates under the same lock.
+    // Processing stays under the same lock too, unlike the original: on the Switch the DSP reads the command list in its own memory, but here CommandListProcessor
+    // reads the very buffers Update rewrites (effect parameters, voice state), so an Update landing mid-Process aborts inside the SDK (DRAGON BALL FighterZ,
+    // SDK 4.5.0: Break in the first render, the same millisecond the render thread started and the game was already updating). Holding mu_off through
+    // Process + capture serializes render against Update; neither calls back into Update, so it cannot deadlock, and a frame is at most a few ms.
     uint8_t *cl; size_t n;
     lock(sys + mu_off);
     if (gen20) { span_t sp = gen20(sys, *(uint8_t **)(sys + 0xf8), *(size_t *)(sys + 0x100)); cl = sp.p; n = sp.n; }
     else { cl = cbuf(sys); n = gen(sys, cl, cbsz(sys)); }
-    unlock(sys + mu_off);
-    atomic_fetch_add(&g_renders, 1);
+    uint64_t rn = atomic_fetch_add(&g_renders, 1) + 1;
+    if (rn <= 5) LOG("audren: render #%llu, command list %zu bytes", (unsigned long long)rn, n);
     uint64_t proc[16] __attribute__((aligned(16))) = {0};   // CommandListProcessor (0x58 bytes; 0x60 in SDK 21, whose Process reads +0x58)
     tmax(proc, 0xffffffffu); setup(proc, cl, n); process(proc);
     if (dst) *nout = capture(cl, n, dst);
+    unlock(sys + mu_off);
     // render time per frame (budget: 5 ms per frame): mean / max every 2000 frames
     static uint64_t sum, mx, cnt; uint64_t d = now_ns() - t0; sum += d; if (d > mx) mx = d;
     if (++cnt == 2000) { LOG("audren: render time mean %.2f ms / max %.2f ms (5 ms budget per frame, last 2000 frames); catch-up renders so far %llu", sum / 2000 / 1e6, mx / 1e6, (unsigned long long)atomic_load(&g_catchups)); sum = mx = cnt = 0; }
