@@ -102,6 +102,25 @@ typedef struct { void *ptr; uint64_t cap, size; } gbuf;       // same as the fro
 static int g_ev_layout;   // the event's state byte read 1 or 2 when the renderer opened: this SDK keeps the state there (otherwise the check stays off)
 // Not on SDK 10 and older (DM_SDK_OLD): OCTOPATH TRAVELER (SDK 3.5.1) passes the event at open too, but at the first render its state read 0, the host's event went over the slot, and
 // the next read faulted on what the game had put there (SIGSEGV here, before the title, on every driver). FM24 Touch, which needs the check, is on SDK 16
+// SDK 4 (Mario Kart 8 Deluxe 4.4.0 runs, DRAGON BALL FighterZ 4.5.0 aborts): the render thread does not call the SDK's public
+// ExecuteAudioRendererRendering at all. FighterZ's first frame proves why: generation and CommandListProcessor::Process had
+// already returned and capture had logged the DeviceSink (inputs 2, rate 32000, mix buffer at the host work buffer) when the
+// SDK aborted (Break#1, bt render_main -> public exec -> client -> host impl hook -> SDK diag abort; the same bt before and
+// after the update lock moved to a host mutex, so it is not the guest unlock either). The only SDK step left in that call is
+// the wrapper signalling the game's renderer event, and ev_check above cannot guard it here: it is off on SDK 10 and older
+// because OCTOPATH TRAVELER (SDK 3.5.1) reads state 0 at +0x28 yet runs, and replacing the slot pointer faulted on what the
+// game later put there -- the +0x28 state layout and the slot are not trustworthy on the old SDKs, so neither reading the
+// state nor repairing through the slot is a sound fix. Instead the host owns the whole step on SDK 4: at open, before the
+// game resumes, the game's event object is rebound in place to a host kernel event (auto-clear, inter-process, the same
+// binding the AudioOut release event uses), the render thread renders through render_once directly (the impl hook's own
+// path, AudioRenderSystem at impl+0x60, already proven by the captured frame; catch-up frames already render this way in
+// every game) and signals that kernel event itself. No SDK wrapper, no SignalSystemEvent assert, no slot or state-byte
+// dereference per frame, and signalling never touches the event object's memory, so a game that reuses it cannot fault the
+// host. Mario Kart 8 keeps the same semantics (one render, one signal per frame); SDK 3 and SDK 5+ keep the public-exec
+// path untouched, Wonder included.
+static void *g_ev;          // the game's renderer event object (SDK 4: rebound to a host kernel event at open)
+static int g_sdk4_direct;   // SDK 4: render directly and signal g_ev from the host, never the SDK's public exec
+static Result render_once(uint8_t *sys, int16_t *dst, int *nout);
 static void ev_check(void) {
     void **slot = (void **)g_handle[1]; if (!g_ev_layout || !slot || !*slot) return;
     uint8_t st = ((const uint8_t *)*slot)[0x28]; if (st == 1 || st == 2) return;
@@ -135,6 +154,9 @@ static void render_main(void *arg) {
         if (h != atomic_load(&g_cq_tail)) {
             got = g_cq_n[h % CQ]; if (got) memcpy(b->ptr, g_cq[h % CQ], (size_t)got * 4);   // (copied before the slot is handed back)
             atomic_store(&g_cq_head, h + 1); popped = 1;
+        } else if (g_sdk4_direct) {   // SDK 4: generate + CPU processing + capture in render_once, then signal the host-bound event (see g_ev above)
+            g_frame_n = 0; render_once((uint8_t *)g_handle[0] + 0x60, g_frame, &g_frame_n); got = g_frame_n; if (got) memcpy(b->ptr, g_frame, (size_t)got * 4);
+            if (g_ev) hle_signal_bound_system_event(g_ev);   // every render signals, output or not: the game paces its updates on it
         } else {   // SDK: generate commands → CPU processing (output taken in the host takeover) → signal the game's renderer event
             ev_check(); g_frame_n = 0; exec(g_handle[0], g_handle[1]); got = g_frame_n; if (got) memcpy(b->ptr, g_frame, (size_t)got * 4);
         }
@@ -192,6 +214,9 @@ static Result ar_open(void **handle, void *ev, const uint8_t *param, void *work,
     if (atomic_load(&g_open)) { LOG("[RED] audren: a second renderer (the host drives only one)"); return r; }
     g_handle[0] = handle[0]; g_handle[1] = handle[1];
     { void **slot = (void **)handle[1]; uint8_t st = slot && *slot ? ((const uint8_t *)*slot)[0x28] : 0; g_ev_layout = (st == 1 || st == 2) && ev && *slot == ev && !DM_SDK_OLD(dm_sdk_major()); }
+    g_ev = ev; g_sdk4_direct = dm_sdk_major() == 4;
+    if (g_sdk4_direct && ev) { hle_rebind_system_event(ev, 1);   // auto-clear kernel event in the game's object, before the game can wait on it
+        LOG("audren: SDK 4 renderer: the host renders directly and signals its own event (the SDK's ExecuteAudioRendererRendering aborts after the first frame in DRAGON BALL FighterZ)"); }
     atomic_store(&g_open, 1);
     g_render_tt = dm_guest_thread_spawn(render_main, NULL, 9, 0x10000);
     return r;
@@ -204,7 +229,7 @@ HLE_FORCE("_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE", "close 
     static void (*orig)(void *, void *); if (!orig) orig = gsym("_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE");
     // Join the render thread first (it checks g_open every round and at most every 10 ms while waiting for the output): it may be inside exec(), which uses the renderer the SDK is about to free.
     // A fixed 20 ms sleep used to stand in for this, and a renderer reopened inside that window ran a second thread over the first one's static buffers
-    if (obj == g_handle[0] && g_render_tt) { atomic_store(&g_open, 0); dm_guest_thread_join(g_render_tt); g_render_tt = NULL; }
+    if (obj == g_handle[0] && g_render_tt) { atomic_store(&g_open, 0); dm_guest_thread_join(g_render_tt); g_render_tt = NULL; g_ev = NULL; g_sdk4_direct = 0; }
     void *owned = objmap_del(obj);
     orig(obj, state);
     free(owned);   // the host-backed CPU work buffer (ar_open), after the render thread has joined and the SDK is done
