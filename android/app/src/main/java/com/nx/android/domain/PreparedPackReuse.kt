@@ -388,7 +388,7 @@ object PreparedPackReuse {
      * Limpieza segura de temporales de una preparación interrumpida, al
      * abrir y sin port corriendo ([canDelete] se re-chequea antes de cada
      * borrado). Solo dos patrones exactos: `*-data.partial` en los puertos
-     * (el paquete a medias de datapack) y `work/*/extract/*.partial` (la
+     * (el paquete a medias de datapack) y work/<juego>/extract/…partial (la
      * extracción a medias). Nunca guardados, paquetes `*-data`,
      * contenedores ni checkpoints de shaders: ninguno matchea el patrón.
      * Un enlace simbólico se borra como enlace, sin seguirlo. Devuelve los
