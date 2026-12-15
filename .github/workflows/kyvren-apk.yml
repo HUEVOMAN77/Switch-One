@@ -68,7 +68,7 @@ jobs:
           cp android/kyvren/build/outputs/apk/release/*.apk kyvren-release.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs kyvren-release.apk | tee cert.txt
           grep -qi "5d5bcb4629c7a713fb76993adcca2a613942ce6de796b527e2cfb9d9918ae8b3" cert.txt
-          ls -lh packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip
+          find packaging/android-apk/.cache -maxdepth 3 -type f | sort; ls -lh packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip || true
           sha256sum kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip
       - uses: actions/upload-artifact@v7
         with:
