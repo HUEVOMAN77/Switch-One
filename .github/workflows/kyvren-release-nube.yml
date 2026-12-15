@@ -12,13 +12,13 @@ jobs:
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: kyvren-v1.0-beta-ba6af6f9-nube
-      TARGET: ba6af6f9f860c6d85277f7179c0749051a1ae5a9
+      TAG: kyvren-v1.0-beta-e639b914-nube
+      TARGET: e639b9142c6c56b5ec2d6034ea6d1ce12e0f62e6
     steps:
-      - name: Descargar artefacto kyvren-ba6af6f9
+      - name: Descargar artefacto kyvren-e639b914
         run: |
-          gh api "repos/${{ github.repository }}/actions/artifacts/16904189109/zip" > artifact.zip
-          echo "e75f6c58aed06f5559ab30c6937d79d62340a10b5916ac875f1c30683ac51763  artifact.zip" | sha256sum -c -
+          gh api "repos/${{ github.repository }}/actions/artifacts/16922447530/zip" > artifact.zip
+          echo "7590dbe46a520711aecf48f5f696955d0d5cf1cbdd190549ace89e4c37a53e4a  artifact.zip" | sha256sum -c -
           mkdir -p files
           python3 - <<'PY'
           import zipfile, os
@@ -63,7 +63,7 @@ jobs:
               --repo "${{ github.repository }}" \
               --target "$TARGET" \
               --title "KYVREN 1.0-beta (ba6af6f9 nube)" \
-              --notes "Compilado en GitHub Actions (run 49591208324, artefacto kyvren-ba6af6f9 id 16904189109). APK firmado CN=KYVREN huella 89f617d4f13f482448007f56740f639ce2a14e0ae796b527e2cfb9d9918ae8b3; entorno verificado byte por byte contra environment.json del APK." \
+              --notes "Compilado en GitHub Actions (run 49591208324, artefacto kyvren-e639b914 id 16922447530). APK firmado CN=KYVREN huella 89f617d4f13f482448007f56740f639ce2a14e0ae796b527e2cfb9d9918ae8b3; entorno verificado byte por byte contra environment.json del APK." \
               --latest
           fi
           gh release view "$TAG" --repo "${{ github.repository }}" --json tagName,name,url,assets
