@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from porter import pipeline
-from porter import auto_profile, config, datapack, driver_rules, dumps, fps_auto, fpslocker, install, kvpk_pack, memory, mount_cache, paths, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal, universal_learn
+from porter import auto_profile, config, datapack, driver_rules, dumps, fps_auto, fpslocker, install, kvpk_pack, memory, mount_cache, paths, prep_verify, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal, universal_learn
 from porter.pipeline import *   # deliberate: pipeline.py stays identical to upstream, so the fork imports it wholesale; the app mode's own constants shadow theirs below
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
@@ -35,6 +35,14 @@ def shader_progress(line):
     if not m: return None
     step, done, total, tail = m.group(1), int(m.group(2)), int(m.group(3)), m.group(4)
     note = f'{done:,} of {total:,} shaders' + (f' ({tail})' if tail else '')
+    # Progreso honesto: si la cola trae los segundos medidos de la pasada y
+    # todavía no dice cuánto queda, el ETA sale de esa tasa medida (o no
+    # sale: con poco avance prep_verify.eta_text devuelve '' y queda el
+    # conteo solo, sin inventar un tiempo).
+    if tail and 'quedan' not in tail:
+        secs = re.findall(r'(\d+)s\b', tail)
+        if secs and (eta := prep_verify.eta_text(done, total, int(secs[-1]))):
+            note += f' · {eta}'
     return step, done, total, note
 
 
@@ -867,7 +875,18 @@ class PhonePort(pipeline.Port):
         if bad := settings_registry.check_env(rows, ('profile', 'porter'), 'env.txt '):
             raise BuildError('bad env.txt row, found before the port\'s slow steps: ' + '; '.join(bad))
 
+    def note_reused(self, what):
+        """Lo reutilizado de caché en esta preparación, para el registro de
+        verificación final: la meta de ~5 min se mide, y el registro dice qué
+        trabajo no se repitió para acercarse."""
+        reused = getattr(self, 'prep_reused', None)
+        if reused is None:
+            reused = self.prep_reused = []
+        if what not in reused:
+            reused.append(what)
+
     def _run(self):
+        self._prep_t0 = time.time()
         o = self.o
         o.folder = Path(o.folder).expanduser().resolve()
         o.game = None
@@ -1448,6 +1467,10 @@ class PhonePort(pipeline.Port):
         the pack always wins over it (domain/drivers/AutoDriver.kt)."""
         if not getattr(self.o, 'universal', False) or self.o.vulkan_driver or getattr(self, 'driver_system', False):
             return None
+        if any(getattr(a, 'kind', None) == 'driver' for a in getattr(self, 'universal_adjustments', [])):
+            say('auto-driver: apagado para este juego (driver seguro aprendido de un crash antes de '
+                'presentar); manda el del sistema o el manual tuyo')
+            return None
         try:
             rule = driver_rules.rule_for(self.g.id, fps_auto.main_build_id(self.game / 'ExeFS/main'))
         except (OSError, ValueError) as e:
@@ -1765,8 +1788,13 @@ class PhonePort(pipeline.Port):
             say(f'[RED] shaders captured in the pack not brought into the build folder ({e}): the next pack translates them')
             got = []
         if got: say(f'{len(got)} shader(s) captured at run time in the pack: {" ".join(n[:16] for n in got)} (translated into this pack\'s bundle)')
+        # Preparación rápida: el pool compartido de capturas es de todos los
+        # juegos y rutas (nombres por contenido, merge_captures), no solo del
+        # universal: un clásico repreparado desde otra carpeta tampoco
+        # retraduce lo que ya se capturó jugando. La recuperación aprendida
+        # sí es del universal: el clásico ya dice lo suyo en su perfil.
+        self.universal_shared_captures()
         if getattr(self.o, 'universal', False):
-            self.universal_shared_captures()
             self.universal_recovery_from_log()
         super().pull_captures()
 
@@ -1785,7 +1813,9 @@ class PhonePort(pipeline.Port):
         except OSError as e:
             say(f'[RED] shared shader captures not merged ({e}): this pack uses the build folder\'s own')
             return
-        if got: say(f'{len(got)} shader capture(s) from the shared cache (translated into this pack\'s bundle)')
+        if got:
+            say(f'{len(got)} shader capture(s) from the shared cache (translated into this pack\'s bundle)')
+            self.note_reused(f'{len(got)} captura(s) de shader del pool compartido')
 
     def universal_recovery_from_log(self):
         """Fase 5: the previous pack's run log, matched against the known failure signatures before the pack is
@@ -1805,8 +1835,11 @@ class PhonePort(pipeline.Port):
         if len(raw) > 8 * 2**20:
             raw = raw[:2**20] + raw[-7 * 2**20:]   # the boot signatures are early, the shader ones anywhere
         recorded = [a for a in self.universal_adjustments if a.source == 'recovery']
+        log_text = raw.decode('utf-8', 'replace')
+        self.prev_log_verdict = prep_verify.run_log_verdict(log_text)
         new, meta, notes = universal.recovery_from_log(
-            g.id, raw.decode('utf-8', 'replace'), recorded, getattr(self, 'universal_recovery_seen', set()))
+            g.id, log_text, recorded, getattr(self, 'universal_recovery_seen', set()),
+            existing=self.universal_adjustments)
         for note in notes:
             say(note)
         if not meta:
@@ -1934,9 +1967,12 @@ class PhonePort(pipeline.Port):
         published_report = Path(str(self.dmsv) + '.report.json')
         if (note := product_cache.reused(kf, key, self.dmsv, companions=(published_report,))) is not None:
             prune_shader_checkpoints(self.work / 'shader')
+            self.note_reused(f'bundle de shaders de esta carpeta ({note})')
             PROG.end(f'{note}, reused (inputs unchanged)'); return
-        if getattr(self.o, 'universal', False) and getattr(self, 'work_root', None) is not None:
-            # Fase 5: the shared shader cache. The same input key in another build folder already translated this
+        if getattr(self, 'work_root', None) is not None:
+            # Fase 5 + preparación rápida: the shared shader cache, también
+            # para el clásico (la clave es el contenido de las entradas: el
+            # mismo bundle sirve a cualquier ruta que pida lo mismo). The same input key in another build folder already translated this
             # bundle: fetch it and run the same bundle check a fresh translation passes before trusting it. A
             # bundle that fails the check is discarded and translated here, never shipped on the cache's word.
             note = universal.fetch_bundle(universal.shared_cache_dir(self.work_root), key, self.dmsv, published_report)
@@ -1953,6 +1989,7 @@ class PhonePort(pipeline.Port):
                 else:
                     product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))
                     prune_shader_checkpoints(self.work / 'shader')
+                    self.note_reused(f'bundle de shaders completo de la caché compartida ({note})')
                     PROG.end(f'{note}, reused from the shared shader cache (inputs unchanged)'); return
         tmp = self.dmsv.with_name('shaders.dmsv.partial'); nsp.rmtree(tmp)
         report = Path(str(tmp) + '.report.json'); nsp.rmtree(report)
@@ -2019,7 +2056,7 @@ class PhonePort(pipeline.Port):
         report.replace(published_report)
         product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))
         prune_shader_checkpoints(self.work / 'shader')   # the bundle is whole and stamped: the checkpoint has done its work
-        if getattr(self.o, 'universal', False) and getattr(self, 'work_root', None) is not None:
+        if getattr(self, 'work_root', None) is not None:
             universal.publish_bundle(universal.shared_cache_dir(self.work_root), key, self.dmsv, published_report, note)
         PROG.end(note)
         for d in (self.work / 'tmp').glob('shvk_*'): nsp.rmtree(d)   # the translator's work folders
@@ -2040,7 +2077,18 @@ class PhonePort(pipeline.Port):
         if Path(pre).is_dir():
             src = Path(pre)
             if not (src / 'dmsh_xlate.dll').is_file(): raise BuildError(f'NX2A_DMSH_XLATE has no dmsh_xlate.dll: {src}')
-            out = paths.user_dir() / 'tools/dmsh_xlate'; nsp.rmtree(out); shutil.copytree(src, out)
+            out = paths.user_dir() / 'tools/dmsh_xlate'
+            # Preparación rápida: copiar el árbol del traductor en cada
+            # preparación es flash sin sentido si ya está byte a byte; el
+            # inventario por contenido decide, y solo se copia si cambió.
+            try:
+                same = out.is_dir() and product_cache.inventory(out) == product_cache.inventory(src)
+            except (OSError, ValueError):
+                same = False
+            if same:
+                self.note_reused('traductor de shaders ya instalado (sin recopia)')
+            else:
+                nsp.rmtree(out); shutil.copytree(src, out)
             # The bytes, not their times: installing a new APK re-extracts the shipped translator with fresh mtimes,
             # and a stat key would then translate every shader again (FINAL FANTASY RESONANCE: 73,512 shaders).
             key = nsp.fingerprint(product_cache.inventory(out), ('cmd', ['dmsh_xlate', 'prebuilt']), env=self.env)
@@ -2413,6 +2461,40 @@ class PhonePort(pipeline.Port):
             else:
                 say(f'Modo Montaje: extracted RomFS{" and DLC" if aoc_mounted else ""} pruned, {freed / 2**30:.2f} GB freed; only the modules, '
                     f'game.cfg, the shader bundle and the caches stay on disk (mount-cache.json in {self.work})')
+        # Verificación final antes de marcar listo (preparación rápida): el
+        # paquete armado se revisa entero (manifiesto, env.txt sin driver
+        # contradictorio ni audio silenciado, excepciones en game.cfg, bundle
+        # completo según su reporte) y el registro honesto viaja en el
+        # paquete. Imagen y audio reales solo los prueba jugarlo: si una
+        # corrida anterior lo probó se dice, si no, «sin verificar en el
+        # teléfono», nunca un 100 % inventado. Un problema estructural no
+        # marca listo: la preparación falla con el motivo en español.
+        report = Path(str(self.dmsv) + '.report.json') if getattr(self, 'dmsv', None) else None
+        problems, notes = prep_verify.verify_pack(
+            dst, adjustments=getattr(self, 'universal_adjustments', []),
+            bundle_report=report if report is not None and report.is_file() else None,
+            prev_verdict=getattr(self, 'prev_log_verdict', None))
+        elapsed = time.time() - self._prep_t0 if getattr(self, '_prep_t0', None) else None
+        record = prep_verify.record_text(self.g.id, problems, notes, elapsed_s=elapsed,
+                                         reused=getattr(self, 'prep_reused', []))
+        try:
+            (dst / prep_verify.RECORD_FILE).write_text(record, encoding='utf-8')
+            man_path = dst / datapack.MANIFEST
+            man_now = json.loads(man_path.read_text(encoding='utf-8'))
+            man_now['files'] = man_now.get('files', 0) + 1
+            man_now['bytes'] = man_now.get('bytes', 0) + len(record.encode('utf-8'))
+            man_path.write_text(json.dumps(man_now, indent=2), encoding='utf-8')
+            man = man_now
+        except (OSError, ValueError) as e:
+            say(f'[RED] no pude escribir el registro de verificación final ({e}); el paquete sigue, '
+                'pero sin ese registro')
+        for note in notes:
+            say(f'verificación final: {note}')
+        if elapsed is not None:
+            say(f'verificación final: preparación medida en {elapsed:.0f} s '
+                '(meta ~5 min en juegos que no son enormes; no es una promesa)')
+        if problems:
+            raise BuildError('verificación final: el juego no quedó listo: ' + '; '.join(problems))
         PROG.end(f'{man["files"]:,} files, {man["bytes"] / 2**30:.1f} GB')
 
     def button_font(self):

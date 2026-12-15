@@ -11,7 +11,7 @@ from porter.phone_port import shader_progress   # noqa: E402
 class ShaderProgress(unittest.TestCase):
     def test_translation_line(self):
         self.assertEqual(shader_progress('progress: translating 66,230 shaders: 12500/66230 shaders (2 of 8 batches, 42s)'),
-                         ('translating 66,230 shaders', 12500, 66230, '12,500 of 66,230 shaders (2 of 8 batches, 42s)'))
+                         ('translating 66,230 shaders', 12500, 66230, '12,500 of 66,230 shaders (2 of 8 batches, 42s) · quedan ~3 min a la tasa medida'))
 
     def test_compression_line(self):
         self.assertEqual(shader_progress('progress: compressing 3,128 shaders: 3128/3128 shaders (9s)'),
@@ -24,6 +24,15 @@ class ShaderProgress(unittest.TestCase):
     def test_the_other_passes_have_their_own_step(self):
         for step in ('translating 1,200 shaders again', 'translating 48 geometry shaders'):
             self.assertEqual(shader_progress(f'progress: {step}: 1/2 shaders')[0], step)
+
+    def test_eta_from_the_measured_tail(self):
+        # 12,500 of 66,230 in 42 s measured: the note says what is left at
+        # that rate instead of leaving Edward to guess (preparación rápida).
+        note = shader_progress('progress: translating 66,230 shaders: 12500/66230 shaders (2 of 8 batches, 42s)')[3]
+        self.assertIn('quedan ~', note)
+        # With almost nothing done there is no honest rate: count only.
+        note = shader_progress('progress: translating 66,230 shaders: 100/66230 shaders (1 of 8 batches, 42s)')[3]
+        self.assertNotIn('quedan', note)
 
     def test_other_lines_are_not_progress(self):
         for line in ('translating 66230 shaders in 8 batches ...', 'progress: something else', '[RED] a shader failed', '', 'progress: translating shaders'):

@@ -223,13 +223,13 @@ class Adjustment:
         return f'Adjustment({self.line()!r}, {self.source!r})'
 
 
-def parse_adjustments(text, source, allow_heap=False):
+def parse_adjustments(text, source, allow_heap=False, allow_driver=False):
     """The adjustment lines of a table (porter/universal_exceptions.tsv, or a build folder's universal-recovery.tsv),
     checked whole: a bad line raises ValueError naming it, never a half-applied table. One line per thing a game
     sets (a second line for the same switch is a conflict to resolve in the table, not a later-wins), and at most
     MAX_EXCEPTION_LINES a game in the exceptions table."""
     import re
-    kinds = EXCEPTION_KINDS + (('heap',) if allow_heap else ())
+    kinds = EXCEPTION_KINDS + (('heap',) if allow_heap else ()) + (('driver',) if allow_driver else ())
     out, seen, per_game = [], set(), {}
     for n, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -254,6 +254,8 @@ def parse_adjustments(text, source, allow_heap=False):
                                  f'({", ".join(CFG_EXCEPTION_KEYS)})')
         if kind == 'sdk' and value != 'online_sdk=1':
             raise ValueError(f'{source} line {n}: sdk value {value!r} is not online_sdk=1')
+        if kind == 'driver' and value != 'system':
+            raise ValueError(f'{source} line {n}: driver value {value!r} is not system (the only safe driver a recovery may earn)')
         if kind == 'heap' and not (value.isdigit() and HEAP_STEP_GB <= int(value) <= HEAP_MAX_GB and int(value) % HEAP_STEP_GB == 0):
             raise ValueError(f'{source} line {n}: heap value {value!r} is not a headroom of {HEAP_STEP_GB}..{HEAP_MAX_GB} GB in {HEAP_STEP_GB} GB steps')
         adj = Adjustment(tid, kind, value, reason, source)
@@ -382,6 +384,11 @@ def apply_adjustments(rows, adjustments):
             rows[key] = value
         elif adj.kind == 'env':
             env = [r for r in env if r.split('=', 1)[0] != adj.key] + [adj.value]
+        elif adj.kind == 'driver':
+            # Driver seguro aprendido: apaga la selección automática (Turnip)
+            # y deja el del sistema; el manual del jugador sigue ganando en la
+            # app (AutoDriver.kt). No es un switch DM_: es la fila de la app.
+            env = [r for r in env if not r.startswith('NX2A_DRIVER_AUTO=')] + ['NX2A_DRIVER_AUTO=system']
         elif adj.kind == 'sdk':
             sdk = True
             env = [r for r in env if not r.startswith('DM_ONLINE_SDK=')] + ['DM_ONLINE_SDK=1']
@@ -418,20 +425,34 @@ def parse_recovery(text):
         parts = raw.strip().split()
         if len(parts) == 4 and parts[0] == '#' and parts[1] == 'recovery':
             seen.add((parts[2], parts[3]))
-    return parse_adjustments(text, 'recovery', allow_heap=True), seen
+    return parse_adjustments(text, 'recovery', allow_heap=True, allow_driver=True), seen
 
 
-def recovery_from_log(title_id, log_text, recorded, seen):
+def recovery_from_log(title_id, log_text, recorded, seen, existing=()):
     """The new recovery lines a previous run's log earns: (new adjustments, meta lines to append, notes). recorded
-    is the recovery file's adjustments so far, seen its (signature, log hash) pairs. A signature already adjusted
-    for this same log does nothing; a new log with the heap signature after a headroom was applied escalates one
-    step (to the cap, then says so); the online SDK is earned once; shaders missing earns no line, only the note
-    that this pack translates the captures. A log with no known signature earns nothing: the table does not guess."""
+    is the recovery file's adjustments so far, seen its (signature, log hash) pairs, existing every adjustment
+    already applied to this pack (shipped exceptions, learned profile, player's lines) so a game that already
+    carries a switch -- FighterZ's three tex_* exception lines, say -- never earns a duplicate. A signature
+    already adjusted for this same log does nothing; a new log with the heap signature after a headroom was
+    applied escalates one step (to the cap, then says so); the online SDK is earned once; shaders missing
+    earns no line, only the note that this pack translates the captures.
+
+    Preparación rápida (2026-12-14): the failures of that day are learned the same evidenced way, never from a
+    black screen alone. A black 3D scene with real draws and presents shown and a late frame probe near zero
+    (FighterZ: lobby black, text visible, intro movie in colour) earns the tex_* trio as recovery lines --
+    recovery, not exceptions, so the MAX_EXCEPTION_LINES cap of the shipped table is untouched and a game
+    already at the cap still learns. A crash before any present was shown earns the safe driver
+    (NX2A_DRIVER_AUTO=system: no automatic Turnip for this game; the player's manual driver still wins).
+    Present alpha and the SDK 4 audio route are already universal in the host (alpha forced to 1 with
+    composite OPAQUE, gfx_vk_present.c; SDK 4 rendered directly, hle_audren.c), so a log still showing them
+    earns a note naming that, not a per-game line that would pretend to fix what the host already does.
+    A log with no known signature earns nothing: the table does not guess."""
     import hashlib
     log_hash = hashlib.sha256(log_text.encode('utf-8', 'replace')).hexdigest()[:16]
     new, meta, notes = [], [], []
     heap_gb = max((int(a.value) for a in recorded if a.kind == 'heap'), default=0)
     sdk = any(a.kind == 'sdk' for a in recorded)
+    have = {(a.kind, a.key) for a in list(recorded) + list(existing or ())}
     for sign, signature in RECOVERY_SIGNS:
         if not all(s in log_text for s in signature) or (sign, log_hash) in seen:
             continue
@@ -458,6 +479,51 @@ def recovery_from_log(title_id, log_text, recorded, seen):
         else:
             notes.append('recovery: the previous run asked for shaders no game file holds: they were captured and '
                          "this pack's bundle translates them")
+    # Lo aprendido de imagen/audio/driver se lee con el mismo lector de la
+    # verificación final (porter/prep_verify.py): una sola definición de la
+    # evidencia, para que aprender y verificar nunca se contradigan.
+    try:
+        from porter import prep_verify
+    except ImportError:   # imported as a loose module (tests/tools beside it)
+        import prep_verify
+    verdict = prep_verify.run_log_verdict(log_text)
+    if verdict['image'] == 'problema' and verdict['shown'] > 0 and verdict['draws'] > 0 \
+            and ('tex_black_scene', log_hash) not in seen:
+        meta.append(f'# recovery tex_black_scene {log_hash}')
+        trio = ('tex_flush_upload', 'tex_dirty_upload', 'tex_cpu_uncached')
+        missing = [k for k in trio if ('cfg', k) not in have]
+        for key in missing:
+            new.append(Adjustment(title_id, 'cfg', f'{key}=on',
+                                  f"previous run black scene ({verdict['image_why']}); CPU-filled 2D textures "
+                                  'never uploaded (FighterZ 2026-12-14)', 'recovery'))
+        if missing:
+            notes.append('recovery: la corrida anterior presentó una escena negra con draws reales: '
+                         f"este paquete enciende {', '.join(missing)} (texturas CPU que nunca se subían), "
+                         'sin gastar líneas de la tabla de excepciones')
+        else:
+            notes.append('recovery: la escena negra ya tenía tex_flush_upload/tex_dirty_upload/'
+                         'tex_cpu_uncached encendidos: no se duplica nada; si sigue negra, compartí el registro')
+    if verdict['driver'] == 'problema' and ('driver_crash', log_hash) not in seen:
+        meta.append(f'# recovery driver_crash {log_hash}')
+        if ('driver', 'driver') not in have:
+            new.append(Adjustment(title_id, 'driver', 'system',
+                                  'previous run crashed before any present was shown; automatic Turnip '
+                                  'off for this game, system driver instead', 'recovery'))
+            notes.append('recovery: la corrida anterior crasheó antes de mostrar imagen: este paquete '
+                         'apaga el driver automático y usa el del sistema (el manual tuyo sigue ganando)')
+        else:
+            notes.append('recovery: ya estaba el driver seguro (sistema) y aun así crasheó antes de '
+                         'presentar: no hay otro paso en la tabla, compartí el registro')
+    if verdict['alpha'] == 'problema' and ('present_alpha', log_hash) not in seen:
+        meta.append(f'# recovery present_alpha {log_hash}')
+        notes.append('recovery: el registro muestra alfa de present en 0 con imagen presente; el host '
+                     'actual ya fuerza alfa 1 y composite OPAQUE para todos los juegos, así que esta '
+                     'preparación con el host nuevo es la corrección, sin excepción por juego')
+    if verdict['audio'] == 'problema' and ('audio_route', log_hash) not in seen:
+        meta.append(f'# recovery audio_route {log_hash}')
+        notes.append(f"recovery: el audio de la corrida anterior tuvo problema ({verdict['audio_why']}); "
+                     'la ruta SDK 4 ya va directa en el host para todos los juegos, sin excepción por '
+                     'juego; si sigue sin sonido, compartí el registro')
     return new, meta, notes
 
 

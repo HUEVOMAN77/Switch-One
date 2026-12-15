@@ -7,6 +7,18 @@ package com.nx.android.domain.porting
  */
 object PortProgress {
 
+    /**
+     * «quedan ~N min» desde el ETA medido del porter, o "" si no hay tasa
+     * medida (eta ausente/negativo): sin dato, la nota de etapa va sola y
+     * ningún tiempo se inventa. Redondea hacia arriba al minuto.
+     */
+    fun etaText(etaSeconds: Double): String {
+        if (etaSeconds.isNaN() || etaSeconds < 0) return ""
+        if (etaSeconds < 90) return "quedan ~${maxOf(1, etaSeconds.toInt())} s"
+        val minutes = kotlin.math.ceil(etaSeconds / 60.0).toInt()
+        return "quedan ~$minutes min"
+    }
+
     fun overall(stage: Int, stages: Int, stageFrac: Float): Float {
         if (stages <= 0) return 0f
         val finished = (stage - 1).coerceIn(0, stages)

@@ -27,6 +27,14 @@ class PortEventsTest {
     }
 
     @Test
+    fun `a progress event carries the measured eta and its absence`() {
+        val ev = PortEvents.parse("""{"ev":"progress","frac":0.5,"eta":270.0,"note":"12,500 of 66,230 shaders"}""")
+        assertEquals(270.0, ev!!.etaSeconds, 0.001)
+        val none = PortEvents.parse("""{"ev":"progress","frac":0.5,"eta":null}""")
+        assertEquals(-1.0, none!!.etaSeconds, 0.001)
+    }
+
+    @Test
     fun `a progress event without a fraction reads as minus one`() {
         val ev = PortEvents.parse("""{"ev":"progress","name":"extract"}""")
         assertEquals(-1f, ev!!.frac, 0.001f)

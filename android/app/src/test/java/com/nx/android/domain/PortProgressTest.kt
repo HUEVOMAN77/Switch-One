@@ -16,6 +16,15 @@ class PortProgressTest {
     }
 
     @Test
+    fun `eta text comes only from a measured eta`() {
+        assertEquals("", PortProgress.etaText(-1.0))
+        assertEquals("", PortProgress.etaText(Double.NaN))
+        assertEquals("quedan ~45 s", PortProgress.etaText(45.0))
+        assertEquals("quedan ~5 min", PortProgress.etaText(270.0))
+        assertEquals("quedan ~2 min", PortProgress.etaText(91.0))
+    }
+
+    @Test
     fun `an unknown plan or a fraction out of range stays within 0 to 1`() {
         assertEquals(0f, PortProgress.overall(3, 0, 0.4f), 0f)
         assertEquals(1f, PortProgress.overall(3, 3, 2f), 0f)

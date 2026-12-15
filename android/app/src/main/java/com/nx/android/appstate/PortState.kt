@@ -63,6 +63,9 @@ class PortState @Inject constructor(
     /** 当前阶段自己的比例（移植器的 frac 只描述这个阶段），每换一个阶段归零 */
     private var stageFrac = 0f
 
+    /** La última nota cruda del porter (sin ETA), para no repetirla en el registro */
+    private var lastStageNote = ""
+
     val running: Boolean get() = phase == PortPhase.RUNNING
 
     /** The port's artifact (the pack in the app's mode, the APK on the PC flow); '' while it runs */
@@ -105,6 +108,7 @@ class PortState @Inject constructor(
                 stageOf = ev.stage; stages = ev.stages
                 stageName = ev.name; stageStep = ""; stageNote = ""
                 stageFrac = 0f
+                lastStageNote = ""
                 progress = PortProgress.overall(stageOf, stages, 0f)
                 sessions.update(buildId) { it.copy(stage = stageName) }
                 say(locale.str(R.string.port_log_stage, ev.stage, ev.stages, ev.name))
@@ -125,10 +129,17 @@ class PortState @Inject constructor(
                     stageStep = ev.step
                     say("  · $stageName $stageStep")
                 }
-                // the stage's own work (the rewriter's progress): a long stage is not a silence
-                if (ev.note.isNotEmpty() && ev.note != stageNote) {
-                    stageNote = ev.note
-                    say("  · $stageName $stageNote")
+                // the stage's own work (the rewriter's progress): a long stage is not a silence.
+                // La nota visible lleva el ETA medido del porter («quedan ~N min»);
+                // el registro solo recibe la nota cruda una vez, sin spam de ETA.
+                if (ev.note.isNotEmpty()) {
+                    val eta = PortProgress.etaText(ev.etaSeconds)
+                    val shown = if (eta.isEmpty()) ev.note else "${ev.note} · $eta"
+                    if (shown != stageNote) stageNote = shown
+                    if (ev.note != lastStageNote) {
+                        lastStageNote = ev.note
+                        say("  · $stageName ${ev.note}")
+                    }
                 }
             }
             "result" -> {

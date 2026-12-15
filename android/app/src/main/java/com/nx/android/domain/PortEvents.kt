@@ -18,6 +18,7 @@ data class PortEvent(
     val apk: String,         // result: the APK the port made
     val data: String,        // result: the data pack
     val pkg: String,         // result: the game's package name
+    val etaSeconds: Double = -1.0,  // progress: segundos que quedan a la tasa medida, -1 si el porter no lo sabe
 )
 
 object PortEvents {
@@ -37,6 +38,9 @@ object PortEvents {
                 step = o.optString("step"),
                 note = o.optString("note"),
                 frac = if (o.has("frac")) o.optDouble("frac", -1.0).toFloat() else -1f,
+                // El ETA que el porter ya calculaba a la tasa del último minuto
+                // y la app tiraba: progreso honesto, sin inventar tiempos.
+                etaSeconds = if (o.has("eta") && !o.isNull("eta")) o.optDouble("eta", -1.0) else -1.0,
                 apk = o.optString("apk"),
                 data = o.optString("data"),
                 pkg = o.optString("package"),
