@@ -8,7 +8,7 @@ on:
       ref:
         description: Commit exacto a compilar
         required: true
-        default: 18fedcf21a06c828cd1ba4cc4381a84515890dee
+        default: 872b1c51b4961e5a1debead7f1657c2bd894a02e
 permissions:
   contents: write
 jobs:
@@ -18,9 +18,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || '18fedcf21a06c828cd1ba4cc4381a84515890dee' }}
+          ref: ${{ inputs.ref || '872b1c51b4961e5a1debead7f1657c2bd894a02e' }}
       - name: Verificar head exacto
-        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref || '18fedcf21a06c828cd1ba4cc4381a84515890dee' }}"
+        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref || '872b1c51b4961e5a1debead7f1657c2bd894a02e' }}"
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
@@ -72,7 +72,7 @@ jobs:
           sha256sum kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip
       - uses: actions/upload-artifact@v7
         with:
-          name: kyvren-18fedcf2
+          name: kyvren-872b1c51
           path: |
             kyvren-release.apk
             packaging/android-apk/.cache/env-dist/environment-rootfs.pkg
@@ -84,9 +84,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=kyvren-v1.0-beta-18fedcf2-nube
+          TAG=kyvren-v1.0-beta-872b1c51-nube
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "release ya existe"
           else
-            gh release create "$TAG" kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-rootfs.pkg packaging/android-apk/.cache/env-dist/environment-tool.pkg packaging/android-apk/.cache/env-dist/environment-agent.pkg packaging/android-apk/.cache/profiles/*.zip --repo "${{ github.repository }}" --target 18fedcf21a06c828cd1ba4cc4381a84515890dee --title "KYVREN 1.0-beta (18fedcf2 paquetes viejos directos)" --notes "Paquetes montados de preparaciones anteriores entran directo leyendo del archivo original, sin repreparar: la comprobacion previa usa el lector del host y solo bloquea si ese lector falla sin carpeta de respaldo, con el motivo real. APK firmado CN=KYVREN; entorno verificado." --latest
+            gh release create "$TAG" kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-rootfs.pkg packaging/android-apk/.cache/env-dist/environment-tool.pkg packaging/android-apk/.cache/env-dist/environment-agent.pkg packaging/android-apk/.cache/profiles/*.zip --repo "${{ github.repository }}" --target 872b1c51b4961e5a1debead7f1657c2bd894a02e --title "KYVREN 1.0-beta (872b1c51 recompilacion universal)" --notes "Un solo metodo de recompilacion para todos los juegos: inventario sellado, supervisor acotado por memoria y calor que degrada y retoma del checkpoint, y solo listo con el bundle completo verificado. Metodos anteriores borrados. Paquetes ya verificados se reutilizan sin re-traducir. APK firmado CN=KYVREN; entorno verificado." --latest
           fi
