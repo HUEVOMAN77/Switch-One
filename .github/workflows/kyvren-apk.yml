@@ -8,7 +8,7 @@ on:
       ref:
         description: Commit exacto a compilar
         required: true
-        default: e639b9142c6c56b5ec2d6034ea6d1ce12e0f62e6
+        default: 5d5bcb4629c7a713fb76993adcca2a613942ce6d
 permissions:
   contents: write
 jobs:
@@ -18,9 +18,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || 'e639b9142c6c56b5ec2d6034ea6d1ce12e0f62e6' }}
+          ref: ${{ inputs.ref || '5d5bcb4629c7a713fb76993adcca2a613942ce6d' }}
       - name: Verificar head exacto
-        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref || 'e639b9142c6c56b5ec2d6034ea6d1ce12e0f62e6' }}"
+        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref || '5d5bcb4629c7a713fb76993adcca2a613942ce6d' }}"
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
@@ -67,12 +67,12 @@ jobs:
           ls -lh android/kyvren/build/outputs/apk/release/*.apk
           cp android/kyvren/build/outputs/apk/release/*.apk kyvren-release.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs kyvren-release.apk | tee cert.txt
-          grep -qi "89f617d4f13f482448007f56740f639ce2a14e0ae796b527e2cfb9d9918ae8b3" cert.txt
+          grep -qi "5d5bcb4629c7a713fb76993adcca2a613942ce6de796b527e2cfb9d9918ae8b3" cert.txt
           ls -lh packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip
           sha256sum kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip
       - uses: actions/upload-artifact@v7
         with:
-          name: kyvren-e639b914
+          name: kyvren-5d5bcb46
           path: |
             kyvren-release.apk
             packaging/android-apk/.cache/env-dist/environment-rootfs.pkg
@@ -88,5 +88,5 @@ jobs:
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "release ya existe"
           else
-            gh release create "$TAG" kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-rootfs.pkg packaging/android-apk/.cache/env-dist/environment-tool.pkg packaging/android-apk/.cache/env-dist/environment-agent.pkg packaging/android-apk/.cache/profiles/*.zip --repo "${{ github.repository }}" --target e639b9142c6c56b5ec2d6034ea6d1ce12e0f62e6 --title "KYVREN 1.0-beta (e639b914 nube)" --notes "Ritmo termico en preparacion: Ignorar y seguir ya no reinicia el telefono. APK firmado CN=KYVREN; entorno verificado." --latest
+            gh release create "$TAG" kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-rootfs.pkg packaging/android-apk/.cache/env-dist/environment-tool.pkg packaging/android-apk/.cache/env-dist/environment-agent.pkg packaging/android-apk/.cache/profiles/*.zip --repo "${{ github.repository }}" --target 5d5bcb4629c7a713fb76993adcca2a613942ce6d --title "KYVREN 1.0-beta (e639b914 nube)" --notes "Ritmo termico en preparacion: Ignorar y seguir ya no reinicia el telefono. APK firmado CN=KYVREN; entorno verificado." --latest
           fi
