@@ -8,7 +8,7 @@ on:
       ref:
         description: Commit exacto a compilar
         required: true
-        default: a44f08d42c3e0e021692b8eec900023fbb2787b3
+        default: 18fedcf21a06c828cd1ba4cc4381a84515890dee
 permissions:
   contents: write
 jobs:
@@ -18,9 +18,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || 'a44f08d42c3e0e021692b8eec900023fbb2787b3' }}
+          ref: ${{ inputs.ref || '18fedcf21a06c828cd1ba4cc4381a84515890dee' }}
       - name: Verificar head exacto
-        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref || 'a44f08d42c3e0e021692b8eec900023fbb2787b3' }}"
+        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref || '18fedcf21a06c828cd1ba4cc4381a84515890dee' }}"
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
@@ -72,7 +72,7 @@ jobs:
           sha256sum kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip
       - uses: actions/upload-artifact@v7
         with:
-          name: kyvren-a44f08d4
+          name: kyvren-18fedcf2
           path: |
             kyvren-release.apk
             packaging/android-apk/.cache/env-dist/environment-rootfs.pkg
@@ -84,9 +84,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=kyvren-v1.0-beta-a44f08d4-nube
+          TAG=kyvren-v1.0-beta-18fedcf2-nube
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "release ya existe"
           else
-            gh release create "$TAG" kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-rootfs.pkg packaging/android-apk/.cache/env-dist/environment-tool.pkg packaging/android-apk/.cache/env-dist/environment-agent.pkg packaging/android-apk/.cache/profiles/*.zip --repo "${{ github.repository }}" --target a44f08d42c3e0e021692b8eec900023fbb2787b3 --title "KYVREN 1.0-beta (a44f08d4 shaders al vuelo)" --notes "Metodo principal nuevo: shaders al vuelo. La preparacion ya no descubre ni traduce el juego entero; solo entran los shaders que el juego ya pidio jugando (capturas + cache compartida + checkpoint incremental), el host recarga el bundle cuando crece sin reiniciar, y un bundle completo anterior nunca se pisa. Metodo viejo de respaldo con KYVREN_SHADER_ONTHEFLY=0. APK firmado CN=KYVREN; entorno verificado." --latest
+            gh release create "$TAG" kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-rootfs.pkg packaging/android-apk/.cache/env-dist/environment-tool.pkg packaging/android-apk/.cache/env-dist/environment-agent.pkg packaging/android-apk/.cache/profiles/*.zip --repo "${{ github.repository }}" --target 18fedcf21a06c828cd1ba4cc4381a84515890dee --title "KYVREN 1.0-beta (18fedcf2 paquetes viejos directos)" --notes "Paquetes montados de preparaciones anteriores entran directo leyendo del archivo original, sin repreparar: la comprobacion previa usa el lector del host y solo bloquea si ese lector falla sin carpeta de respaldo, con el motivo real. APK firmado CN=KYVREN; entorno verificado." --latest
           fi
