@@ -67,7 +67,7 @@ jobs:
           ls -lh android/kyvren/build/outputs/apk/release/*.apk
           cp android/kyvren/build/outputs/apk/release/*.apk kyvren-release.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs kyvren-release.apk | tee cert.txt
-          grep -qi "5d5bcb4629c7a713fb76993adcca2a613942ce6de796b527e2cfb9d9918ae8b3" cert.txt
+          grep -qi "89f617d4f13f482448007f56740f639ce2a14e0ae796b527e2cfb9d9918ae8b3" cert.txt
           find packaging/android-apk/.cache -maxdepth 3 -type f | sort; ls -lh packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip || true
           sha256sum kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip
       - uses: actions/upload-artifact@v7
@@ -84,9 +84,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=kyvren-v1.0-beta-e639b914-nube
+          TAG=kyvren-v1.0-beta-5d5bcb46-nube
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "release ya existe"
           else
-            gh release create "$TAG" kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-rootfs.pkg packaging/android-apk/.cache/env-dist/environment-tool.pkg packaging/android-apk/.cache/env-dist/environment-agent.pkg packaging/android-apk/.cache/profiles/*.zip --repo "${{ github.repository }}" --target 5d5bcb4629c7a713fb76993adcca2a613942ce6d --title "KYVREN 1.0-beta (e639b914 nube)" --notes "Ritmo termico en preparacion: Ignorar y seguir ya no reinicia el telefono. APK firmado CN=KYVREN; entorno verificado." --latest
+            gh release create "$TAG" kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-rootfs.pkg packaging/android-apk/.cache/env-dist/environment-tool.pkg packaging/android-apk/.cache/env-dist/environment-agent.pkg packaging/android-apk/.cache/profiles/*.zip --repo "${{ github.repository }}" --target 5d5bcb4629c7a713fb76993adcca2a613942ce6d --title "KYVREN 1.0-beta (5d5bcb46 montaje directo)" --notes "Montaje directo desde el archivo original sin doble espacio, con respaldo clasico visible y fallback al contenedor. APK firmado CN=KYVREN; entorno verificado." --latest
           fi
