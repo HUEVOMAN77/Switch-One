@@ -55,7 +55,7 @@ jobs:
           sha256sum files/*
       - name: Publicar release
         run: |
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+          gh release upload "$TAG" files/kyvren-release.apk files/environment-rootfs.pkg files/environment-tool.pkg files/environment-agent.pkg files/nx2arm-profiles-r1-bf1e4edd.zip --repo "${{ github.repository }}" --clobber; if false; then
             echo "release ya existe"
           else
             gh release create "$TAG" \
