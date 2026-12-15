@@ -236,7 +236,7 @@ class ModulesInCache(unittest.TestCase):
     def test_keep_extracted_is_off_by_default(self):
         # The classic and plain mounted paths are unchanged without the
         # explicit flag: the extracted RomFS still prunes at pack time.
-        self.assertFalse(Options().mount_keep_extracted)
+        self.assertFalse(Options(folder=self.work).mount_keep_extracted)
 
 
 if __name__ == '__main__':
