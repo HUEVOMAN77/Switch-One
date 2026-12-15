@@ -8,7 +8,7 @@ on:
       ref:
         description: Commit exacto a compilar
         required: true
-        default: ba6af6f9f860c6d85277f7179c0749051a1ae5a9
+        default: 3db6c2d373c80826266fe0df1de9fa780629790e
 permissions:
   contents: read
 jobs:
@@ -18,9 +18,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || 'ba6af6f9f860c6d85277f7179c0749051a1ae5a9' }}
+          ref: ${{ inputs.ref || '3db6c2d373c80826266fe0df1de9fa780629790e' }}
       - name: Verificar head exacto
-        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref || 'ba6af6f9f860c6d85277f7179c0749051a1ae5a9' }}"
+        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref || '3db6c2d373c80826266fe0df1de9fa780629790e' }}"
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
@@ -72,7 +72,7 @@ jobs:
           sha256sum kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip
       - uses: actions/upload-artifact@v7
         with:
-          name: kyvren-ba6af6f9
+          name: kyvren-3db6c2d3
           path: |
             kyvren-release.apk
             packaging/android-apk/.cache/env-dist/environment-rootfs.pkg
