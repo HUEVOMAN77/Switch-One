@@ -155,3 +155,12 @@ object FpsCounterSettings {
     /** ¿Está prendido el contador en este pack? */
     fun readEnabled(pack: File): Boolean = SettingsTxt.value(pack, "fps")?.toIntOrNull() == 1
 }
+
+/** FighterZ (0100A250097F0000): handheld forzado al arrancar. Docked renderiza
+ *  1920x1080 para una pantalla 1600x720 (log 2026-12-14: frame p50 49 ms,
+ *  GPU 21,6 ms, thermal SEVERE 75 C, 21 FPS en pelea); handheld es 1280x720,
+ *  -55,6 % de píxeles. settings.txt docked= es lo que el host lee por sobre
+ *  env.txt/game.cfg, así que se escribe ahí. Solo este título: Wonder intacto. */
+object DockedSettings {
+    fun forceHandheld(pack: File) = SettingsTxt.write(pack, "docked", 0)
+}

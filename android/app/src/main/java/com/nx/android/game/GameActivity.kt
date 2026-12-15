@@ -85,6 +85,7 @@ import com.nx.android.data.Gamespec
 import com.nx.android.data.ModStore
 import com.nx.android.data.MotionSettings
 import com.nx.android.data.PrefsStore
+import com.nx.android.data.DockedSettings
 import com.nx.android.data.FpsCounterSettings
 import com.nx.android.data.TurboSettings
 import com.nx.android.domain.KvpkLibrary
@@ -1056,6 +1057,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         // la app escribe el estilo en settings.txt antes de Native.start, y el host
         // lo lee al arrancar (settings_load) y lo dibuja en cada present.
         FpsCounterSettings.apply(File(pack), prefs.bool(PrefsStore.FPS_COUNTER, true))
+        // FighterZ: handheld forzado (720p) — docked 1080p en pantalla 720p
+        // costaba frame p50 49 ms y thermal SEVERE en el log de Edward.
+        if (titleId.equals("0100A250097F0000", ignoreCase = true)) {
+            DockedSettings.forceHandheld(File(pack))
+            AppLog.line("[fighterz] handheld forzado (docked=0): render 720p")
+        }
         // Sistema Dual Fase 3: el Modo Turbo de Configuración manda al arrancar:
         // la fila DM_TURBO queda escrita en env.txt antes de Native.start y el host
         // la obedece (activado: solo donde el perfil no eligió; desactivado: las
