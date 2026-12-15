@@ -9,6 +9,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -99,6 +100,10 @@ import com.nx.android.R
 import com.nx.android.agent.runtime.AgentModelStore
 import com.nx.android.data.AssistantFixClient
 import com.nx.android.data.StubFixStore
+import com.nx.android.data.drivers.DriverCatalog
+import com.nx.android.data.drivers.Drivers
+import com.nx.android.domain.drivers.Driver
+import com.nx.android.domain.drivers.DriverRelease
 import com.nx.android.domain.StubFix
 import com.nx.android.app.AppActions
 import com.nx.android.app.AudioResumeDialog
@@ -4206,6 +4211,10 @@ private fun KyvrenDetail(
                         onShareLog = onShareLog,
                     )
                 }
+                if (entry.pack != null) {
+                    Spacer(Modifier.height(16.dp))
+                    KyvrenDriverSection(entry = entry, onToast = onToast)
+                }
                 Spacer(Modifier.height(16.dp))
                 KyvrenDiagnosisCard(
                     entry = entry,
@@ -4222,6 +4231,150 @@ private fun KyvrenDetail(
                 )
             }
         }
+    }
+}
+
+
+/**
+ * Driver Vulkan de este juego, elegido a mano: automático (KYVREN elige
+ * el Turnip de la GPU), el del sistema, cualquier driver instalado,
+ * descargar uno del catálogo o agregar uno desde un archivo (.zip de
+ * AdrenoTools o .so suelto). Solo escribe la fila DM_VK_DRIVER del
+ * paquete de este juego; la elección manual gana sobre el automático y
+ * los demás juegos no se tocan. Se aplica al próximo arranque.
+ */
+@Composable
+private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
+    val pack = entry.pack?.pack ?: return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var installed by remember(entry.titleId) { mutableStateOf<List<Driver>>(emptyList()) }
+    var row by remember(entry.titleId) { mutableStateOf<String?>(null) }
+    var loaded by remember(entry.titleId) { mutableStateOf(false) }
+    var busy by remember(entry.titleId) { mutableStateOf(false) }
+
+    fun refresh() {
+        scope.launch {
+            val (drivers, current) = withContext(Dispatchers.IO) {
+                runCatching { Drivers.ensureShipped(context) }
+                val list = runCatching { Drivers.list(context) }.getOrDefault(emptyList())
+                list to runCatching { StubFixStore.manualDriver(pack) }.getOrNull()
+            }
+            installed = drivers
+            row = current
+            loaded = true
+        }
+    }
+    LaunchedEffect(entry.titleId) { refresh() }
+
+    fun choose(driver: String?, label: String) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { StubFixStore.setManualDriver(pack, driver) }.isSuccess
+            }
+            busy = false
+            if (ok) {
+                row = driver
+                onToast("Driver de este juego: $label. Se aplica al próximo arranque")
+            } else onToast("No pude guardar el driver de este juego")
+        }
+    }
+
+    fun download(release: DriverRelease) {
+        if (busy) return
+        busy = true
+        onToast("Descargando ${release.title}…")
+        scope.launch {
+            val result = DriverCatalog.download(context, release) { }
+            busy = false
+            result.onSuccess { driver ->
+                installed = withContext(Dispatchers.IO) {
+                    runCatching { Drivers.list(context) }.getOrDefault(installed)
+                }
+                choose(driver.library.absolutePath, driver.label)
+            }.onFailure {
+                onToast("No pude descargar ${release.title}: revisá tu conexión")
+            }
+        }
+    }
+
+    val pickDriver = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null || busy) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    var name = "driver.zip"
+                    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val at = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (at >= 0 && cursor.moveToFirst()) {
+                            cursor.getString(at)?.takeIf { it.isNotBlank() }?.let { name = it }
+                        }
+                    }
+                    val dir = File(context.cacheDir, "driver_import").apply { mkdirs() }
+                    val file = File(dir, name.substringAfterLast('/'))
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: error("sin lectura")
+                    input.use { stream ->
+                        file.outputStream().use { stream.copyTo(it) }
+                    }
+                    Drivers.install(context, file).getOrThrow()
+                }
+            }
+            busy = false
+            result.onSuccess { driver ->
+                installed = withContext(Dispatchers.IO) {
+                    runCatching { Drivers.list(context) }.getOrDefault(installed)
+                }
+                choose(driver.library.absolutePath, driver.label)
+            }.onFailure {
+                onToast("Ese archivo no es un driver válido: tiene que ser el .zip de AdrenoTools o un .so")
+            }
+        }
+    }
+
+    val currentRow = row
+    val currentLabel = when {
+        !loaded -> "leyendo…"
+        currentRow == null -> "Automático"
+        currentRow == "" -> "Sistema"
+        else -> installed.firstOrNull { it.library.absolutePath == currentRow }?.label
+            ?: File(currentRow).parentFile?.name ?: "manual"
+    }
+    Text("Driver de este juego", color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "Actual: $currentLabel. Automático deja que KYVREN elija el Turnip de tu GPU; " +
+            "si elegís uno a mano, ese manda solo en este juego.",
+        color = KyvMuted, fontSize = 12.5.sp,
+    )
+    Spacer(Modifier.height(10.dp))
+    KyvrenChip("Automático", loaded && row == null) { choose(null, "Automático") }
+    Spacer(Modifier.height(8.dp))
+    KyvrenChip("Sistema", loaded && row == "") { choose("", "Sistema") }
+    installed.forEach { driver ->
+        Spacer(Modifier.height(8.dp))
+        KyvrenChip(driver.label, row == driver.library.absolutePath) {
+            choose(driver.library.absolutePath, driver.label)
+        }
+    }
+    DriverCatalog.RELEASES
+        .filter { release -> installed.none { it.name.equals(release.metaName, true) } }
+        .forEach { release ->
+            Spacer(Modifier.height(8.dp))
+            KyvrenChip("Descargar ${release.title}", false) { download(release) }
+        }
+    Spacer(Modifier.height(8.dp))
+    KyvrenChip("Agregar driver desde archivo…", false) {
+        if (!busy) pickDriver.launch(arrayOf("*/*"))
+    }
+    if (busy) {
+        Spacer(Modifier.height(8.dp))
+        Text("Trabajando…", color = KyvMuted, fontSize = 12.5.sp)
     }
 }
 

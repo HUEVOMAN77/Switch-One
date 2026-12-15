@@ -122,9 +122,22 @@ object StubFixStore {
     }
 
     /** Quita la elección manual de driver para que la regla automática mande al arrancar. */
-    fun clearManualDriver(pack: File) {
+    fun clearManualDriver(pack: File) = setManualDriver(pack, null)
+
+    /**
+     * La fila de driver de este juego, tal cual está en env.txt: null es
+     * automático (KYVREN elige el Turnip de la GPU al arrancar), "" es el
+     * driver del sistema elegido a propósito, y una ruta es el driver que
+     * el jugador eligió. La elección manual gana siempre sobre el
+     * automático (AutoDriver.decide), así que esto es todo lo que la
+     * pantalla necesita leer y escribir.
+     */
+    fun manualDriver(pack: File): String? = PackEnvStore.current(pack).second
+
+    /** Fija el driver de este juego (null = automático, "" = sistema, ruta = ese driver). */
+    fun setManualDriver(pack: File, driver: String?) {
         val lang = PackEnvStore.current(pack).first
-        PackEnvStore.set(pack, lang, null)
+        PackEnvStore.set(pack, lang, driver)
     }
 
     /**
