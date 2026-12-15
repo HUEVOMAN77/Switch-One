@@ -222,6 +222,8 @@ private data class KyvPrepareError(
     /** Reintentar conserva el modo: un fallo comprimiendo no reintenta clásico en silencio. */
     val romfsKvpk: Boolean = false,
     val classicBytesBefore: Long = 0,
+    /** Lo frenó el vigilante térmico: el diálogo ofrece «Ignorar y seguir». */
+    val thermal: Boolean = false,
 )
 
 /** Estado de preparación visible en grilla, Inicio y detalle. */
@@ -301,8 +303,12 @@ fun KyvrenRoot(
     // CANCELLED descarta motivos) y que el trabajo quede fallido con
     // motivo, sin re-encolarse solo en bucle.
     var watchdogCancelReason by remember {
-        mutableStateOf<Pair<String, String>?>(null)
+        mutableStateOf<Triple<String, String, Boolean>?>(null)
     }
+    // Edward eligió «Ignorar y seguir» ante el aviso térmico: en esta
+    // sesión el vigilante ya no cancela por calor (el de espacio sí,
+    // siempre). Al cerrar la app vuelve la protección.
+    var ignoreThermal by remember { mutableStateOf(false) }
     var queuePauseOverride by remember { mutableStateOf(false) }
     var queuePauseCanOverride by remember { mutableStateOf(false) }
     var autoScanStarted by remember { mutableStateOf(false) }
@@ -524,7 +530,7 @@ fun KyvrenRoot(
         if (percent in 0..15 && !charging) {
             return@runCatching "Batería baja ($percent%) sin cargar: cola en pausa."
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (!ignoreThermal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             val thermal = power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE
             if (thermal >= PowerManager.THERMAL_STATUS_SEVERE) {
@@ -610,6 +616,21 @@ fun KyvrenRoot(
         val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         (power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >=
             PowerManager.THERMAL_STATUS_SEVERE
+    }.getOrDefault(false)
+
+    /**
+     * Térmico crítico: el escalón anterior a que el propio teléfono se
+     * proteja reiniciándose (Kimetsu 2026-12-15: «Ignorar y seguir» en
+     * SEVERE dejó la etapa pesada a máxima carga y el equipo se reinició
+     * solo). Este freno manda incluso con «Ignorar y seguir»: se detiene
+     * la preparación y retoma del checkpoint, en vez de perder el teléfono
+     * entero a mitad de camino.
+     */
+    fun thermalCritical(): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@runCatching false
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        (power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >=
+            PowerManager.THERMAL_STATUS_CRITICAL
     }.getOrDefault(false)
 
     /**
@@ -1230,6 +1251,7 @@ fun KyvrenRoot(
                 autoLaunch = true,
                 reason = failedPrepares.getValue(key),
                 entry = entry,
+                thermal = failedPrepares.getValue(key).contains("muy caliente"),
             )
         } else if (entry.mount != null) {
             // Camino único: carpeta -> preparar paquete comprimido KVPK
@@ -1906,8 +1928,10 @@ fun KyvrenRoot(
                             }
                         }
                         port.phase == PortPhase.CANCELLED -> {
-                            val watchdog = watchdogCancelReason
-                                ?.takeIf { it.first == job.key }?.second
+                            val watchdogTriple = watchdogCancelReason
+                                ?.takeIf { it.first == job.key }
+                            val watchdog = watchdogTriple?.second
+                            val watchdogThermal = watchdogTriple?.third == true
                             if (watchdog == null) {
                                 // Edward lo canceló: ni diálogo ni marca de error.
                                 library.rescan()
@@ -1920,7 +1944,9 @@ fun KyvrenRoot(
                                 failedPrepares = failedPrepares + (job.key to watchdog)
                                 queuePausedReason = watchdog
                                 queuePauseOverride = false
-                                queuePauseCanOverride = false
+                                // Solo el calor se puede ignorar; el
+                                // espacio nunca se salta desde acá.
+                                queuePauseCanOverride = watchdogThermal
                                 library.rescan()
                                 if (job.tapped) {
                                     prepareError = KyvPrepareError(
@@ -1936,6 +1962,7 @@ fun KyvrenRoot(
                                         },
                                         romfsKvpk = job.romfsKvpk,
                                         classicBytesBefore = job.classicBytesBefore,
+                                        thermal = watchdogThermal,
                                     )
                                 }
                             }
@@ -1985,11 +2012,12 @@ fun KyvrenRoot(
     // (Kimetsu 2026-12-15). El porter tiene su propio vigilante de disco;
     // este es la segunda red desde la app. El motivo se escribe antes de
     // cancelar y la rama CANCELLED lo deja fallido sin reintento solo.
-    LaunchedEffect(port.running, currentPrepare?.key) {
+    LaunchedEffect(port.running, currentPrepare?.key, ignoreThermal) {
         val job = currentPrepare ?: return@LaunchedEffect
         if (!port.running) return@LaunchedEffect
         var underFloor = 0
         var severe = 0
+        var critical = 0
         while (port.running && currentPrepare?.key == job.key) {
             delay(5_000)
             if (!port.running || currentPrepare?.key != job.key) break
@@ -1997,19 +2025,28 @@ fun KyvrenRoot(
             underFloor = if (free != null &&
                 free < PreparedPackReuse.SPACE_MARGIN_BYTES
             ) underFloor + 1 else 0
-            severe = if (thermalSevere()) severe + 1 else 0
+            // «Ignorar y seguir» de Edward apaga la rama SEVERE (el porter
+            // baja el ritmo solo, prep_guard.ThermalPacer); la de espacio
+            // y la CRITICAL siguen cancelando siempre: CRITICAL es el
+            // escalón anterior al reinicio del equipo.
+            severe = if (!ignoreThermal && thermalSevere()) severe + 1 else 0
+            critical = if (thermalCritical()) critical + 1 else 0
+            val thermalStop = severe >= 2 && underFloor < 2 && critical < 2
             val reason = when {
                 underFloor >= 2 -> "Preparación detenida para no congelar el teléfono: " +
                     "quedan ${formatGb(free ?: 0L)} libres (piso de seguridad 1,5 GB). " +
                     "Liberá espacio hasta tener el tamaño del juego + 1,5 GB libres y " +
                     "reintentá: retoma del checkpoint, sin empezar de cero."
+                critical >= 2 -> "Preparación detenida para que el teléfono no se " +
+                    "reinicie solo: está en calor crítico. Dejalo enfriar unos " +
+                    "minutos y reintentá: retoma del checkpoint, sin empezar de cero."
                 severe >= 2 -> "Preparación detenida para no congelar el teléfono: " +
-                    "está muy caliente. Dejalo enfriar y reintentá: retoma del " +
-                    "checkpoint, sin empezar de cero."
+                    "está muy caliente. Dejalo enfriar, o tocá «Ignorar y seguir» " +
+                    "para continuar a ritmo seguro: retoma del checkpoint, sin empezar de cero."
                 else -> null
             }
             if (reason != null) {
-                watchdogCancelReason = job.key to reason
+                watchdogCancelReason = Triple(job.key, reason, thermalStop)
                 actions.onToast(reason)
                 actions.onCancelPort()
                 break
@@ -2328,6 +2365,11 @@ fun KyvrenRoot(
                 canResume = queuePauseCanOverride,
                 progress = port.progress,
                 onResume = {
+                    // «Ignorar y seguir»: si la pausa era por calor, el
+                    // vigilante térmico queda apagado esta sesión.
+                    if (queuePausedReason?.contains("caliente") == true) {
+                        ignoreThermal = true
+                    }
                     queuePauseOverride = true
                     queuePausedReason = null
                     startNextPrepare()
@@ -2589,6 +2631,27 @@ fun KyvrenRoot(
             KyvrenPrepareErrorDialog(
                 error = error,
                 onClose = { prepareError = null },
+                onIgnoreThermal = {
+                    // Edward decide seguir pese al calor: vigilante
+                    // térmico apagado esta sesión y retoma del checkpoint.
+                    ignoreThermal = true
+                    queuePauseOverride = true
+                    queuePausedReason = null
+                    prepareError = null
+                    requestPrepare(
+                        KyvPrepareJob(
+                            key = error.key,
+                            name = error.name,
+                            titleId = error.titleId,
+                            basePath = error.basePath,
+                            mountPath = error.mountPath,
+                            tapped = true,
+                            autoLaunch = error.autoLaunch,
+                            romfsKvpk = error.romfsKvpk,
+                            classicBytesBefore = error.classicBytesBefore,
+                        )
+                    )
+                },
                 onRetry = {
                     prepareError = null
                     requestPrepare(
@@ -4217,7 +4280,7 @@ private fun KyvrenPrepareBanner(
         if (canResume && pausedReason != null && current == null) {
             Spacer(Modifier.width(14.dp))
             Text(
-                "Seguir igual",
+                "Ignorar y seguir",
                 color = KyvWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(KyvRed)
                     .clickable { onResume() }
@@ -4287,6 +4350,7 @@ private fun KyvrenFolderPrompt(onPickFolder: () -> Unit, onDismiss: () -> Unit) 
 private fun KyvrenPrepareErrorDialog(
     error: KyvPrepareError,
     onClose: () -> Unit,
+    onIgnoreThermal: () -> Unit,
     onRetry: () -> Unit,
     onPrepareClassic: () -> Unit,
     onShareLog: () -> Unit,
@@ -4316,6 +4380,11 @@ private fun KyvrenPrepareErrorDialog(
             )
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (error.thermal) {
+                    KyvrenRedButton(
+                        "Ignorar y seguir", Icons.Filled.PlayArrow,
+                    ) { onIgnoreThermal() }
+                }
                 KyvrenRedButton("Reintentar", Icons.Filled.Refresh) { onRetry() }
                 if (error.mountPath != null || error.romfsKvpk) {
                     Text(
