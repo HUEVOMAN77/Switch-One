@@ -4349,7 +4349,9 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
     Spacer(Modifier.height(6.dp))
     Text(
         "Actual: $currentLabel. Automático deja que KYVREN elija el Turnip de tu GPU; " +
-            "si elegís uno a mano, ese manda solo en este juego.",
+            "si elegís uno a mano, ese manda solo en este juego. Los de descargar salen " +
+            "del repositorio oficial de drivers AdrenoTools (K11MCH1/AdrenoToolsDrivers) " +
+            "y de StevenMXZ/Vauzi-17; se instalan y quedan elegidos solos.",
         color = KyvMuted, fontSize = 12.5.sp,
     )
     Spacer(Modifier.height(10.dp))
@@ -4366,7 +4368,9 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
         .filter { release -> installed.none { it.name.equals(release.metaName, true) } }
         .forEach { release ->
             Spacer(Modifier.height(8.dp))
-            KyvrenChip("Descargar ${release.title}", false) { download(release) }
+            val compat = if (release.compatible642L) " · compatible con tu Adreno 642L" else ""
+            val source = if (release.repo.isNotBlank()) " · ${release.repo}" else ""
+            KyvrenChip("Descargar ${release.title}$compat$source", false) { download(release) }
         }
     Spacer(Modifier.height(8.dp))
     KyvrenChip("Agregar driver desde archivo…", false) {

@@ -22,4 +22,8 @@ data class DriverRelease(
     val metaName: String,
     val note: DriverNote,
     val url: String,
+    /** Repositorio público de donde sale, para que el jugador sepa la fuente. */
+    val repo: String = "",
+    /** Marcado solo cuando el driver declara soporte para Adreno 6xx (642L incluida). */
+    val compatible642L: Boolean = false,
 )
