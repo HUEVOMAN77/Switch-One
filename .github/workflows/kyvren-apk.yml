@@ -10,7 +10,7 @@ on:
         required: true
         default: e639b9142c6c56b5ec2d6034ea6d1ce12e0f62e6
 permissions:
-  contents: read
+  contents: write
 jobs:
   kyvren:
     runs-on: ubuntu-latest
@@ -80,3 +80,13 @@ jobs:
             packaging/android-apk/.cache/env-dist/environment-agent.pkg
             packaging/android-apk/.cache/profiles/*.zip
           retention-days: 14
+      - name: Publicar release con entorno
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=kyvren-v1.0-beta-e639b914-nube
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "release ya existe"
+          else
+            gh release create "$TAG" kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-rootfs.pkg packaging/android-apk/.cache/env-dist/environment-tool.pkg packaging/android-apk/.cache/env-dist/environment-agent.pkg packaging/android-apk/.cache/profiles/*.zip --repo "${{ github.repository }}" --target e639b9142c6c56b5ec2d6034ea6d1ce12e0f62e6 --title "KYVREN 1.0-beta (e639b914 nube)" --notes "Ritmo termico en preparacion: Ignorar y seguir ya no reinicia el telefono. APK firmado CN=KYVREN; entorno verificado." --latest
+          fi
