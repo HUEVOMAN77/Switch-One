@@ -390,6 +390,16 @@ static void pkg_upload(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int track_
     pkg_upload_(im, t, f, track_writes);
     clock_gettime(CLOCK_MONOTONIC, &b); g_pkg_ns += (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)); g_pkg_n++; g_pkg_bytes += t->L.size;
 }
+// DM_VK_DIRTY_HOT=1 (opt-in, default off): a tracked texture whose pages are written again within
+// HOT_GAP presents, HOT_STREAK times in a row, is being rewritten by the CPU as a matter of course
+// (FighterZ tex_dirty_upload: ~244k fault-released pages in one run). Protecting it again only buys
+// the next fault, a full-span mprotect each way and the re-upload. A hot texture stays writable and
+// its bytes are hash-checked once a present at lookup (pkg_hash, already kept); changed bytes
+// re-upload exactly as the dirty path does, unchanged bytes for HOT_QUIET presents re-protect it.
+// A torn read while the game writes mid-hash self-corrects next present (the hash then differs).
+// Only textures up to HOT_MAX_BYTES: hashing a huge one every present can cost more than faulting.
+enum { HOT_GAP = 2, HOT_STREAK = 6, HOT_QUIET = 180, HOT_MAX_BYTES = 8 << 20 };
+static int dirty_hot_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("DM_VK_DIRTY_HOT"); on = e && atoi(e) != 0; } return on; }
 static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int track_writes) {
     { static int n; const char *e = getenv("DM_VK_LOG_UPLOADS"); if (e && atoi(e) && n < 60) { n++;   // which packaged textures are (re-)uploaded
         VKLOG("upload: serial %llu %ux%ux%u nvn format %#x (vk %d) target %d levels %u layers %u flags %#x stride %u size %llu mem %p, tileH*100+pkg_block_h %d%s",
@@ -408,9 +418,9 @@ static void pkg_upload_(vkimg_t *im, const tex_t *t, const vkfmt_t *f, int track
             VKLOG("sparse upload: serial %llu %ux%ux%u format %#x levels %u flags %#x size %#llx mem %p pool %p tileH %u: %#llx bytes not mapped%s", (unsigned long long)t->serial, t->d.width, t->d.height,
                   t->d.depth, t->d.format, im->levels, t->d.flags, (unsigned long long)t->L.size, (const void *)t->mem, t->pool, t->L.tileH, (unsigned long long)miss, im->packaged > 1 ? " (again)" : ""); } }
     } else if (track_writes) {
-        nvn_dirty_protect(t->mem, t->L.size);
+        if (!im->pkg_hot) nvn_dirty_protect(t->mem, t->L.size);   // hot: stays writable, hash-checked at lookup (DM_VK_DIRTY_HOT)
         im->pkg_stamp = nvn_dirty_now(); im->pkg_span = nvn_dirty_span(t->mem, t->L.size); im->pkg_seen = im->pkg_stamp;
-        im->pkg_mem = t->mem; im->pkg_len = t->L.size; im->pkg_released = 0; im->pkg_hash = pkg_hash(t->mem, t->L.size);
+        im->pkg_mem = t->mem; im->pkg_len = t->L.size; im->pkg_released = im->pkg_hot; im->pkg_hash = pkg_hash(t->mem, t->L.size);
     }
     int linear = (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) != 0;
     unsigned bw = f->bw ? f->bw : 1, bh = f->bh ? f->bh : 1, bpb = f->bpb;
@@ -538,6 +548,11 @@ static vkimg_t *vk_tex_(const tex_t *t) {
         else {
             uint64_t now = nvn_dirty_now();
             if (im->pkg_sparse) { if (nvn_sparse_since(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size, im->pkg_vgen, im->pkg_stamp)) pkg_upload(im, t, f, 1); }   // mapped or written since
+            else if (im->pkg_hot) {   // DM_VK_DIRTY_HOT: no protection to fault on; the bytes decide, once a present
+                if (im->pkg_hot_frame != g_tex_frame) { im->pkg_hot_frame = g_tex_frame;
+                    if (pkg_hash(t->mem, t->L.size) != im->pkg_hash) { im->pkg_hot_quiet = 0; pkg_upload(im, t, f, 1); }
+                    else if (++im->pkg_hot_quiet >= HOT_QUIET) { im->pkg_hot = 0; im->pkg_hot_streak = 0; im->pkg_hot_quiet = 0;
+                        nvn_dirty_protect(t->mem, t->L.size); im->pkg_stamp = nvn_dirty_now(); im->pkg_released = 0; } } }
             else if (now != im->pkg_seen && nvn_dirty_since_span(im->pkg_span, t->mem, t->L.size, im->pkg_stamp)) {   // pages written since the upload
                 // The GPU wrote the image since (a compute shader's image stores, a copy, a render) and its storage still holds the bytes of the upload: the writes were around
                 // it on shared pages, and an upload would put the CPU's bytes over the GPU's. Monster Hunter Rise's spot light profiles (512x1x64 R16F, written by a compute
@@ -545,7 +560,12 @@ static vkimg_t *vk_tex_(const tex_t *t) {
                 // those lights (the character maker, cutscenes) came out black. A sparse texture has no memory at t->mem to hash (it takes the branch above)
                 if (im->gpu_w && pkg_hash(t->mem, t->L.size) == im->pkg_hash) { nvn_dirty_protect(t->mem, t->L.size); im->pkg_stamp = nvn_dirty_now(); im->pkg_released = 0;
                     static int nl; if (nl++ < 16) VKLOG("texture %ux%u nvn format %#x at %p: its pages were written, its bytes are as uploaded and the GPU wrote it: kept", t->d.width, t->d.height, t->d.format, (const void *)t->mem); }
-                else pkg_upload(im, t, f, 1);
+                else { if (dirty_hot_on() && t->L.size <= HOT_MAX_BYTES) {
+                        im->pkg_hot_streak = im->pkg_last_dirty && g_tex_frame - im->pkg_last_dirty <= HOT_GAP ? im->pkg_hot_streak + 1 : 1;
+                        im->pkg_last_dirty = g_tex_frame;
+                        if (im->pkg_hot_streak >= HOT_STREAK) { im->pkg_hot = 1; im->pkg_hot_quiet = 0; im->pkg_hot_frame = g_tex_frame;
+                            static int nh; if (nh++ < 16) VKLOG("texture %ux%u nvn format %#x at %p: CPU-rewritten %d times in a row, leaving write-protection (DM_VK_DIRTY_HOT)", t->d.width, t->d.height, t->d.format, (const void *)t->mem, im->pkg_hot_streak); } }
+                    pkg_upload(im, t, f, 1); }
             }
             im->pkg_seen = now;
         }

@@ -299,6 +299,28 @@ void dm_perf_replay_thread(void) {
     state = 1;
 }
 
+// DM_PIN_GUEST_BIG (hle_thread.c, default off; KYVREN sets it only for
+// FighterZ): the calling guest thread, when its Switch priority is in the
+// main thread's band (<= 44), kept to the big cores -- the same set
+// DM_PIN_REPLAY's need-big form uses for the replay thread, so on a Nova 10
+// (778G) that is the four Cortex-A78 cores, never the single prime core
+// alone. Workers above that band are not pinned: 42 guest threads all
+// user-interactive would crowd four cores and starve each other; the
+// scheduler still spreads them, and their QoS is unchanged. Modo Turbo off
+// means no pin, whatever the switch says (the player's OFF is respected, as
+// with DM_PIN_REPLAY). A refusal or unknown core clocks leave the thread to
+// the scheduler and are logged once: affinity is a placement hint, never a
+// condition to run.
+int dm_perf_pin_self_big(const char *who, int prio) {   // 1 = pinned, 0 = left to the scheduler (Turbo off, refused, clocks unknown)
+    if (!turbo_on()) return 0;
+    char l[160]; long hi;
+    int r = pin_set(2, l, sizeof l, &hi);
+    if (r == -2) { static int said; if (!said++) LOG("[perf] DM_PIN_GUEST_BIG: the cores' clocks are unknown or all alike, guest threads not pinned"); return 0; }
+    if (r) { static int said; if (!said++) LOG("[perf] DM_PIN_GUEST_BIG: sched_setaffinity refused CPUs%s (%s); the thread stays with the scheduler", l, strerror(errno)); return 0; }
+    LOG("[perf] DM_PIN_GUEST_BIG: %s (priority %d) on CPUs%s (big cores, up to %ld MHz)", who, prio, l, hi);
+    return 1;
+}
+
 static int64_t g_work_start;
 // ---- adaptive frame rate: when the frames do not fit the period the game asks for, presentation steps to a longer one the display divides evenly
 // (60 → 40 → 30 fps; 40 asks the display for 120 Hz), and back when they fit the shorter one with room; a steady rate instead of alternating

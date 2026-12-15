@@ -1694,6 +1694,60 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
     }
 }
 
+
+// DM_VK_XSETCACHE (default off; gfx_vk_exec_descriptors.inc g_psetc): descriptor sets and driver segments that live across
+// submissions. The per-slot pools above are reset in slot_recycle and the scratch blocks rewound, so nothing allocated from
+// them may be referenced by a later submission. These pools/arena are append-only and never reset or rewound: a set made
+// here is written once (vkUpdateDescriptorSets at creation, while no submission references it) and only bound afterwards,
+// which Vulkan allows in any number of pending command buffers. Both are capped; past the cap the caller falls back to the
+// per-submission path, so the leak is bounded (PSET_MAX sets, PSCRATCH_MAX bytes) and no eviction ever frees a set the GPU
+// may still be reading. Replay thread only, like vk_alloc_set/vk_scratch (g_sub_lock).
+enum { PSET_MAX = 4096 };
+#define PSCRATCH_MAX (16u << 20)
+static VkDescriptorPool *g_pdp; static int g_npdp, g_cappdp, g_pdp_cur, g_psets;
+static uint32_t g_pdp_used[9], g_pdp_sets; static int g_pdp_counted = -1;
+VkDescriptorSet vk_alloc_set_persistent(VkDescriptorSetLayout l) {
+    if (g_psets >= PSET_MAX) return VK_NULL_HANDLE;
+    pthread_mutex_lock(&g_dsl_mu); const uint32_t *need = nvn_hm_get(&g_dsl_need, &l); pthread_mutex_unlock(&g_dsl_mu);
+    for (;;) {
+        if (g_pdp_cur == g_npdp) {
+            VkDescriptorPoolSize sz[9]; uint32_t nz = 0;
+            for (int t = 0; t < 9; t++) if (DP_CAP[t]) sz[nz++] = (VkDescriptorPoolSize){(VkDescriptorType)t, DP_CAP[t]};
+            VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, DP_SETS, nz, sz};
+            if (g_npdp == g_cappdp) { g_cappdp = g_cappdp ? 2 * g_cappdp : 4; g_pdp = realloc(g_pdp, g_cappdp * sizeof *g_pdp); if (!g_pdp) die("[vk] persistent descriptor pool table allocation failed"); }
+            VKCHK(vkCreateDescriptorPool(V.dev, &pi, NULL, &g_pdp[g_npdp++]));
+        }
+        if (g_pdp_cur != g_pdp_counted) { memset(g_pdp_used, 0, sizeof g_pdp_used); g_pdp_sets = 0; g_pdp_counted = g_pdp_cur; }
+        int fits = g_pdp_sets < DP_SETS;
+        if (need) for (int t = 0; t < 9 && fits; t++) if (need[t] && g_pdp_used[t] + need[t] > DP_CAP[t]) fits = 0;
+        if (!fits) { g_pdp_cur++; continue; }
+        VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_pdp[g_pdp_cur], 1, &l};
+        VkDescriptorSet set; VkResult r = vkAllocateDescriptorSets(V.dev, &ai, &set);
+        if (r == VK_SUCCESS) { g_pdp_sets++; g_psets++; if (need) for (int t = 0; t < 9; t++) g_pdp_used[t] += need[t]; return set; }
+        if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) die("[vk] vkAllocateDescriptorSets (persistent): %d", r);
+        g_pdp_cur++;
+    }
+}
+static scratch_blk *g_pblk; static int g_npblk, g_cappblk; static VkDeviceSize g_pscratch_used;
+void *vk_persist_scratch(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSize *off) {
+    if (!align) align = 16;
+    if (n > PSCRATCH_MAX || g_pscratch_used + n + align > PSCRATCH_MAX) return NULL;
+    for (int i = 0; i < g_npblk; i++) {
+        scratch_blk *b = &g_pblk[i]; VkDeviceSize o = (b->used + align - 1) & ~(align - 1);
+        if (o + n <= b->size) { g_pscratch_used += o + n - b->used; b->used = o + n; *buf = b->b; *off = o; return b->p + o; }
+    }
+    if (g_npblk == g_cappblk) { g_cappblk = g_cappblk ? 2 * g_cappblk : 4; g_pblk = realloc(g_pblk, g_cappblk * sizeof *g_pblk); if (!g_pblk) die("[vk] persistent scratch block table allocation failed"); }
+    scratch_blk *b = &g_pblk[g_npblk++]; memset(b, 0, sizeof *b);
+    b->size = n > SCRATCH_BLOCK ? (n + 0xffff) & ~0xffffull : SCRATCH_BLOCK;
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, b->size, POOL_USAGE, VK_SHARING_MODE_EXCLUSIVE};
+    VKCHK(vkCreateBuffer(V.dev, &bi, NULL, &b->b));
+    VkMemoryRequirements req; vkGetBufferMemoryRequirements(V.dev, b->b, &req);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, vk_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0)};
+    VKCHK(vkAllocateMemory(V.dev, &ai, NULL, &b->m)); VKCHK(vkBindBufferMemory(V.dev, b->b, b->m, 0));
+    void *m; VKCHK(vkMapMemory(V.dev, b->m, 0, VK_WHOLE_SIZE, 0, &m)); b->p = m;
+    b->used = n; g_pscratch_used += n; *buf = b->b; *off = 0; return b->p;
+}
+
 // ---------------- submissions: begin, CPU-visible effects, commit ----------------
 static void post(post_op o) { vksub_t *s = cur(); if (s->npost == s->cappost) { s->cappost = s->cappost ? 2 * s->cappost : 64; s->post = realloc(s->post, s->cappost * sizeof *s->post); if (!s->post) die("[vk] post list allocation failed"); } s->post[s->npost++] = o; }
 void mtl_init(void) { vk_init(); }

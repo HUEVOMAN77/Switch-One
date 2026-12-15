@@ -109,6 +109,8 @@ void vk_defer_free_image_sub(VkImage i, void *sub);
 void vk_defer_free_view(VkImageView v);
 void vk_defer_free_bview(VkBufferView v);   // a texel buffer view, destroyed when this submission completes
 VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l);    // from this submission's descriptor pools
+VkDescriptorSet vk_alloc_set_persistent(VkDescriptorSetLayout l);   // DM_VK_XSETCACHE: never-reset pools, capped; VK_NULL_HANDLE when the cap is full (gfx_vk_core.c)
+void *vk_persist_scratch(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSize *off);   // DM_VK_XSETCACHE: append-only host-visible arena, never rewound; NULL when its cap is full
 uint64_t vk_fence_done(void);   // the highest submission fence the GPU has completed
 
 // ---- formats and textures (gfx_vk_tex.c) ----
@@ -129,6 +131,7 @@ struct vkimg {
     uint64_t pkg_stamp; const void *pkg_span; uint64_t pkg_seen;
     uint64_t pkg_hash;              // hash of the guest bytes it was last uploaded from: pages written around it with its own bytes unchanged keep what the GPU wrote (gfx_vk_tex.c vk_tex)
     const uint8_t *pkg_mem; size_t pkg_len; uint64_t pkg_used; int pkg_released;   // its storage, the present it was last drawn at, protection given up (vk_tex_sweep)
+    uint64_t pkg_last_dirty, pkg_hot_frame; int pkg_hot, pkg_hot_streak, pkg_hot_quiet;   // DM_VK_DIRTY_HOT (gfx_vk_tex.c): a texture the CPU rewrites most presents leaves write-protection and is hash-checked once a present instead
     uint64_t pkg_vgen; int pkg_sparse;   // a texture of a sparse virtual pool (read through its page table, nvn_sparse_copy): the mapping generation at its upload
     uint64_t used;                  // the present it was last looked up at (vk_tex: evict_overlaps)
     int looked;                     // looked up inside a submission once (vk_tex: its first use, when its content is decided; a lookup outside one records nothing)

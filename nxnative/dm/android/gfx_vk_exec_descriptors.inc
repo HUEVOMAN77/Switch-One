@@ -241,7 +241,25 @@ static size_t g_set_key_used;
 // GPU-written segments must stay outside this immutable cache.
 static struct { uint64_t h, epoch; VkBuffer b; VkDeviceSize o; size_t n; uint8_t data[0x968]; } g_drvc[DRVC];
 uint64_t g_set_key_bypass;   // cacheable misses left uncached because the per-submission key arena is full
-uint64_t g_set_hits, g_set_new, g_ns_set_build, g_ns_set_hash, g_ns_set_new;   // descriptor sets: reused, new; time collecting their descriptors, hashing them, allocating and writing new ones
+uint64_t g_set_hits, g_set_new, g_ns_set_build, g_ns_set_hash, g_ns_set_new;
+// DM_VK_XSETCACHE=1 (default off, profile env row only): the same content-keyed reuse as g_setc, but across submissions.
+// Safety rests on three facts, all checked here, not on the epoch: (1) the lookup still happens AFTER collecting this
+// draw's descriptors, and the full key (every buffer/view/sampler handle, offset and range) is compared byte for byte,
+// so a hit references exactly the objects this collect just resolved -- their lifetime and every collect side effect
+// (texture upload/refresh, last_use, tbuf row copies, readback marking) have already happened for this submission;
+// (2) the set lives in a never-reset pool and is never updated after creation (vk_alloc_set_persistent), so binding it
+// in a later submission cannot meet a pool reset or an in-use update; (3) no descriptor in it points at per-submission
+// scratch, whose bytes are rewound and overwritten when the slot recycles: driver segments go to the append-only
+// persistent arena (drv_shared below, content-compared), and a set collected with a deferred-update shadow, a
+// cross-chunk copy, a sparse snapshot, a per-bind texel copy or a compute indirect segment is poisoned for this cache
+// (g_persist_poison) and takes the old per-submission path. The memo/rmemo are deliberately NOT extended across
+// submissions: they skip collecting, so they would skip (1)'s side effects and need generation guards instead.
+// Bounded and leak-only: PSETC entries, an append-only key arena, capped pools/arena in gfx_vk_core.c; when any cap
+// fills, new sets simply stop being cached. With the flag off none of this runs and Wonder's path is byte-identical.
+enum { PSETC = 8192 };
+static struct { uint64_t h; VkDescriptorSetLayout l; VkDescriptorSet set; size_t off, n; } g_psetc[PSETC];
+static uint64_t g_pset_keys[SET_KEY_ARENA_WORDS]; static size_t g_pset_key_used;
+uint64_t g_pset_hit, g_pset_new, g_pset_poisoned, g_persist_poison;   // persistent hits/new, collects refused for scratch, poison events   // descriptor sets: reused, new; time collecting their descriptors, hashing them, allocating and writing new ones
 // Content hash only indexes a cache: set_key/drv_shared still compare every byte before reuse.
 // Sifu on Fold7: ~20% of replay CPU samples were in the serial multiply/xor chain.
 // Four independent lanes let the CPU overlap long descriptor/driver-segment hashes.
@@ -282,6 +300,20 @@ static size_t set_key(uint64_t key[SET_KEY_WORDS], VkDescriptorSetLayout layout,
 }
 uint64_t g_c2_hit, g_c2_put, g_drv_content;   // driver segments found by the slots' hash, built for that path, and built for the content-hashed path (DM_LOG_FPS line)
 static void drv_shared(int st, int bank, VkBuffer *buf, VkDeviceSize *off, int dyn) {   // the driver segment: built, then one copy per distinct content in the submission
+    if (g_x_setcache && !g_x_nodrvc) {   // DM_VK_XSETCACHE: one immutable copy per distinct content, in the persistent arena.
+        // Always the content path (never the g_c2h hash-only fast path): a hash collision here would poison every later
+        // submission, not just this one, so the bytes are compared before reuse exactly as the g_drvc path below does.
+        static struct { uint64_t h; VkBuffer b; VkDeviceSize o; size_t n; uint8_t data[0x968]; } pc[DRVC];
+        uint8_t d[0x1000]; drv_segment(st, bank, d, dyn);
+        size_t n = bank ? 0x968 : 0x648;
+        uint64_t h = fnv(0xcbf29ce484222325ull, d, n) ^ (uint64_t)(dyn != 0) << 63; unsigned k = (unsigned)(h % DRVC);
+        size_t compare = n > pc[k].n ? n : pc[k].n;
+        if (pc[k].h == h && pc[k].n && !memcmp(pc[k].data, d, compare)) { *buf = pc[k].b; *off = pc[k].o; return; }
+        uint8_t *p = vk_persist_scratch(0x1000, V.props.limits.minUniformBufferOffsetAlignment, buf, off);
+        if (p) { memcpy(p, d, sizeof d); pc[k].h = h; pc[k].b = *buf; pc[k].o = *off; pc[k].n = n;
+            memcpy(pc[k].data, d, n); memset(pc[k].data + n, 0, sizeof pc[k].data - n); return; }
+        g_persist_poison++;   // arena full: this segment falls back to per-submission scratch, so its set must not persist
+    }
     static struct { uint64_t h, epoch; VkBuffer b; VkDeviceSize o; const uint8_t *p; } g_c2c[1024];   // (c2 by its slots: segments by g_c2h)
     if (bank && !dyn && g_c2fast && !g_x_nodrvc) {
         // A hit trusts the 64-bit g_c2h: the slots are not compared. With DM_VK_X_SETVERIFY every hit (g_c2_check) builds the segment again and
@@ -404,6 +436,7 @@ static int sparse_sbuf_desc(uint64_t a, uint64_t n, VkDescriptorBufferInfo *bi) 
     }
     if (size > V.props.limits.maxStorageBufferRange) return 0;
     uint64_t gen = nvn_sparse_gen(); unsigned k = (unsigned)((a >> 8) ^ (n >> 4)) % SPARSE_SBUF_CACHE;
+    g_persist_poison++;   // hit or miss, the snapshot lives in per-submission scratch: its set must not persist (DM_VK_XSETCACHE)
     if (g_sparse_sbuf[k].a == base && g_sparse_sbuf[k].n == size && g_sparse_sbuf[k].epoch == g_set_epoch && g_sparse_sbuf[k].gen == gen) {
         *bi = (VkDescriptorBufferInfo){g_sparse_sbuf[k].buf, g_sparse_sbuf[k].off, size}; return 1;
     }
@@ -554,6 +587,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         if (k == RK_SBUF || k == RK_SBUF_UBO || k == RK_IMG || k == RK_IMG_UBO || k == RK_IMG_TBUF) { vk_readback_unknown(); break; }
         if (d != RD_UBO && d != RD_SAMPLED && d != RD_TBUF && d != RD_IMAGE && d != RD_SAMPLER) { vk_readback_unknown(); break; }
     }
+    uint64_t poison0 = g_persist_poison, cbpath0 = g_cbpath[1] + g_cbpath[2];   // DM_VK_XSETCACHE: scratch-sourced descriptors in this collect (shadow/cross copies count in g_cbpath)
     int memo = st < 3 && !g_x_nosetmemo && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && !g_ubolog_key && g_td_off < 0 && set_memo_ok(s), verify = 0;
     uint32_t vd[96]; uint64_t vum = 0, vim = 0;   // verify: what the memo gave
     if (!memo) g_memo_why[5]++;
@@ -731,9 +765,22 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     if (g_set_key_epoch != g_set_epoch) { g_set_key_used = 0; g_set_key_epoch = g_set_epoch; }
     unsigned k = (unsigned)(h % SETC); uint64_t tb2 = tick(); g_ns_set_hash += tb2 - tb1;
     int cacheable = nk && !g_tracing && !g_x_nosetc;
-    if (cacheable && g_setc[k].epoch == g_set_epoch && g_setc[k].h == h && g_setc[k].l == s->dsl && g_setc[k].n == nk &&
+    int persistable = cacheable && g_x_setcache && !indirect_c0 && g_persist_poison == poison0 &&
+                      g_cbpath[1] + g_cbpath[2] == cbpath0 && g_tbuf_copies == tc0;
+    unsigned pk = (unsigned)(h % PSETC);
+    if (persistable && g_psetc[pk].set && g_psetc[pk].h == h && g_psetc[pk].l == s->dsl && g_psetc[pk].n == nk &&
+        !memcmp(g_pset_keys + g_psetc[pk].off, key, nk * sizeof *key)) { g_set_hits++; g_pset_hit++; set = g_psetc[pk].set; }
+    else if (cacheable && g_setc[k].epoch == g_set_epoch && g_setc[k].h == h && g_setc[k].l == s->dsl && g_setc[k].n == nk &&
         !memcmp(g_set_keys + g_setc[k].off, key, nk * sizeof *key)) { g_set_hits++; set = g_setc[k].set; }
-    else { set = vk_alloc_set(s->dsl); g_set_new++;
+    else { if (g_x_setcache && cacheable && !persistable) g_pset_poisoned++;
+        set = persistable && nk <= SET_KEY_ARENA_WORDS - g_pset_key_used ? vk_alloc_set_persistent(s->dsl) : VK_NULL_HANDLE;
+        if (set) {
+            for (uint32_t i = 0; i < nw; i++) w[i].dstSet = set;
+            vkUpdateDescriptorSets(V.dev, nw, w, 0, NULL); g_set_new++; g_pset_new++;
+            memcpy(g_pset_keys + g_pset_key_used, key, nk * sizeof *key);
+            g_psetc[pk].h = h; g_psetc[pk].l = s->dsl; g_psetc[pk].set = set; g_psetc[pk].off = g_pset_key_used; g_psetc[pk].n = nk;
+            g_pset_key_used += nk; g_ns_set_new += tick() - tb2;
+        } else { set = vk_alloc_set(s->dsl); g_set_new++;
         for (uint32_t i = 0; i < nw; i++) w[i].dstSet = set;
         vkUpdateDescriptorSets(V.dev, nw, w, 0, NULL);
         if (cacheable && nk <= SET_KEY_ARENA_WORDS - g_set_key_used) {
@@ -741,7 +788,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             g_setc[k].h = h; g_setc[k].epoch = g_set_epoch; g_setc[k].l = s->dsl; g_setc[k].set = set; g_setc[k].off = g_set_key_used; g_setc[k].n = nk;
             g_set_key_used += nk;
         } else if (cacheable) g_set_key_bypass++;
-        g_ns_set_new += tick() - tb2; }
+        g_ns_set_new += tick() - tb2; } }
     // verify: the same content (hash), integer-texel bindings and dynamic offsets as the memo gave. A lone difference in dofs alone can be a driver segment
     // copied again after its g_drvc entry was taken by another (the memo's copy is as good); anything repeated is a dependency the memo misses
     uint64_t h2 = g_x_setverify && (verify || memo) ? slot_desc_hash(w, nw) : 0;   // (only with DM_VK_X_SETVERIFY)

@@ -1061,9 +1061,23 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         FpsCounterSettings.apply(File(pack), prefs.bool(PrefsStore.FPS_COUNTER, true))
         // FighterZ: handheld forzado (720p) — docked 1080p en pantalla 720p
         // costaba frame p50 49 ms y thermal SEVERE en el log de Edward.
+        // Pacing fijo 30 (fps_pin=30 en settings.txt, la misma fila del menú):
+        // el gobernador adaptativo oscilaba 60/40/30 entre menús y pelea y el
+        // present resincronizaba casi cada frame (6219 resyncs, 177 tarde en
+        // el log); clavado a 30 la cadencia es una sola, sin bajar calidad
+        // (misma resolución y efectos; el pin no toca el render). Se escribe
+        // en cada arranque, como docked=0: un cambio en el menú vale para
+        // esa sesión y al reentrar vuelve a 30. Solo este título.
+        var fighterzEnv = emptyArray<String>()
         if (titleId.equals("0100A250097F0000", ignoreCase = true)) {
             DockedSettings.forceHandheld(File(pack))
-            AppLog.line("[fighterz] handheld forzado (docked=0): render 720p")
+            FpsPinSettings.write(File(pack), 30)
+            // Afinidad gateada: los hilos guest de banda crítica (prioridad
+            // <=44, la del main) a los núcleos grandes; el resto queda al
+            // scheduler. DM_PIN_GUEST_BIG default 0: ningún otro juego lo
+            // prende, y con Modo Turbo apagado el host no pinea nada.
+            fighterzEnv = arrayOf("DM_PIN_GUEST_BIG=1", "DM_VK_XSETCACHE=1", "DM_VK_DIRTY_HOT=1", "DM_VK_PCACHE_PER_DRIVER=1", "DM_VK_SYNC_PIPE_MS=8", "DM_VK_SYNC_PIPE_SPAN_MS=1000")
+            AppLog.line("[fighterz] handheld forzado (docked=0), pacing fijo 30 (fps_pin=30), hilos críticos a núcleos grandes, descriptor cache persistente, dirty-hot, pipeline cache por driver")
         }
         // Sistema Dual Fase 3: el Modo Turbo de Configuración manda al arrancar:
         // la fila DM_TURBO queda escrita en env.txt antes de Native.start y el host
@@ -1091,7 +1105,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             overlay.reason == "conflict" -> AppLog.line("[RED] [mod] the pack already sets DM_ROMFS_OVERLAY; the selected mod is not applied")
             else -> AppLog.line("[RED] [mod] the selected mod is gone; not applied")
         }
-        val env = motion.envLines() +
+        val env = motion.envLines() + fighterzEnv +
             (overlay?.romfs?.let { arrayOf("DM_ROMFS_OVERLAY=${it.absolutePath}") } ?: emptyArray())
             // A6: el controlador por defecto se escribe ANTES de arrancar el host (el host lee
             // env.txt al arrancar: escrito después, no vale para este arranque).

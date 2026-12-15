@@ -76,6 +76,7 @@ typedef struct thr {
     mach_port_t mport;         // Host thread port (to get CPU time)
     _Atomic int qos_pending;   // SetThreadPriority from another thread changed prio: the thread applies the new class at its next SVC (only a thread can set its own QoS)
     uint32_t qos;
+    int pinned_big;   // DM_PIN_GUEST_BIG already placed this thread on the big cores (perf_android.c); a later priority rise into the band pins it then, a fall out of it does not unpin (placement, not a cage)
     // Pausing (SetThreadActivity, used by IL2CPP's garbage collector to stop the world): pause_req = requested, paused = stopped; when stopped inside an SVC the context comes from the gate frame svc_regs (registered on SVC entry),
     // when stopped in guest code the signal handler saves it into ctx_*; pcv lets the requester wait for "stopped" and the paused thread wait for "resume"
     _Atomic int pause_req; int paused;
@@ -272,8 +273,11 @@ void guest_thread_init(void);   // thread.c: the single place that sets the per-
 // whatever its priority, and the performance controller keeps all of them on fast cores at high clocks. Bands: priority <= e1 (the main thread is 44) user-interactive, <= e2 user-initiated,
 // above that utility; DM_QOS_EDGES=e1,e2 moves them (default 44,59). Read once in svc_thread_main_init, before any other guest thread exists
 static int g_qos_map, g_qos_e1 = 44, g_qos_e2 = 59;
+static int g_pin_guest_big;   // DM_PIN_GUEST_BIG, read in qos_map_init below
 static void qos_map_init(void) {
     const char *e = getenv("DM_QOS_MAP"), *d = getenv("DM_QOS_EDGES"); g_qos_map = e && atoi(e);
+    const char *pb = getenv("DM_PIN_GUEST_BIG"); g_pin_guest_big = pb && atoi(pb);
+    if (g_pin_guest_big) LOG("DM_PIN_GUEST_BIG=1: guest threads of priority <=44 go to the big cores");
     if (d) sscanf(d, "%d,%d", &g_qos_e1, &g_qos_e2);
     if (g_qos_map) LOG("DM_QOS_MAP=1: guest threads get QoS by priority (≤%d interactive, ≤%d user-initiated, the rest utility)", g_qos_e1, g_qos_e2);
 }
@@ -282,9 +286,19 @@ static qos_class_t prio_qos(int prio) {
     if (!g_qos_map) return QOS_CLASS_USER_INTERACTIVE;
     return prio <= g_qos_e1 ? QOS_CLASS_USER_INTERACTIVE : prio <= g_qos_e2 ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY;
 }
+// DM_PIN_GUEST_BIG=1 (default off, read once with the QoS map): guest threads in the main thread's priority band (<= 44) run on the big cores
+// (perf_android.c dm_perf_pin_self_big; absent on hosts without it). FighterZ's 42 guest threads all run user-interactive with no affinity, so the
+// main/render band can land on a little core and migrate mid-frame; pinning only that band keeps the frame's critical path on fast cores without
+// crowding them with every worker. The guest core mask stays bookkeeping, as before: this is host placement only, invisible to the game.
+__attribute__((weak)) int dm_perf_pin_self_big(const char *who, int prio);
+static void pin_guest_big(thr_t *t, const char *who) {   // on the thread itself
+    if (!g_pin_guest_big || t->pinned_big || t->prio > 44 || !dm_perf_pin_self_big) return;
+    t->pinned_big = dm_perf_pin_self_big(who, t->prio);   // only a held pin is remembered: a refusal retries at the next priority change
+}
 static void qos_apply(thr_t *t) {   // on the thread itself
     qos_class_t q = prio_qos(t->prio);
     if ((uint32_t)q != t->qos && !pthread_set_qos_class_self_np(q, 0)) t->qos = (uint32_t)q;
+    pin_guest_big(t, "guest thread");   // a SetThreadPriority into the band pins it at its next SVC, with the QoS change
 }
 // A host helper thread (audio notify / silent sink, vsync, movie decode) created from a guest thread inherits that thread's class; under DM_QOS_MAP it sets its own instead
 void dm_host_helper_qos(qos_class_t q) { if (g_qos_map) pthread_set_qos_class_self_np(q, 0); }
@@ -292,6 +306,7 @@ static void *thread_main(void *p) {
     thr_t *t = p;
     pthread_setspecific(g_keythr, t);
     pthread_set_qos_class_self_np(prio_qos(t->prio), 0);
+    pin_guest_big(t, "guest thread");
     qos_class_t qc = QOS_CLASS_UNSPECIFIED; int rp = 0;
     pthread_get_qos_class_np(pthread_self(), &qc, &rp); t->qos = (uint32_t)qc;
     t->mport = pthread_mach_thread_np(pthread_self()); t->host_work = &dm_host_work;
@@ -397,6 +412,7 @@ uint32_t svc_thread_main_init(void) {
     pthread_setspecific(g_keythr, t);
     qos_class_t qc = QOS_CLASS_UNSPECIFIED; int rp = 0;
     pthread_get_qos_class_np(pthread_self(), &qc, &rp); t->qos = (uint32_t)qc;
+    pin_guest_big(t, "main thread");
     return t->handle;
 }
 

@@ -72,11 +72,25 @@ static int pcache_driver_header(const void *data,size_t bytes) {
     return bytes>=32 && pcache_u32(p)==32 && pcache_u32(p+4)==VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
         pcache_u32(p+8)==V.props.vendorID && pcache_u32(p+12)==V.props.deviceID && !memcmp(p+16,V.props.pipelineCacheUUID,VK_UUID_SIZE);
 }
+static char g_pcache_legacy[1024];
 static void pcache_path(void) {
-    const char *root=getenv("DM_ROOT");g_pcache_path[0]=0;
+    const char *root=getenv("DM_ROOT");g_pcache_path[0]=0;g_pcache_legacy[0]=0;
     if (!root || !*root) return;
-    int n=snprintf(g_pcache_path,sizeof g_pcache_path,"%s/vk_pipeline_cache.bin",root);
-    if (n<0 || (size_t)n>=sizeof g_pcache_path) g_pcache_path[0]=0;
+    int n=snprintf(g_pcache_legacy,sizeof g_pcache_legacy,"%s/vk_pipeline_cache.bin",root);
+    if (n<0 || (size_t)n>=sizeof g_pcache_legacy) { g_pcache_legacy[0]=0; return; }
+    // DM_VK_PCACHE_PER_DRIVER=1 (opt-in, default off): one cache file per driver identity. The single
+    // shared file is identity-checked on load, so switching driver (system <-> Turnip, FighterZ's
+    // driver choice) silently discards the other driver's compiled pipelines and switching back
+    // recompiles them all; per-driver files keep both. The legacy file is still read once (identity
+    // check unchanged) and the next save lands in the per-driver file.
+    const char *e=getenv("DM_VK_PCACHE_PER_DRIVER");
+    if (e && atoi(e)!=0) {
+        const uint8_t *u=V.props.pipelineCacheUUID;
+        n=snprintf(g_pcache_path,sizeof g_pcache_path,"%s/vk_pipeline_cache_%08x_%08x_%08x_%02x%02x%02x%02x.bin",
+                   root,V.props.vendorID,V.props.deviceID,V.props.driverVersion,u[0],u[1],u[2],u[3]);
+        if (n<0 || (size_t)n>=sizeof g_pcache_path) g_pcache_path[0]=0;
+    }
+    if (!g_pcache_path[0]) snprintf(g_pcache_path,sizeof g_pcache_path,"%s",g_pcache_legacy);
 }
 static size_t pcache_load(void) {
     VkPhysicalDeviceProperties2 props={VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,&g_pcache_ids};
@@ -85,6 +99,7 @@ static size_t pcache_load(void) {
     int legacy=0;uint8_t digest[32];
     g_pcache_digest_valid=0;g_pcache_migrate=0;
     FILE *file=g_pcache_path[0] && !getenv("DM_VK_NOPCACHE") ? fopen(g_pcache_path,"rb") : NULL;
+    if (!file && g_pcache_legacy[0] && strcmp(g_pcache_legacy,g_pcache_path) && !getenv("DM_VK_NOPCACHE")) { file=fopen(g_pcache_legacy,"rb"); if (file) g_pcache_migrate=1; }   // per-driver file not written yet: the legacy one, identity-checked below as always
     if (file) {
         struct stat st;uint8_t prefix[32];size_t payload=0;
         int valid=!fstat(fileno(file),&st) && S_ISREG(st.st_mode) &&
@@ -125,7 +140,7 @@ static size_t pcache_load(void) {
         bytes=0;
     }
     if (bytes) {
-        memcpy(g_pcache_digest,digest,sizeof digest);g_pcache_bytes=bytes;g_pcache_digest_valid=1;g_pcache_migrate=legacy;
+        memcpy(g_pcache_digest,digest,sizeof digest);g_pcache_bytes=bytes;g_pcache_digest_valid=1;g_pcache_migrate=legacy||g_pcache_migrate;
         atomic_store_explicit(&g_pcache_size,bytes,memory_order_relaxed);
     }
     if (bytes) VKLOG("vk: loaded %zu pipeline-cache bytes for this device, driver and shader chain",bytes);
