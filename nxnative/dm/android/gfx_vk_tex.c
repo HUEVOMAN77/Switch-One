@@ -677,7 +677,7 @@ static int cpu_content_tex(const tex_t *t, const vkfmt_t *f) {
     // COMPRESSIBLE leaves out what the GPU may render into, which a block-compressed format never is: there the flag says nothing about who wrote the storage. With the
     // profile's tex_cpu_uncached it does not leave such a texture out: Cardfight!! Vanguard Dear Days 2 sets the flag on every texture and copies its BC7 font arrays
     // (1024x1024, 4 to 18 layers) into CPU-uncached pools with no flush; left out, they were images of zeros and no text was drawn anywhere
-    if (t->d.flags & ((DM_GAME_TEX_CPU_UNCACHED && guest_comp ? 0 : NVN_TEXTURE_FLAGS_COMPRESSIBLE) | NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE)) return 0;
+    if (t->d.flags & (((DM_GAME_TEX_CPU_UNCACHED && guest_comp) || DM_GAME_TEX_DIRTY_UPLOAD ? 0 : NVN_TEXTURE_FLAGS_COMPRESSIBLE) | NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE)) return 0;
     int no_cpu = (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) != 0;
     int initial_only = 0;
     // IMAGE (a render target or storage image) does not exclude a compressed texture: BC and ASTC are neither, so its bytes at first use are the CPU's.
@@ -694,7 +694,7 @@ static int cpu_content_tex(const tex_t *t, const vkfmt_t *f) {
     // 256x16 RGBA8 LUT had 16,384 nonzero storage bytes but an all-black GPU image; its
     // final colour pass consequently erased an otherwise correct title image.
     // CPU-accessible 2D storage has its own opt-in and uses the tracked upload path.
-    static int tex2d = -1; if (tex2d < 0) { const char *e = getenv("DM_NVN_CPU_TEX2D_FIRST_USE"); tex2d = e && atoi(e) != 0; }
+    static int tex2d = -1; if (tex2d < 0) { const char *e = getenv("DM_NVN_CPU_TEX2D_FIRST_USE"); tex2d = (e && atoi(e) != 0) || DM_GAME_TEX_DIRTY_UPLOAD; }   // tex_dirty_upload (FighterZ) implies the 2D first-use upload: its CPU-filled 2D textures otherwise born zero
     if (!guest_comp && t->d.target != 2 &&
         ((!initial_only && (!tex2d || no_cpu)) || f->depth || f->stencil ||
          (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) || cpu_storage_gpu_written(t))) return 0;

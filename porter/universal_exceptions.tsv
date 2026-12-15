@@ -12,3 +12,6 @@
 0100B99019412000	env	DM_MOVIE_AUDIO_SLOTS=32	Mario vs. Donkey Kong profile row: its movie player keeps outputs in a ring of 32, more audio slots overflow it
 0100BB8017F24000	sdk	online_sdk=1	Teenage Mutant Ninja Turtles: Shredder's Revenge profile rows: without its Epic Online Services NRO it dereferences a null online object at start-up
 0100BD401D18A000	env	DM_AUDREN_CATCHUP_FRAMES=200	UNDER NIGHT IN-BIRTH II Sys:Celes profile row: catch-up frames only in the first 200 rendered frames
+0100A250097F0000	cfg	tex_flush_upload=on	FighterZ universal run 2026-12-14: lobby scene black, probe 600 frame 0.6% non-black, CPU-filled 2D textures (4096x2048 fmt44 used 592) never uploaded, packaged 2, dummy 0; intro movie full colour
+0100A250097F0000	cfg	tex_dirty_upload=on	FighterZ universal run 2026-12-14: same evidence; dirty tracking catches CPU memcpy into texture pools after TextureInitialize
+0100A250097F0000	cfg	tex_cpu_uncached=on	FighterZ universal run 2026-12-14: same evidence; catches CPU data present before texture creation in uncached pools

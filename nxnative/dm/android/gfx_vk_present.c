@@ -2421,7 +2421,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         void dm_vi_layer_crop(int c[4]); dm_vi_layer_crop(vcrop);
         if (vcrop[2] > 0 && vcrop[3] > 0 && vcrop[0] + vcrop[2] <= (int)im->w && vcrop[1] + vcrop[3] <= (int)im->h) crop = vcrop;
     }
-    if (n == 60 || n == 120 || n == 300 || n == 600 || n == 1200 || n == 2400) probe_frame(im, n, crop);   // before the gate: a sample present always logs
+    if (n == 60 || n == 120 || n == 300 || n == 600 || (n % 600 == 0 && n <= 12000)) probe_frame(im, n, crop);   // before the gate: a sample present always logs
     static uint64_t no_img, undrawn, shown;
     if (n == 600) { void crash_handlers_check(const char *when); crash_handlers_check("after 600 presents"); }
     if (n % 600 == 0) {
@@ -2503,7 +2503,7 @@ uint64_t vk_present_vkimg(vkimg_t *im, double period) {
       present_time_begin(n, disp ? 0 : (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec, 0); }
     atomic_fetch_add(&g_fps_frames, 1); fg_note();
     { void dm_run_frame(void) __attribute__((weak)); if (dm_run_frame) dm_run_frame(); }   // Fase 0 telemetry: one presented frame
-    if (n == 60 || n == 120 || n == 300 || n == 600 || n == 1200 || n == 2400) probe_frame(im, n, NULL);
+    if (n == 60 || n == 120 || n == 300 || n == 600 || (n % 600 == 0 && n <= 12000)) probe_frame(im, n, NULL);
     if (shot_wanted(n) && im->layout == VK_IMAGE_LAYOUT_GENERAL) shot(im, n);
     return present_enqueue(im, NULL, n, period, 0);
 }
