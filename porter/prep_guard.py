@@ -130,6 +130,9 @@ def stop_descendants(root_pid=None, grace=5.0):
     for pid in pids:
         try:
             os.kill(pid, signal.SIGTERM)
+            # Un hijo frenado por el ThermalPacer (SIGSTOP) no atiende el
+            # SIGTERM hasta reanudar: SIGCONT lo deja morir limpio.
+            os.kill(pid, signal.SIGCONT)
         except OSError:
             pass
     deadline = time.time() + grace
@@ -178,3 +181,119 @@ class DiskWatchdog(threading.Thread):
                 except Exception:
                     pass   # frenar nunca debe tumbar al vigilante
                 return
+
+
+# ---- Ritmo térmico (Kimetsu 2026-12-15, reinicio tras «Ignorar y seguir») ----
+# El vigilante de la app frenó por SEVERE, Edward tocó «Ignorar y seguir» y la
+# etapa pesada siguió a máxima carga sostenida (sonda UE + split + traducción,
+# 4 procesos) hasta que el teléfono se reinició solo: no fue un crash de la
+# app, fue la protección del equipo. Ignorar no puede significar «sin ningún
+# límite»: significa seguir avanzando a un ritmo que el teléfono aguanta.
+# Dos mecanismos, ninguno cancela la preparación:
+#   * cool_pause: pausa cooperativa entre etapas y en el progreso de la
+#     sonda UE cuando el SoC pasa COOL_AT, hasta RESUME_AT o un tope de
+#     espera (si no enfría, se sigue igual: nunca un cuelgue infinito);
+#   * ThermalPacer: hilo que SIGSTOPa a los hijos del porter (split,
+#     traductor .NET, clang del host, compresor) si el SoC pasa
+#     PACER_STOP_AT y los reanuda al enfriar. El porter mismo nunca se
+#     detiene: es quien vigila y quien dice el motivo.
+COOL_AT_C = 76.0
+RESUME_AT_C = 68.0
+PACER_STOP_AT_C = 80.0
+PACER_RESUME_AT_C = 70.0
+COOL_MAX_WAIT_S = 120.0
+COOL_POLL_S = 2.0
+
+
+def cool_pause(temp_fn=thermal_celsius, say_fn=None, progress_fn=None,
+               max_wait=COOL_MAX_WAIT_S, poll=COOL_POLL_S,
+               sleep_fn=time.sleep, clock=time.monotonic):
+    """Pausa de enfriamiento cooperativa: si el SoC está a COOL_AT_C o más,
+    espera a que baje a RESUME_AT_C, con tope max_wait segundos. Devuelve los
+    segundos esperados (0 si no hacía falta o no se puede medir la
+    temperatura: sin medición no se frena nada, como el resto de la guarda).
+    Nunca cancela: al cumplirse el tope se sigue, porque un teléfono que no
+    enfría en dos minutos tampoco va a enfriar esperando para siempre y el
+    checkpoint hace que avanzar despacio no pierda trabajo."""
+    temp = temp_fn()
+    if temp is None or temp < COOL_AT_C:
+        return 0.0
+    if say_fn:
+        say_fn(f'[RED] teléfono caliente ({temp:.0f} °C): la preparación '
+               f'espera a que enfríe para no reiniciar el equipo; sigue sola '
+               f'y retoma donde iba, sin empezar de cero')
+    start = clock()
+    while clock() - start < max_wait:
+        if progress_fn:
+            waited = int(clock() - start)
+            progress_fn(f'enfriando el teléfono ({temp:.0f} °C, {waited} s): '
+                        'la preparación sigue sola al bajar el calor')
+        sleep_fn(poll)
+        temp = temp_fn()
+        if temp is None or temp <= RESUME_AT_C:
+            break
+    waited = clock() - start
+    if say_fn and temp is not None:
+        say_fn(f'preparación reanudada tras enfriar {waited:.0f} s '
+               f'(SoC a {temp:.0f} °C)')
+    return waited
+
+
+def _signal_descendants(sig, root_pid=None):
+    sent = []
+    for pid in descendant_pids(root_pid):
+        try:
+            os.kill(pid, sig)
+            sent.append(pid)
+        except OSError:
+            pass
+    return sent
+
+
+class ThermalPacer(threading.Thread):
+    """Frena (SIGSTOP) a los hijos del porter cuando el SoC pasa
+    PACER_STOP_AT_C y los reanuda (SIGCONT) al bajar a PACER_RESUME_AT_C o
+    tras COOL_MAX_WAIT_S frenados, lo que pase primero. Solo hijos: el
+    porter sigue vivo para vigilar, decir el motivo y cerrar limpio. Al
+    parar el pacer, todo hijo frenado se reanuda siempre."""
+
+    def __init__(self, temp_fn=thermal_celsius, say_fn=None,
+                 poll=COOL_POLL_S, max_stop=COOL_MAX_WAIT_S,
+                 signal_fn=_signal_descendants, clock=time.monotonic):
+        super().__init__(daemon=True, name='kyvren-thermal-pacer')
+        self.temp_fn, self.say_fn = temp_fn, say_fn
+        self.poll, self.max_stop = poll, max_stop
+        self.signal_fn, self.clock = signal_fn, clock
+        self._stop = threading.Event()
+        self.stopped_since = None
+
+    def stop(self):
+        self._stop.set()
+        self._resume()
+
+    def _resume(self):
+        if self.stopped_since is not None:
+            self.stopped_since = None
+            self.signal_fn(signal.SIGCONT)
+
+    def run(self):
+        while not self._stop.wait(self.poll):
+            temp = self.temp_fn()
+            if temp is None:
+                self._resume()
+                continue
+            if self.stopped_since is None:
+                if temp >= PACER_STOP_AT_C:
+                    self.stopped_since = self.clock()
+                    self.signal_fn(signal.SIGSTOP)
+                    if self.say_fn:
+                        self.say_fn(
+                            f'[RED] teléfono muy caliente ({temp:.0f} °C): '
+                            'pauso los procesos de preparación hasta que '
+                            'enfríe, para que el equipo no se reinicie; '
+                            'sigue solo, sin perder lo hecho')
+            elif temp <= PACER_RESUME_AT_C or \
+                    self.clock() - self.stopped_since >= self.max_stop:
+                self._resume()
+                if self.say_fn:
+                    self.say_fn(f'preparación reanudada (SoC a {temp:.0f} °C)')
