@@ -104,6 +104,11 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         // KYVREN Sistema Dual Fase 3: el Modo Turbo (núcleos grandes + reloj GPU
         // cuando hace falta + pistas ADPF); prendido por defecto, el OFF se respeta
         const val TURBO_MODE = "turbo.mode"
+        // KYVREN: el driver Vulkan universal de Configuración, para todos
+        // los juegos. Ausente = automático (como hoy), "" = el del
+        // sistema, una ruta = ese driver. La elección por juego gana
+        // sobre esta; esta gana sobre el automático (AutoDriver).
+        const val GLOBAL_DRIVER = "driver.global"
     }
 
     val prefs: SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -126,6 +131,15 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
     fun put(key: String, value: String?) = prefs.edit().putString(key, value).apply()
 
     fun put(key: String, value: Boolean) = prefs.edit().putBoolean(key, value).apply()
+
+    /** El driver universal: null = automático, "" = sistema, ruta = ese driver. */
+    fun globalDriver(): String? =
+        if (prefs.contains(GLOBAL_DRIVER)) prefs.getString(GLOBAL_DRIVER, "") ?: "" else null
+
+    fun setGlobalDriver(driver: String?) {
+        if (driver == null) prefs.edit().remove(GLOBAL_DRIVER).apply()
+        else prefs.edit().putString(GLOBAL_DRIVER, driver).apply()
+    }
 
     // ---- JSON（历史、按游戏配置、产物映射） ----
 

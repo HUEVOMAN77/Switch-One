@@ -101,6 +101,26 @@ internal object PackEnvStore {
         return null
     }
 
+    /**
+     * La fila DM_VK_DRIVER la escribió la app al aplicar el driver
+     * universal de Configuración (NX2A_DRIVER_GLOBAL=1, namespace de la
+     * app como NX2A_DRIVER_AUTO): no es elección por juego, así que si el
+     * universal cambia o se quita, la fila se reemplaza o se retira en el
+     * próximo arranque. Cualquier escritura manual o automática la quita.
+     */
+    fun driverGlobalApplied(pack: File): Boolean {
+        for (l in lines(pack)) {
+            val (k, v) = splitRow(l)
+            if (k == "NX2A_DRIVER_GLOBAL") return v.trim() == "1"
+        }
+        return false
+    }
+
+    /** Escribe el driver universal en este paquete, con su marcador. */
+    fun setGlobalDriver(pack: File, driver: String) =
+        set(pack, current(pack).first, driver, mtReplay(pack), menuButton(pack),
+            movieFast(pack), externalDisplay(pack), globalMarker = true)
+
     fun externalDisplay(pack: File): Boolean {
         for (l in lines(pack)) {
             val (k, v) = splitRow(l)
@@ -140,8 +160,9 @@ internal object PackEnvStore {
      * boolean: on writes `1`, off drops the row (the row's absence is off — nothing else writes it).
      */
     fun set(pack: File, lang: String?, driver: String?, replay: EnvSwitchChoice,
-            menuButton: EnvSwitchChoice, movieFast: EnvSwitchChoice, external: Boolean) {
-        val owned = setOf("DM_LANG", "DM_VK_DRIVER", "DM_VK_MT_REPLAY", "DM_MENU_BUTTON", "DM_MOVIE_FAST", "NX2A_EXTERNAL_DISPLAY")
+            menuButton: EnvSwitchChoice, movieFast: EnvSwitchChoice, external: Boolean,
+            globalMarker: Boolean = false) {
+        val owned = setOf("DM_LANG", "DM_VK_DRIVER", "DM_VK_MT_REPLAY", "DM_MENU_BUTTON", "DM_MOVIE_FAST", "NX2A_EXTERNAL_DISPLAY", "NX2A_DRIVER_GLOBAL")
         val rest = lines(pack).filter { l -> splitRow(l).first !in owned }.toMutableList()
         lang?.let { rest.add("DM_LANG=$it") }
         driver?.let { rest.add("DM_VK_DRIVER=$it") }
@@ -155,6 +176,7 @@ internal object PackEnvStore {
             }
         }
         if (external) rest.add("NX2A_EXTERNAL_DISPLAY=1")
+        if (globalMarker) rest.add("NX2A_DRIVER_GLOBAL=1")
         val env = File(pack, "env.txt")
         val tmp = File(pack, "env.txt.new")
         tmp.writeText((rest + "").joinToString("\n"), Charsets.UTF_8)   // trailing newline, as the porter wrote it

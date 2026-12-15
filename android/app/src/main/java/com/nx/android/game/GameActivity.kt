@@ -1346,9 +1346,39 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             autoDriverGeneration = generation
             val installed = runCatching { Drivers.list(this) }.getOrDefault(emptyList())
             val shipped = installed.firstOrNull { it.shipped }
+            // Driver universal de Configuración: la elección por juego
+            // gana siempre, el universal gana sobre el automático, y sin
+            // universal todo queda como hoy. La fila que la app escribió
+            // al aplicarlo lleva marcador, así que cambiarlo o quitarlo
+            // en Configuración se refleja al próximo arranque sin
+            // confundirse con una elección de este juego.
+            val manualRow = PackEnvStore.current(pack).second
+            val globalApplied = PackEnvStore.driverGlobalApplied(pack)
+            val globalRow = PrefsStore(this).globalDriver()
+            if (AutoDriver.globalApplies(
+                    manualRow, shipped?.library?.absolutePath, generation,
+                    globalRow, globalApplied,
+                )
+            ) {
+                PackEnvStore.setGlobalDriver(pack, globalRow!!)
+                val label = if (globalRow.isEmpty()) "el del sistema"
+                    else installed.firstOrNull { it.library.absolutePath == globalRow }?.label
+                        ?: File(globalRow).parentFile?.name ?: "universal"
+                withContext(Dispatchers.Main) {
+                    prepareStep = "Driver universal: uso $label para este juego."
+                }
+                AppLog.line("[driver-global] uso $label para este juego (DM_VK_DRIVER=$globalRow)")
+                return@runCatching
+            }
+            if (globalRow == null && globalApplied) {
+                // El universal se quitó: su fila se retira y manda el
+                // automático de siempre.
+                PackEnvStore.set(pack, PackEnvStore.current(pack).first, null)
+                AppLog.line("[driver-global] sin driver universal: retiro su fila de este juego")
+            }
             val decision = AutoDriver.decide(
                 marker = marker,
-                manualRow = PackEnvStore.current(pack).second,
+                manualRow = if (globalApplied) null else PackEnvStore.current(pack).second,
                 shippedPath = shipped?.library?.absolutePath,
                 installed = installed.map {
                     AutoDriver.Installed(it.name, it.label, it.library.absolutePath, it.shipped)

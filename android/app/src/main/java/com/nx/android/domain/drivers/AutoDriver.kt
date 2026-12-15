@@ -133,4 +133,28 @@ object AutoDriver {
      */
     fun shippedDefaultAllowed(marker: String?, adrenoGeneration: Int): Boolean =
         adrenoGeneration == 8
+
+    /**
+     * Precedencia del driver universal de Configuración: la elección por
+     * juego gana siempre, el universal gana sobre el automático, y sin
+     * universal elegido todo queda como hoy. La fila que la propia app
+     * escribió al aplicar el universal ([globalApplied]) no es elección
+     * por juego: si el universal cambia o se quita, esa fila se reemplaza
+     * o se retira. Tampoco bloquea la fila default del Turnip incluido
+     * en una generación que no es la suya, igual que en [decide].
+     */
+    fun globalApplies(
+        manualRow: String?,
+        shippedPath: String?,
+        adrenoGeneration: Int,
+        globalRow: String?,
+        globalApplied: Boolean,
+    ): Boolean {
+        if (globalRow == null) return false
+        if (globalApplied) return true
+        if (manualRow == null) return true
+        val defaultRow = shippedPath != null && manualRow == shippedPath &&
+            adrenoGeneration in 1..7
+        return defaultRow
+    }
 }

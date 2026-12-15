@@ -134,6 +134,9 @@ object StubFixStore {
      */
     fun manualDriver(pack: File): String? = PackEnvStore.current(pack).second
 
+    /** La fila actual la puso el driver universal, no una elección de este juego. */
+    fun manualDriverIsGlobal(pack: File): Boolean = PackEnvStore.driverGlobalApplied(pack)
+
     /** Fija el driver de este juego (null = automático, "" = sistema, ruta = ese driver). */
     fun setManualDriver(pack: File, driver: String?) {
         val lang = PackEnvStore.current(pack).first

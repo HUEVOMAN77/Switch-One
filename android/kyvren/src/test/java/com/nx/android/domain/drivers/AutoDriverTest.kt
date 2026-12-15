@@ -124,6 +124,26 @@ class AutoDriverTest {
     }
 
     @Test
+    fun globalDriverPrecedence() {
+        val global = "/drivers/Global/libvulkan_freedreno.so"
+        // Sin universal elegido: todo como hoy, el automático manda.
+        assertFalse(AutoDriver.globalApplies(null, shipped.libraryPath, 6, null, false))
+        // Sin elección por juego: el universal gana sobre el automático.
+        assertTrue(AutoDriver.globalApplies(null, shipped.libraryPath, 6, global, false))
+        assertTrue(AutoDriver.globalApplies(null, shipped.libraryPath, 6, "", false))
+        // La elección por juego gana siempre sobre el universal.
+        assertFalse(AutoDriver.globalApplies("", shipped.libraryPath, 6, global, false))
+        assertFalse(AutoDriver.globalApplies(
+            "/drivers/Otro/libvulkan_freedreno.so", shipped.libraryPath, 6, global, false))
+        // La fila que escribió el propio universal se reemplaza al cambiarlo.
+        assertTrue(AutoDriver.globalApplies(global, shipped.libraryPath, 6, "", true))
+        // La fila default Gen8 en Gen6 no bloquea al universal.
+        assertTrue(AutoDriver.globalApplies(shipped.libraryPath, shipped.libraryPath, 6, global, false))
+        // En Gen8 la fila incluida sí puede ser elección: no se pisa.
+        assertFalse(AutoDriver.globalApplies(shipped.libraryPath, shipped.libraryPath, 8, global, false))
+    }
+
+    @Test
     fun shippedDefaultOnlyWhenItFits() {
         // El Gen8 incluido solo se escribe con Gen8 leída, haya regla o no;
         // sin generación leída tampoco (antes sí, y en un teléfono no-Gen8

@@ -3438,6 +3438,20 @@ private fun KyvrenSettings(
             }
         }
 
+        // Driver universal: el de Configuración manda en todos los
+        // juegos, salvo el que tenga driver propio elegido en su
+        // detalle. Sin universal elegido, todo como hoy (automático).
+        KyvrenSettingCard(
+            icon = Icons.Filled.SportsEsports,
+            title = "Driver para todos los juegos",
+            desc = "El driver Vulkan universal: se aplica a todos tus juegos al " +
+                "arrancar. Si un juego tiene driver propio en su detalle, ese " +
+                "manda sobre este. Automático deja que KYVREN elija el Turnip " +
+                "de tu GPU en cada juego, como hoy.",
+        ) {
+            KyvrenGlobalDriverSection(prefs) { actions.onToast(it) }
+        }
+
         // Sistema Dual Fase 5: el asistente conectado (Edward revirtió su
         // decisión de quitar la IA). La clave la escribe él aquí y queda
         // en su teléfono; sin asistente la tarjeta de diagnóstico igual
@@ -4235,51 +4249,39 @@ private fun KyvrenDetail(
 }
 
 
+
 /**
- * Driver Vulkan de este juego, elegido a mano: automático (KYVREN elige
- * el Turnip de la GPU), el del sistema, cualquier driver instalado,
- * descargar uno del catálogo o agregar uno desde un archivo (.zip de
- * AdrenoTools o .so suelto). Solo escribe la fila DM_VK_DRIVER del
- * paquete de este juego; la elección manual gana sobre el automático y
- * los demás juegos no se tocan. Se aplica al próximo arranque.
+ * Driver Vulkan universal de Configuración: automático (como hoy), el
+ * del sistema, cualquier driver instalado, descargar uno del catálogo
+ * (repositorio K11MCH1/AdrenoToolsDrivers y demás) o agregar uno desde
+ * un archivo (.zip de AdrenoTools o .so suelto). Queda guardado en las
+ * preferencias y se aplica a todos los juegos al arrancar, salvo el que
+ * tenga driver propio en su detalle, que manda sobre este.
  */
 @Composable
-private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
-    val pack = entry.pack?.pack ?: return
+private fun KyvrenGlobalDriverSection(prefs: PrefsStore, onToast: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var installed by remember(entry.titleId) { mutableStateOf<List<Driver>>(emptyList()) }
-    var row by remember(entry.titleId) { mutableStateOf<String?>(null) }
-    var loaded by remember(entry.titleId) { mutableStateOf(false) }
-    var busy by remember(entry.titleId) { mutableStateOf(false) }
+    var installed by remember { mutableStateOf<List<Driver>>(emptyList()) }
+    var row by remember { mutableStateOf<String?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
 
-    fun refresh() {
-        scope.launch {
-            val (drivers, current) = withContext(Dispatchers.IO) {
-                runCatching { Drivers.ensureShipped(context) }
-                val list = runCatching { Drivers.list(context) }.getOrDefault(emptyList())
-                list to runCatching { StubFixStore.manualDriver(pack) }.getOrNull()
-            }
-            installed = drivers
-            row = current
-            loaded = true
+    LaunchedEffect(Unit) {
+        val drivers = withContext(Dispatchers.IO) {
+            runCatching { Drivers.ensureShipped(context) }
+            runCatching { Drivers.list(context) }.getOrDefault(emptyList())
         }
+        installed = drivers
+        row = prefs.globalDriver()
+        loaded = true
     }
-    LaunchedEffect(entry.titleId) { refresh() }
 
     fun choose(driver: String?, label: String) {
         if (busy) return
-        busy = true
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching { StubFixStore.setManualDriver(pack, driver) }.isSuccess
-            }
-            busy = false
-            if (ok) {
-                row = driver
-                onToast("Driver de este juego: $label. Se aplica al próximo arranque")
-            } else onToast("No pude guardar el driver de este juego")
-        }
+        prefs.setGlobalDriver(driver)
+        row = driver
+        onToast("Driver para todos los juegos: $label. Se aplica al próximo arranque de cada juego")
     }
 
     fun download(release: DriverRelease) {
@@ -4345,6 +4347,158 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
         else -> installed.firstOrNull { it.library.absolutePath == currentRow }?.label
             ?: File(currentRow).parentFile?.name ?: "manual"
     }
+    Text(
+        "Actual: $currentLabel. Los de descargar salen del repositorio oficial " +
+            "de drivers AdrenoTools (K11MCH1/AdrenoToolsDrivers) y de " +
+            "StevenMXZ/Vauzi-17; se instalan y quedan elegidos solos.",
+        color = KyvMuted, fontSize = 12.5.sp,
+    )
+    Spacer(Modifier.height(10.dp))
+    KyvrenChip("Automático", loaded && row == null) { choose(null, "Automático") }
+    Spacer(Modifier.height(8.dp))
+    KyvrenChip("Sistema", loaded && row == "") { choose("", "Sistema") }
+    installed.forEach { driver ->
+        Spacer(Modifier.height(8.dp))
+        KyvrenChip(driver.label, row == driver.library.absolutePath) {
+            choose(driver.library.absolutePath, driver.label)
+        }
+    }
+    DriverCatalog.RELEASES
+        .filter { release -> installed.none { it.name.equals(release.metaName, true) } }
+        .forEach { release ->
+            Spacer(Modifier.height(8.dp))
+            val compat = if (release.compatible642L) " · compatible con tu Adreno 642L" else ""
+            val source = if (release.repo.isNotBlank()) " · ${release.repo}" else ""
+            KyvrenChip("Descargar ${release.title}$compat$source", false) { download(release) }
+        }
+    Spacer(Modifier.height(8.dp))
+    KyvrenChip("Agregar driver desde archivo…", false) {
+        if (!busy) pickDriver.launch(arrayOf("*/*"))
+    }
+    if (busy) {
+        Spacer(Modifier.height(8.dp))
+        Text("Trabajando…", color = KyvMuted, fontSize = 12.5.sp)
+    }
+}
+
+/**
+ * Driver Vulkan de este juego, elegido a mano: automático (KYVREN elige
+ * el Turnip de la GPU), el del sistema, cualquier driver instalado,
+ * descargar uno del catálogo o agregar uno desde un archivo (.zip de
+ * AdrenoTools o .so suelto). Solo escribe la fila DM_VK_DRIVER del
+ * paquete de este juego; la elección manual gana sobre el automático y
+ * los demás juegos no se tocan. Se aplica al próximo arranque.
+ */
+@Composable
+private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
+    val pack = entry.pack?.pack ?: return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var installed by remember(entry.titleId) { mutableStateOf<List<Driver>>(emptyList()) }
+    var row by remember(entry.titleId) { mutableStateOf<String?>(null) }
+    var rowIsGlobal by remember(entry.titleId) { mutableStateOf(false) }
+    var loaded by remember(entry.titleId) { mutableStateOf(false) }
+    var busy by remember(entry.titleId) { mutableStateOf(false) }
+
+    fun refresh() {
+        scope.launch {
+            val drivers = withContext(Dispatchers.IO) {
+                runCatching { Drivers.ensureShipped(context) }
+                val list = runCatching { Drivers.list(context) }.getOrDefault(emptyList())
+                Triple(
+                    list,
+                    runCatching { StubFixStore.manualDriver(pack) }.getOrNull(),
+                    runCatching { StubFixStore.manualDriverIsGlobal(pack) }.getOrDefault(false),
+                )
+            }
+            installed = drivers.first
+            row = drivers.second
+            rowIsGlobal = drivers.third
+            loaded = true
+        }
+    }
+    LaunchedEffect(entry.titleId) { refresh() }
+
+    fun choose(driver: String?, label: String) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { StubFixStore.setManualDriver(pack, driver) }.isSuccess
+            }
+            busy = false
+            if (ok) {
+                row = driver
+                rowIsGlobal = false
+                onToast("Driver de este juego: $label. Se aplica al próximo arranque")
+            } else onToast("No pude guardar el driver de este juego")
+        }
+    }
+
+    fun download(release: DriverRelease) {
+        if (busy) return
+        busy = true
+        onToast("Descargando ${release.title}…")
+        scope.launch {
+            val result = DriverCatalog.download(context, release) { }
+            busy = false
+            result.onSuccess { driver ->
+                installed = withContext(Dispatchers.IO) {
+                    runCatching { Drivers.list(context) }.getOrDefault(installed)
+                }
+                choose(driver.library.absolutePath, driver.label)
+            }.onFailure {
+                onToast("No pude descargar ${release.title}: revisá tu conexión")
+            }
+        }
+    }
+
+    val pickDriver = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null || busy) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    var name = "driver.zip"
+                    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val at = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (at >= 0 && cursor.moveToFirst()) {
+                            cursor.getString(at)?.takeIf { it.isNotBlank() }?.let { name = it }
+                        }
+                    }
+                    val dir = File(context.cacheDir, "driver_import").apply { mkdirs() }
+                    val file = File(dir, name.substringAfterLast('/'))
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: error("sin lectura")
+                    input.use { stream ->
+                        file.outputStream().use { stream.copyTo(it) }
+                    }
+                    Drivers.install(context, file).getOrThrow()
+                }
+            }
+            busy = false
+            result.onSuccess { driver ->
+                installed = withContext(Dispatchers.IO) {
+                    runCatching { Drivers.list(context) }.getOrDefault(installed)
+                }
+                choose(driver.library.absolutePath, driver.label)
+            }.onFailure {
+                onToast("Ese archivo no es un driver válido: tiene que ser el .zip de AdrenoTools o un .so")
+            }
+        }
+    }
+
+    val currentRow = row
+    val baseLabel = when {
+        !loaded -> "leyendo…"
+        currentRow == null -> "Automático"
+        currentRow == "" -> "Sistema"
+        else -> installed.firstOrNull { it.library.absolutePath == currentRow }?.label
+            ?: File(currentRow).parentFile?.name ?: "manual"
+    }
+    val currentLabel = if (rowIsGlobal) "$baseLabel (universal de Configuración)" else baseLabel
     Text("Driver de este juego", color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
     Text(
@@ -4357,10 +4511,10 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
     Spacer(Modifier.height(10.dp))
     KyvrenChip("Automático", loaded && row == null) { choose(null, "Automático") }
     Spacer(Modifier.height(8.dp))
-    KyvrenChip("Sistema", loaded && row == "") { choose("", "Sistema") }
+    KyvrenChip("Sistema", loaded && !rowIsGlobal && row == "") { choose("", "Sistema") }
     installed.forEach { driver ->
         Spacer(Modifier.height(8.dp))
-        KyvrenChip(driver.label, row == driver.library.absolutePath) {
+        KyvrenChip(driver.label, !rowIsGlobal && row == driver.library.absolutePath) {
             choose(driver.library.absolutePath, driver.label)
         }
     }
