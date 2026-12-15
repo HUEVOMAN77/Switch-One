@@ -59,11 +59,11 @@ jobs:
               files/environment-rootfs.pkg \
               files/environment-tool.pkg \
               files/environment-agent.pkg \
-              files/nx2arm-profiles-r1-bf1e4edd.zip \
+              files/*.zip \
               --repo "${{ github.repository }}" \
               --target "$TARGET" \
-              --title "KYVREN 1.0-beta (ba6af6f9 nube)" \
-              --notes "Compilado en GitHub Actions (run 49591208324, artefacto kyvren-e639b914 id 16922447530). APK firmado CN=KYVREN huella 89f617d4f13f482448007f56740f639ce2a14e0ae796b527e2cfb9d9918ae8b3; entorno verificado byte por byte contra environment.json del APK." \
+              --title "KYVREN 1.0-beta (e639b914 nube)" \
+              --notes "Compilado en GitHub Actions (run 49629767098, artefacto kyvren-e639b914 id 16922447530). APK firmado CN=KYVREN huella 89f617d4f13f482448007f56740f639ce2a14e0ae796b527e2cfb9d9918ae8b3; entorno verificado byte por byte contra environment.json del APK." \
               --latest
           fi
           gh release view "$TAG" --repo "${{ github.repository }}" --json tagName,name,url,assets
