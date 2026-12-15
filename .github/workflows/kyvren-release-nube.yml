@@ -70,3 +70,5 @@ jobs:
               --latest
           fi
           gh release view "$TAG" --repo "${{ github.repository }}" --json tagName,name,url,assets
+
+# reintento tras permiso write
