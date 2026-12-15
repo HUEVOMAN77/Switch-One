@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from porter import pipeline
-from porter import auto_profile, config, datapack, driver_rules, dumps, fps_auto, fpslocker, install, kvpk_pack, memory, mount_cache, pack_reuse, paths, prep_verify, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal, universal_learn
+from porter import auto_profile, config, datapack, driver_rules, dumps, fps_auto, fpslocker, install, kvpk_pack, memory, mount_cache, pack_reuse, paths, prep_guard, prep_verify, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal, universal_learn
 from porter.pipeline import *   # deliberate: pipeline.py stays identical to upstream, so the fork imports it wholesale; the app mode's own constants shadow theirs below
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
@@ -979,10 +979,13 @@ class PhonePort(pipeline.Port):
             self.check_graphics()
             self.fps_unlock()
             self.check_env_early()   # now with the 60 fps rows and the BC texture request (the graphics check has run), still before the rewrite
+            self.guard_check()
             self.rewrite()
             # captures are pulled whatever --install says: the app reads its own files folder, a PC pulls them over adb
             self.pull_captures()
+            self.guard_check()
             self.shaders()
+            self.guard_check()
             self.host()
             self.apk()
             self.data()
@@ -994,8 +997,13 @@ class PhonePort(pipeline.Port):
             if self.derived: say(f'[RED] {self.derived}: the port is built from a derived profile and may not run as the profile\'s tested version does'
                                  + (f'; {self.derived_mem}' if self.derived_mem else ''))
             for x in self.lost: say(f'[RED] {x}')
+            self.guard_check()
             return self.result
+        except BuildError:
+            self.guard_check()   # si el vigilante frenó, su motivo en español manda
+            raise
         finally:
+            self.stop_disk_guard()
             nsp.ALLOW_DAMAGED = was_allow_damaged
             self.drop_profile()   # the copy of the imported profile goes when the port is done
 
@@ -1012,6 +1020,7 @@ class PhonePort(pipeline.Port):
         root = Path(os.environ.get('NX2A_WORK', '')).expanduser() if os.environ.get('NX2A_WORK') else o.folder
         self.work_root = root
         self.work = root / f'{tid}_build'
+        self.start_disk_guard()   # piso de espacio vigilado desde el survey, no solo antes de extraer
         g, ap = (None, None) if o.universal else profiles.by_title(self.app)   # universal: the repository's profile is ignored on purpose
         self.provisional = False
         self.check_space()      # before the survey, which unpacks the game
@@ -1058,14 +1067,67 @@ class PhonePort(pipeline.Port):
         # DM_GAME picks the profile for every tool; WORK keeps their temporary folders inside the build folder (the shader translator writes thousands of files)
         self.env.update(DM_GAME=g.id, DM_ROOT=str(self.work), WORK=str(self.work / 'tmp'))
 
+    def _tidy_before_extract(self):
+        """Antes de extraer (y antes de la cuenta de espacio): borrar los
+        duplicados temporales seguros y adoptar el paquete anterior.
+
+        La limpieza (pack_reuse.clean_safe_partials) libera lo que una
+        corrida cortada dejó a medias —extract/*.partial, el paquete
+        .partial, parciales de shaders/manifiesto— sin tocar guardados,
+        contenedor ni checkpoint, así la cuenta de espacio juzga el disco
+        real. La adopción sella el paquete anterior si verifica
+        REUSE/HOST_ONLY y no tenía sello: si esta repreparación después
+        falla (por espacio, por ejemplo), el juego sigue retomable sin
+        re-portear. Todo best effort: nada de esto frena la preparación."""
+        tid = self.g.id if getattr(self, 'g', None) is not None else \
+            (f'{self.app:016X}' if getattr(self, 'app', None) else '')
+        try:
+            pack_root = self.pack_dir_root() if getattr(self.o, 'app', False) \
+                else Path(self.o.out or self.o.folder or '.')
+        except Exception:
+            pack_root = None
+        try:
+            freed, removed = pack_reuse.clean_safe_partials(self.work, pack_root)
+            if removed:
+                say(f'limpieza: {len(removed)} temporal(es) seguro(s) borrado(s) antes de extraer '
+                    f'({freed / 2**30:.2f} GB liberados); no se tocaron guardados, contenedor ni checkpoint')
+        except Exception as e:
+            say(f'[RED] limpieza de temporales no se pudo hacer ({e}); la preparación sigue')
+        if not getattr(self.o, 'app', False) or not tid \
+                or getattr(self, '_adopt_checked', False):
+            return
+        self._adopt_checked = True
+        try:
+            pack = pack_reuse.find_pack_dir(pack_root, tid)
+            if pack is None:
+                return
+            runtimes = os.environ.get('NX2A_RUNTIMES', '').strip()
+            runtime_dir = Path(runtimes) / tid.lower() if runtimes else None
+            verdict, _problems, notes = pack_reuse.adopt_pack(
+                pack, tid, runtime_dir,
+                current_env_stamp=os.environ.get('NX2A_ENV_STAMP', ''))
+            if any('paquete adoptado' in note for note in notes):
+                say(f'persistencia: el paquete anterior ({pack.name}) verificaba sin sello y quedó '
+                    'adoptado (preparacion.json); si esta repreparación falla, se retoma sin re-portear')
+        except Exception as e:
+            say(f'[RED] no se pudo adoptar el paquete anterior ({e}); la preparación sigue')
+
     def check_space(self):
         """Stop before extracting when the game folder's drive cannot hold the port: a build folder takes about 1 to 2 times the game files (NEO 7.0 GB of 6.8,
-        Viractal 2.7 of 1.4), less what an earlier port left there, plus a margin; an NSZ / XCZ counts as decompressed, and once more for its NSP while it is extracted.
+        Viractal 2.7 of 1.4), plus a 1 GB margin; an NSZ / XCZ counts as decompressed, and once more for its NSP while it is extracted.
         Only the picked game's files count (its base, its updates, its DLC): the folder may hold other games, which this port never reads.
         The pack is a copy of the game's files (Android's SELinux never lets an app link), so the port needs room for the build's files and for the pack.
         The app's mode copies no RomFS into the pack (the pack points at the build folder's own), so there the build's files are the only copy and the room is half.
-        When the pack goes to another volume (the app may put it on the removable card), each volume is asked for its own share"""
+        When the pack goes to another volume (the app may put it on the removable card), each volume is asked for its own share.
+        What an earlier port left there discounts ONLY what replaces work of this preparation
+        (pack_reuse.reusable_credit: a fresh complete extraction and the real reusable caches).
+        The old account subtracted everything built, NXZR container included: with the raw
+        extraction pruned, repreparing re-extracts the whole game ON TOP of the container that
+        stays on disk, so crediting the container let the re-extraction eat the free space
+        (Kimetsu: ~8.9 GB re-extracted over 6.25 GB free). With no fresh extraction the floor
+        is the whole re-extraction plus the margin, whatever caches survive."""
         fam = self.fam
+        self._tidy_before_extract()   # temporales seguros fuera y paquete anterior adoptado, antes de juzgar el disco
         # Modo Montaje Fase 5: a mounted game whose modules are already in cache (mount-cache.json
         # matching this dump) extracts nothing, so it must not demand a whole game's worth of free
         # disk to start; a gigabyte of margin for the pack and the caches is the honest ask.
@@ -1075,19 +1137,62 @@ class PhonePort(pipeline.Port):
             where = self.work
             while not where.exists() and where.parent != where: where = where.parent
             free = shutil.disk_usage(where).free
-            if free < 2**30:
-                raise BuildError(f'not enough disk space on {where.anchor}: the mounted preparation reuses the modules in cache and needs about 1.0 GB more, {free / 2**30:.1f} GB is free')
+            if free < prep_guard.FLOOR_FREE_BYTES:
+                raise BuildError(f'No hay espacio suficiente: la preparación montada reutiliza los módulos en caché '
+                                 f'y necesita unos 1.5 GB libres; hay {free / 2**30:.1f} GB libres. '
+                                 'Liberá espacio y volvé a preparar; no se borró nada de este juego.')
             say('Modo Montaje: modules in cache from the last mounted preparation; no extraction, no whole-game space check')
             return
         files = list(dict.fromkeys([fam['base'], *[p for _, p in fam['updates']], *[p for _, _, p in fam['dlc']]]))   # a merged dump is one file in several places: it counts once
         game, temp = sum(dumps.size(f) for f in files), sum(dumps.size(f) for f in files if dumps.compressed(f))
         dlc = sum(dumps.size(p) for _, _, p in fam['dlc'])
-        built = sum(f.stat().st_size for f in self.work.rglob('*') if f.is_file()) if self.work.is_dir() else 0
+        # Crédito solo por lo reutilizable de verdad (extracción fresca
+        # completa + cachés reales); el contenedor NXZR y el esqueleto de
+        # la extracción podada no descuentan: quedan en disco durante la
+        # re-extracción, no la reemplazan. La cuenta corre antes de
+        # resolver el perfil, así que no conoce el marcador del RomFS ni
+        # las versiones: una extracción cuenta fresca si ExeFS/main está y
+        # el RomFS guarda algún archivo (un esqueleto podado, ninguno), y
+        # la guarda precisa por versión y marcador es la de extract().
+        credit, fresh, skeletons = pack_reuse.reusable_credit(self.work) \
+            if self.work.is_dir() else (0, [], [])
+        container = pack_reuse.container_present(self.work)
         # the work folder may not be there yet: the space is the one of the folder that will hold it
         where = self.work
         while not where.exists() and where.parent != where: where = where.parent
-        margin = 2**30
+        margin = prep_guard.FLOOR_FREE_BYTES   # piso duro anti-congelamiento: nunca bajar de 1,5 GB libres
         copies = 1 if self.o.app else 2   # the app's pack holds no RomFS (it points at the build folder's own): one copy of the game's files, not two
+        # Sin extracción fresca hay que re-extraer el juego entero encima
+        # de lo que ya hay (contenedor y cachés incluidos): ese es el piso,
+        # aunque las cachés reutilizables descuenten de la cuenta general.
+        floor = 0 if fresh else game + temp
+        if fresh:
+            say(f'espacio: se descuentan {credit / 2**30:.1f} GB ya construidos y reutilizables '
+                '(extracción completa y cachés); el contenedor NXZR no cuenta como extracción')
+        elif skeletons or container:
+            say('espacio: la extracción anterior fue podada y no cuenta como reutilizable '
+                f'({"queda el contenedor NXZR" if container else "queda solo un esqueleto sin el marcador del RomFS"}); '
+                'esta repreparación vuelve a extraer el juego entero')
+        def space_error(need, free):
+            if not fresh and (skeletons or container):
+                queda = 'queda el contenedor NXZR, que no reemplaza la extracción' if container \
+                    else 'queda solo un esqueleto sin el marcador del RomFS'
+                return BuildError(
+                    f'No hay espacio suficiente para repreparar este juego: la extracción anterior ya no está '
+                    f'completa (fue podada y {queda}), así que hay que volver a extraer unos '
+                    f'{(game + temp) / 2**30:.1f} GB y dejar 1.5 GB de margen: hacen falta unos '
+                    f'{need / 2**30:.1f} GB libres y hay {free / 2**30:.1f} GB libres. '
+                    'Liberá espacio (por ejemplo, borrá un juego preparado que ya no uses) y volvé a preparar; '
+                    'no se borró nada de este juego ni tus guardados.')
+            if not fresh:
+                return BuildError(
+                    f'No hay espacio suficiente para preparar este juego: hacen falta unos {need / 2**30:.1f} GB '
+                    f'libres (extracción del juego + 1.5 GB de margen) y hay {free / 2**30:.1f} GB libres. '
+                    'Liberá espacio y volvé a preparar.')
+            return BuildError(
+                f'No hay espacio suficiente: aunque lo ya construido y reutilizable se descuenta, hacen falta '
+                f'unos {need / 2**30:.1f} GB libres y hay {free / 2**30:.1f} GB libres. '
+                'Liberá espacio y volvé a preparar.')
         pack = None
         getter = getattr(self, 'pack_dir_root', None)   # the space check runs before the profile is known
         if getter is not None:
@@ -1095,13 +1200,15 @@ class PhonePort(pipeline.Port):
             except Exception: pack = None
         if pack is not None and volume_of(pack) not in (None, volume_of(where)):
             # the pack goes to another volume (the removable card): the build's files stay here, the pack's copy goes there
-            need, free = max(0, game + temp - built) + margin, shutil.disk_usage(where).free
-            if free < need: raise BuildError(f'not enough disk space on {where.anchor} for the build folder: the port needs about {need / 2**30:.1f} GB more, {free / 2**30:.1f} GB is free')
+            need, free = max(0, game + temp - credit, floor) + margin, shutil.disk_usage(where).free
+            if free < need: raise space_error(need, free)
             need, free = (dlc if self.o.app else game) + margin, shutil.disk_usage(pack).free
-            if free < need: raise BuildError(f'not enough disk space for the data pack in {pack}: the port needs about {need / 2**30:.1f} GB more, {free / 2**30:.1f} GB is free')
+            if free < need: raise BuildError(f'No hay espacio suficiente para el paquete del juego en {pack}: '
+                                             f'hacen falta unos {need / 2**30:.1f} GB libres y hay {free / 2**30:.1f} GB libres. '
+                                             'Liberá espacio en esa memoria y volvé a preparar.')
             return
-        need, free = max(0, copies * game + temp - built) + margin, shutil.disk_usage(where).free
-        if free < need: raise BuildError(f'not enough disk space on {where.anchor}: the port needs about {need / 2**30:.1f} GB more, {free / 2**30:.1f} GB is free')
+        need, free = max(0, copies * game + temp - credit, floor) + margin, shutil.disk_usage(where).free
+        if free < need: raise space_error(need, free)
 
     def survey_graphics_on_disk(self, tid):
         """The survey's graphics API from the last run's extraction on disk (see survey_graphics): the survey folder the survey wrote, when it
@@ -1354,6 +1461,7 @@ class PhonePort(pipeline.Port):
 
     def extract(self):
         o, g = self.o, self.g
+        self._tidy_before_extract()   # temporales seguros fuera antes de extraer (la adopción ya se hizo en check_space)
         # Modo Montaje Fase 5: with the modules in cache and the same dump, nothing is extracted
         # again -- the ExeFS, the rewritten modules and the shader package of the last mounted
         # preparation are reused (the survey already re-read the modules only, no RomFS files).
@@ -1407,16 +1515,51 @@ class PhonePort(pipeline.Port):
             return
         picks = nsp.pick_nsps(self.fam, self.have, self.versions)
         ex = self.work / 'extract'; ex.mkdir(parents=True, exist_ok=True)
-        need = sum(dumps.size(p) * (2 if dumps.compressed(p) else 1) for p in {p for b, u in picks.values() for p in (b, u) if p}) / 2**30 + 6
-        if nsp.free_gb(self.work) < need and not all((ex / v).exists() for v in self.versions): raise BuildError(f'less than {need:.0f} GB free on the volume of {self.work}')
-        # NSZ / XCZ: only what a stage will read is decompressed, all in one stage before nx_extract runs (a version nsp.extract reuses reads nothing)
-        fresh = lambda v: (ex / v / 'ExeFS/main').exists() and (ex / v / 'RomFS' / g.get('romfs_marker')).exists()   # nsp.extract's reuse test
+        # La guarda de espacio juzga la frescura real de cada versión
+        # (ExeFS/main + marcador del RomFS: la prueba de reuso de
+        # nsp.extract), no que la carpeta extract/<v> exista: tras podar
+        # la extracción cruda queda el esqueleto, la guarda vieja se
+        # saltaba por existencia y la re-extracción entera se comía el
+        # espacio libre sin haberlo exigido (Kimetsu). Solo las versiones
+        # no frescas cuentan, más el DLC si no se reutiliza, más 1 GB de
+        # margen: la misma cuenta que check_space, acá precisa por
+        # versión y marcador, y después del survey que también ocupó.
+        fresh = lambda v: pack_reuse.extraction_fresh(ex / v, g.get('romfs_marker'))
+        missing = [v for v in self.versions if not fresh(v)]
         zdlc = [p for _, _, p in self.fam['dlc'] if dumps.compressed(p)]
         # extract_aoc keys its reuse on the names, sizes and times of the NSPs it reads, decompressed ones here: with NSZ / XCZ DLC, porter keys it on those files instead
         dkey = nsp.fingerprint(sorted((t, p.name, p.stat().st_size, p.stat().st_mtime_ns) for t, _, p in self.fam['dlc']),
                                ('files', [NXNATIVE / 'dm/tools/nx_extract' / f for f in ('Program.cs', 'nx_extract.csproj')]))
         dkf = self.work / 'aoc.dumps.key'
         dlc_reused = bool(zdlc) and (self.work / 'aoc').is_dir() and nsp.reused(dkf, dkey) is not None
+        if missing:
+            counted = {p for v in missing for p in picks[v] if p}
+            need = sum(dumps.size(p) * (2 if dumps.compressed(p) else 1) for p in counted)
+            try: aoc_present = (self.work / 'aoc').is_dir() and any((self.work / 'aoc').iterdir())
+            except OSError: aoc_present = False
+            if not dlc_reused and not (aoc_present and not zdlc):
+                # El DLC también se extrae (salvo el volcado fusionado,
+                # cuyo archivo ya contó como base, y salvo el aoc/ ya
+                # extraído que extract_aoc reutiliza): su espacio se
+                # exige acá.
+                need += sum(dumps.size(p) * (2 if dumps.compressed(p) else 1)
+                            for p in {p for _, _, p in self.fam['dlc']}
+                            if p not in counted and p != self.fam['base'])
+            need += prep_guard.FLOOR_FREE_BYTES   # margen de trabajo, el mismo piso de 1,5 GB de check_space
+            free = shutil.disk_usage(self.work).free
+            if free < need:
+                skeleton = any((ex / v).exists() for v in missing)
+                container = pack_reuse.container_present(self.work)
+                porque = (' La carpeta de extracción anterior es solo un esqueleto sin el marcador del RomFS '
+                          '(la extracción cruda fue podada), así que no cuenta como reutilizable'
+                          + (' y el contenedor NXZR tampoco reemplaza la extracción.' if container else '.')
+                          ) if skeleton else ''
+                raise BuildError(
+                    f'No hay espacio suficiente para extraer {", ".join(missing)}: hacen falta unos '
+                    f'{need / 2**30:.1f} GB libres (re-extracción + 1.5 GB de margen) y hay '
+                    f'{free / 2**30:.1f} GB libres.{porque} Liberá espacio (por ejemplo, borrá un juego '
+                    'preparado que ya no uses) y volvé a preparar; no se borró el juego preparado ni tus guardados.')
+        # NSZ / XCZ: only what a stage will read is decompressed, all in one stage before nx_extract runs (a version nsp.extract reuses reads nothing)
         m = self.unpack([p for v in self.versions if not fresh(v) for p in picks[v] if p] + ([] if dlc_reused else zdlc)
                         + ([self.fam['base']] if not dlc_reused and self.fam['base'] in zdlc else []))   # the merged dump is its DLC's source: extract_aoc compares its paths against the base's, so the base is decompressed too — even when every version's extraction is reused
         picks = {v: tuple(m.get(p, p) if p else None for p in bu) for v, bu in picks.items()}
@@ -1831,13 +1974,64 @@ class PhonePort(pipeline.Port):
     def translation_workers(self):
         """The translation processes to run: as many as the device's free memory affords, capped by --jobs and by the low-memory mode.
         The memory is read again when the workers start: the split in front of them may have taken some.
-        No room at all (0) raises: the stage stops with a clear error instead of being killed by the system"""
+        No room at all (0) raises: the stage stops with a clear error instead of being killed by the system.
+        Guarda anti-congelamiento: el calor también recorta (prep_guard.worker_cap) -- con el SoC
+        caliente, menos procesos .NET a la vez; el checkpoint hace que tardar más no pierda trabajo."""
         avail = memory.available_mb()
         n = memory.jobs(avail, os.cpu_count() or 8, forced=self.o.low_mem)
         if self.o.jobs > 0: n = min(n, self.o.jobs)   # --jobs (a maintenance knob) still caps it
         if n <= 0:
             raise BuildError(f'the device has only {avail:.0f} MB of memory free: the shader translation has no room to run; close the other apps and start it again')
-        return n, avail
+        temp = prep_guard.thermal_celsius()
+        capped = prep_guard.worker_cap(n, avail, temp)
+        if capped < n:
+            say(f'shader translation: workers recortados de {n} a {capped} por '
+                f'{"calor (" + format(temp, ".0f") + " °C)" if temp is not None else "memoria"}: '
+                'más lento, sin congelar el teléfono; el checkpoint guarda cada lote')
+        return capped, avail
+
+    def shader_plan(self, avail):
+        """(start, cap, batch) de memory.plan con el tope térmico/memoria de la guarda aplicado a
+        los dos números: el plan fijo por memoria no crece, y con calor arranca ya recortado."""
+        start, cap, batch = self.shader_plan(avail)
+        temp = prep_guard.thermal_celsius()
+        cap = prep_guard.worker_cap(cap, avail, temp)
+        start = min(start, cap)
+        return start, cap, batch
+
+    # ---- Guarda anti-congelamiento: piso de espacio libre durante toda la preparación ----
+    def start_disk_guard(self):
+        """Vigilante de disco: si el espacio libre baja del piso (1,5 GB) durante cualquier
+        etapa -- extracción, shaders, contenedor -- frena a los hijos del porter antes de que
+        el almacenamiento llegue a cero y Android congele el teléfono (Kimetsu 2026-12-15).
+        El checkpoint de shaders y los parciales seguros quedan para reanudar; el motivo se
+        dice en español al cerrar. Solo en el teléfono (o.app): en escritorio no se frena nada."""
+        if not getattr(self.o, 'app', False) or getattr(self, '_disk_guard', None) is not None:
+            return
+        self._disk_guard_reason = None
+        def breach(free):
+            self._disk_guard_reason = (
+                f'Preparación detenida para no congelar el teléfono: el espacio libre bajó a '
+                f'{free / 2**30:.1f} GB (piso de seguridad 1.5 GB). Liberá espacio hasta tener '
+                'el tamaño del juego + 1.5 GB libres y volvé a preparar: retoma del checkpoint, '
+                'sin empezar de cero, y tus guardados quedan como están.')
+            say('[RED] ' + self._disk_guard_reason)
+            prep_guard.stop_descendants()
+        self._disk_guard = prep_guard.DiskWatchdog(self.work, breach)
+        self._disk_guard.start()
+
+    def stop_disk_guard(self):
+        guard = getattr(self, '_disk_guard', None)
+        if guard is not None:
+            guard.stop()
+            self._disk_guard = None
+
+    def guard_check(self):
+        """Entre etapas: si el vigilante frenó la preparación, el error que sale es el suyo
+        en español, no el código de salida del hijo frenado."""
+        reason = getattr(self, '_disk_guard_reason', None)
+        if reason:
+            raise BuildError(reason)
 
     def rewrite(self):
         if getattr(self, 'mount_light', None):
@@ -2062,9 +2256,7 @@ class PhonePort(pipeline.Port):
             import shader_products
             xlate, xkey = self.translator()
             workers, _avail = self.translation_workers()
-            start, cap_workers, batch = memory.plan(_avail, os.cpu_count() or 8, forced=self.o.low_mem)
-            if self.o.jobs > 0:
-                cap_workers = min(cap_workers, self.o.jobs); start = min(start, cap_workers)
+            start, cap_workers, batch = self.shader_plan(_avail)
             pkg = self.work / 'shader' / 'pkg-capture'
             pkg.mkdir(parents=True, exist_ok=True)
             dest = aw / 'shaders.dmsv'
@@ -2201,8 +2393,7 @@ class PhonePort(pipeline.Port):
         # growth check read free memory while workers were between batches and a peak measured on
         # a finished child, then eight .NET processes contended for 4 big + 4 little cores, swap
         # and heat: slower than four, and the system closed it). --jobs still caps the ceiling.
-        start, cap, batch = memory.plan(avail, os.cpu_count() or 8, forced=self.o.low_mem)
-        if self.o.jobs > 0: cap = min(cap, self.o.jobs); start = min(start, cap)
+        start, cap, batch = self.shader_plan(avail)
         free = 'the device reports no memory' if avail is None else f'{avail:.0f} MB free'
         say(f'shader translation: {start} worker(s), batches of {batch} '
             f'({memory.basis(avail, self.o.low_mem)}; {free})')

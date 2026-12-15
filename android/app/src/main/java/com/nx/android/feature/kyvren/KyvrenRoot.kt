@@ -9,6 +9,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
+import android.os.StatFs
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -285,6 +286,23 @@ fun KyvrenRoot(
     var failedPrepares by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var prepareError by remember { mutableStateOf<KyvPrepareError?>(null) }
     var queuePausedReason by remember { mutableStateOf<String?>(null) }
+    // Limpieza de temporales al abrir: ninguna preparación arranca hasta
+    // que termina (o se salta porque ya hay un port corriendo), así nunca
+    // se borra el .partial de un trabajo recién empezado.
+    var partialCleanupDone by remember { mutableStateOf(false) }
+    // Paquetes sin sello ya intentados adoptar en esta sesión: un
+    // REPREPARE sin sello no se re-verifica en cada encolado.
+    val adoptAttempted = remember { mutableSetOf<String>() }
+    // Aviso de sin-espacio ya dado por trabajo de fondo: la cola espera y
+    // reintenta sola sin toasts en bucle.
+    var spaceToastedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Vigilante anti-congelamiento: motivo de su cancelación, escrito
+    // ANTES de cancelar para distinguirla de la de Edward (la rama
+    // CANCELLED descarta motivos) y que el trabajo quede fallido con
+    // motivo, sin re-encolarse solo en bucle.
+    var watchdogCancelReason by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
     var queuePauseOverride by remember { mutableStateOf(false) }
     var queuePauseCanOverride by remember { mutableStateOf(false) }
     var autoScanStarted by remember { mutableStateOf(false) }
@@ -526,7 +544,114 @@ fun KyvrenRoot(
         }
     }
 
-    fun startPrepareJob(job: KyvPrepareJob) {
+    /** GB con un decimal en español, para el aviso de espacio. */
+    fun formatGb(bytes: Long): String =
+        String.format(Locale.forLanguageTag("es"), "%.1f GB", bytes / 1073741824.0)
+
+    /**
+     * Guarda de espacio antes de preparar: StatFs sobre el volumen de
+     * trabajo/paquetes internos y estimación dump base + 1,5 GB
+     * ([PreparedPackReuse.neededBytes]), igual repreparando con paquete
+     * existente (el viejo convive con la extracción nueva hasta verificar).
+     * Devuelve (libres, necesarios) si no alcanza, o null si alcanza o si
+     * el volumen no se pudo medir (ahí manda el chequeo del propio porter,
+     * que sí conoce su destino exacto).
+     */
+    fun spaceBlock(job: KyvPrepareJob): Pair<Long, Long>? {
+        val baseBytes = runCatching {
+            File(job.basePath).takeIf { it.isFile }?.length() ?: 0L
+        }.getOrDefault(0L)
+        val needed = PreparedPackReuse.neededBytes(baseBytes)
+        val dirs = listOfNotNull(
+            runCatching { library.workRoot() }.getOrNull(),
+            runCatching { library.internalPortsDir() }.getOrNull(),
+            context.filesDir,
+        ).distinctBy { it.absolutePath }
+        var free: Long? = null
+        for (candidate in dirs) {
+            var dir: File? = candidate
+            while (dir != null && !dir.isDirectory) dir = dir.parentFile
+            val available = dir?.let {
+                runCatching { StatFs(it.absolutePath).availableBytes }.getOrNull()
+            } ?: continue
+            free = free?.let { minOf(it, available) } ?: available
+        }
+        val available = free ?: return null
+        return if (available < needed) available to needed else null
+    }
+
+    fun spaceBlockMessage(job: KyvPrepareJob, free: Long, needed: Long): String =
+        "Sin espacio para preparar ${job.name}: quedan ${formatGb(free)} libres " +
+            "y hacen falta unos ${formatGb(needed)} (el juego + 1,5 GB de margen). " +
+            "Liberá espacio y reintentá: tu paquete y tus guardados quedan como están."
+
+    /** Espacio libre del volumen de trabajo (el menor de los destinos), o null si no se mide. */
+    fun freeBytesNow(): Long? {
+        val dirs = listOfNotNull(
+            runCatching { library.workRoot() }.getOrNull(),
+            runCatching { library.internalPortsDir() }.getOrNull(),
+            context.filesDir,
+        ).distinctBy { it.absolutePath }
+        var free: Long? = null
+        for (candidate in dirs) {
+            var dir: File? = candidate
+            while (dir != null && !dir.isDirectory) dir = dir.parentFile
+            val available = dir?.let {
+                runCatching { StatFs(it.absolutePath).availableBytes }.getOrNull()
+            } ?: continue
+            free = free?.let { minOf(it, available) } ?: available
+        }
+        return free
+    }
+
+    /** Térmico severo del sistema; en EMUI puede venir siempre NONE y no disparar nunca. */
+    fun thermalSevere(): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@runCatching false
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        (power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >=
+            PowerManager.THERMAL_STATUS_SEVERE
+    }.getOrDefault(false)
+
+    /**
+     * Arranca un trabajo, con dos guardas previas que nunca lo pierden ni
+     * lo dejan girando: (1) la limpieza de temporales al abrir todavía no
+     * terminó: el trabajo vuelve al frente de la cola y sigue solo al
+     * terminar; (2) no hay espacio: el de fondo queda al frente con la
+     * cola en pausa y un solo aviso (reintenta cada minuto sin toasts en
+     * bucle), y el que Edward tocó se dice en el momento y queda marcado
+     * para reintentar desde su tarjeta. Devuelve si arrancó de verdad.
+     */
+    fun startPrepareJob(job: KyvPrepareJob): Boolean {
+        if (!partialCleanupDone) {
+            if (prepareQueue.none { it.key == job.key }) {
+                prepareQueue = listOf(job) + prepareQueue
+            }
+            queuePausedReason =
+                "Limpiando temporales de una preparación interrumpida: la cola sigue sola."
+            queuePauseOverride = false
+            queuePauseCanOverride = false
+            return false
+        }
+        spaceBlock(job)?.let { (free, needed) ->
+            val message = spaceBlockMessage(job, free, needed)
+            queuePauseOverride = false
+            if (job.tapped) {
+                failedPrepares = failedPrepares + (job.key to message)
+                actions.onToast(message)
+            } else {
+                if (prepareQueue.none { it.key == job.key }) {
+                    prepareQueue = listOf(job) + prepareQueue
+                }
+                queuePausedReason = "$message La cola espera sin gastar espacio."
+                queuePauseCanOverride = false
+                if (job.key !in spaceToastedKeys) {
+                    spaceToastedKeys = spaceToastedKeys + job.key
+                    actions.onToast(message)
+                }
+            }
+            return false
+        }
+        spaceToastedKeys = spaceToastedKeys - job.key
         currentPrepare = job
         currentPrepareSeenRunning = false
         failedPrepares = failedPrepares - job.key
@@ -549,7 +674,9 @@ fun KyvrenRoot(
         // Arrancar el servicio con la app en segundo plano puede ser
         // rechazado por Android/EMUI: la cola pausa y el trabajo vuelve al
         // frente, en vez de crashear o quedar colgado en «Preparando…».
+        var started = true
         runCatching { actions.onStartPort(file, cfg) }.onFailure {
+            started = false
             currentPrepare = null
             currentPrepareSeenRunning = false
             prepareQueue = listOf(job) + prepareQueue
@@ -557,49 +684,62 @@ fun KyvrenRoot(
                 "No pude arrancar la preparación en segundo plano: abrí KYVREN y sigue."
             queuePauseCanOverride = false
         }
+        return started
     }
 
     /**
-     * ¿Este juego ya está preparado y se retoma tal cual? El paquete entero
-     * (o entero salvo el runtime, que el lanzamiento reconstruye solo) no se
-     * re-portea por instalar otra versión encima. Un paquete del método
-     * anterior (montado) cuenta como preparado acá: su conversión nunca se
-     * hace en segundo plano sin el toque de Edward (play() la decide).
+     * Title ID (mayúsculas) que YA tienen paquete en disco: los `*-data`
+     * de los puertos adoptados por su manifiesto
+     * ([PreparedPackReuse.existingPackTitleIds], aunque la biblioteca
+     * todavía no los traiga) más los paquetes que la biblioteca ya conoce
+     * (importados incluidos). Regla dura: un paquete existente NUNCA se
+     * reprepara en la cola de fondo, aunque su veredicto sea REPREPARE o
+     * su estado no sea DONE; repreparar es solo la reparación explícita
+     * que Edward toca (detalle, comprimir, volver a clásico). De paso, la
+     * adopción sella los paquetes viejos sin preparacion.json que
+     * verifican enteros.
      */
-    fun alreadyPrepared(entry: GameEntry): Boolean {
-        val pack = entry.pack ?: return false
-        if (library.statusOf(entry) != GameStatus.DONE) return false
-        // Un importado es carpeta del jugador: nunca se re-portea solo.
-        if (entry.isImported) return true
-        if (pack.romfsMount.isNotBlank()) return true
-        val verdict = PreparedPackReuse.verify(
-            pack.pack, entry.titleId,
-            File(context.filesDir, "runtimes/${entry.titleId.lowercase()}"),
-        ).verdict
-        return verdict != PreparedPackReuse.Verdict.REPREPARE
+    fun existingPackIds(): Set<String> {
+        val onDisk = runCatching {
+            PreparedPackReuse.existingPackTitleIds(
+                library.portsDirs(),
+                File(context.filesDir, "runtimes"),
+                adoptAttempted,
+            )
+        }.getOrDefault(emptySet())
+        val inLibrary = library.games
+            .filter { it.pack != null }
+            .map { it.titleId.uppercase() }
+            .toSet()
+        return onDisk + inLibrary
     }
 
     /** Arranca el siguiente de la cola si no hay nada en curso y no toca pausar. */
     fun startNextPrepare() {
         if (currentPrepare != null || port.running) return
         // Última defensa de persistencia: un trabajo de fondo encolado con
-        // una lista vieja (o antes del escaneo) no re-portea un paquete que
-        // ya está listo y verificado; se retoma tal cual. Lo que Edward
+        // una lista vieja (o antes del escaneo) no reprepara un juego que
+        // ya tiene paquete en disco, entero o imperfecto: queda como está
+        // y solo una reparación tocada por Edward lo rehace. Lo que Edward
         // tocó (comprimir, volver a clásico, reparar) nunca se salta.
+        val existing = if (prepareQueue.any { !it.tapped }) {
+            existingPackIds()
+        } else {
+            emptySet()
+        }
         val stale = prepareQueue.filter { job ->
-            !job.tapped && library.games.any { entry ->
-                (entry.titleId.equals(job.titleId, ignoreCase = true) ||
-                    entry.titleId.equals(job.key, ignoreCase = true)) &&
-                    alreadyPrepared(entry)
-            }
+            !job.tapped && (job.titleId.uppercase() in existing ||
+                job.key.uppercase() in existing)
         }
         if (stale.isNotEmpty()) {
             prepareQueue = prepareQueue - stale.toSet()
             actions.onToast(
                 if (stale.size == 1) {
-                    "${stale.first().name} ya estaba preparado: lo retomo sin volver a portear"
+                    "${stale.first().name} ya tiene su paquete en el teléfono: " +
+                        "lo dejo como está, sin repreparar"
                 } else {
-                    "${stale.size} juegos ya estaban preparados: los retomo sin volver a portear"
+                    "${stale.size} juegos ya tienen su paquete en el teléfono: " +
+                        "los dejo como están, sin repreparar"
                 }
             )
         }
@@ -624,6 +764,18 @@ fun KyvrenRoot(
         // biblioteca todavía no publicó su escaneo: podría ser un paquete
         // ya listo que la lista aún no muestra.
         if (!next.tapped && (library.scanning || !library.scannedOnce)) return
+        // Piso anti-congelamiento con histéresis: ningún trabajo (ni el
+        // tocado) arranca con menos de 2 GB libres; la cola espera y el
+        // reintento de cada minuto la reanuda sola al liberar espacio.
+        freeBytesNow()?.let { free ->
+            if (free < 2L * 1024 * 1024 * 1024) {
+                queuePausedReason = "Cola en pausa para no congelar el teléfono: quedan " +
+                    "${formatGb(free)} libres y hacen falta más de 2,0 GB para preparar. " +
+                    "Liberá espacio y sigue sola."
+                queuePauseCanOverride = false
+                return
+            }
+        }
         if (!next.tapped && !queuePauseOverride) {
             queuePauseCheck()?.let { pause ->
                 queuePausedReason = pause
@@ -640,6 +792,12 @@ fun KyvrenRoot(
         prepareBlockedReason()?.let { blocked ->
             toastPrepareBlocked(blocked)
             return
+        }
+        if (job.tapped && !partialCleanupDone) {
+            actions.onToast(
+                "Limpiando temporales de una preparación interrumpida: " +
+                    "${job.name} sigue solo al terminar"
+            )
         }
         val current = currentPrepare
         if (current != null && current.key == job.key) {
@@ -687,7 +845,7 @@ fun KyvrenRoot(
 
     /**
      * Encola de fondo las entradas de carpeta visibles con base presente y
-     * sin paquete listo. Sin entorno, claves o acceso no encola ni avisa:
+     * sin paquete en disco. Sin entorno, claves o acceso no encola ni avisa:
      * cuando eso se resuelva, el próximo escaneo o apertura encola. Un
      * fallo de fondo no se reintenta solo en la misma sesión (su tarjeta
      * dice «No se pudo preparar · tocar para ver»); un reescaneo manual
@@ -700,26 +858,22 @@ fun KyvrenRoot(
         // preparado al abrir tras instalar otra versión. Se espera al
         // escaneo; el LaunchedEffect de scannedOnce/scanning reintenta.
         if (library.scanning || !library.scannedOnce) return
-        val prepared = library.games
-            .filter { alreadyPrepared(it) }
-            .map { it.titleId.uppercase() }.toSet()
-        // Un comprimido roto no figura DONE y su entrada de carpeta
-        // reaparece: no se auto-convierte a montado en segundo plano sin
-        // el toque de Edward; su tarjeta dice el problema y ofrece salidas.
-        val compressed = library.games
-            .filter { it.pack?.kvpk?.compressed == true }
-            .map { it.titleId.uppercase() }.toSet()
+        // Paquete existente en disco = nunca a la cola de fondo, aunque
+        // no figure DONE o su veredicto sea REPREPARE (un comprimido roto
+        // incluido): su tarjeta dice el problema y la reparación es el
+        // toque de Edward, no un trabajo automático que come espacio.
+        val existing = existingPackIds()
         val known = buildSet {
             currentPrepare?.let { add(it.key) }
             prepareQueue.forEach { add(it.key) }
             if (!retryFailed) addAll(failedPrepares.keys)
         }
-        val fresh = MountLibrary.visible(store.mountEntries, prepared)
+        val fresh = MountLibrary.visible(store.mountEntries, existing)
             .mapNotNull { entry ->
                 val base = entry.baseFile ?: return@mapNotNull null
                 val key = (entry.appTitleId ?: entry.key).uppercase()
                 when {
-                    key in known || key in prepared || key in compressed -> null
+                    key in known || key in existing -> null
                     // Algún archivo movido: la tarjeta lo dice y ofrece
                     // reubicar; preparar de fondo sin esa capa no.
                     entry.files.any { !File(it.path).isFile } -> null
@@ -740,6 +894,7 @@ fun KyvrenRoot(
         if (fresh.isNotEmpty()) {
             if (retryFailed) {
                 failedPrepares = failedPrepares - fresh.map { it.key }.toSet()
+                spaceToastedKeys = spaceToastedKeys - fresh.map { it.key }.toSet()
             }
             prepareQueue = prepareQueue + fresh
         }
@@ -750,6 +905,7 @@ fun KyvrenRoot(
     fun cancelPrepareQueue() {
         val current = currentPrepare
         prepareQueue = emptyList()
+        spaceToastedKeys = emptySet()
         queuePausedReason = null
         queuePauseOverride = false
         queuePauseCanOverride = false
@@ -939,9 +1095,12 @@ fun KyvrenRoot(
         }
     }
 
-    // Lanzar un paquete ya preparado: capturas de shaders pendientes se
-    // traducen una vez con la preparación ligera (Fase 5) y después entra
-    // solo; sin capturas, el arranque es directo.
+    // Lanzar un paquete ya preparado: Jugar entra directo, siempre. Las
+    // capturas de shaders pendientes (MountCache.pendingCaptures) NUNCA
+    // disparan una repreparación completa al tocar Jugar: quedan en el
+    // paquete y se traducen recién en una preparación que Edward pida
+    // (reparar/rehacer en el detalle); mientras tanto el juego entra con
+    // el bundle que ya tiene, como entró hasta ahora.
     fun launchPrepared(entry: GameEntry) {
         val pack = entry.pack ?: return
         // Ningún paquete del método anterior llega a lanzarse: se
@@ -950,34 +1109,42 @@ fun KyvrenRoot(
             convertMounted(entry, pack)
             return
         }
-        // Fase 6: romfsMount es la lista base:actualización:DLC; la
-        // preparación ligera se relanza desde el dump base.
-        val baseSource = baseFileFor(entry)
-        if (baseSource != null && baseSource.isFile && !port.running &&
-            MountCache.pendingCaptures(pack.pack)
-        ) {
-            actions.onToast(
-                "Shaders nuevos capturados jugando: los traduzco una vez y quedan en caché"
-            )
-            prepare(
-                baseSource, thenPlay = true,
-                romfsKvpk = pack.kvpk.compressed,
-                keyOverride = entry.titleId, nameOverride = entry.label,
-            )
-            return
-        }
+        failedPrepares = failedPrepares - kyvPrepareKey(entry)
         store.notePlayed(entry.titleId, entry.label)
         actions.onRun(pack.pack, entry.label)
     }
 
     fun play(entry: GameEntry) {
+        // Tarjeta de carpeta (o de trabajo) sin paquete en la lista, pero
+        // con paquete en disco adoptado por manifiesto: Jugar entra por
+        // ese paquete. Sin esto, tocar Jugar repreparaba un juego ya
+        // preparado que la biblioteca todavía no había publicado.
+        if (entry.pack == null) {
+            val adopted = runCatching {
+                PreparedPackReuse.findExistingPack(library.portsDirs(), entry.titleId)
+            }.getOrNull()
+            if (adopted != null) {
+                val adoptedPack = runCatching { library.portFromPack(adopted) }
+                    .getOrNull()
+                if (adoptedPack != null) {
+                    play(entry.copy(pack = adoptedPack))
+                } else {
+                    library.rescan()
+                    actions.onToast(
+                        "${entry.label} ya tiene su paquete en el teléfono: " +
+                            "lo dejo como está, sin repreparar"
+                    )
+                }
+                return
+            }
+        }
         val pack = entry.pack
-        // Un comprimido roto puede no figurar DONE (su RomFS falta): el
-        // guardián igual manda, para decir el motivo y ofrecer el clásico
-        // en vez de tratarlo como juego sin preparar.
-        if (pack != null && (library.statusOf(entry) == GameStatus.DONE ||
-                pack.kvpk.compressed)
-        ) {
+        // Paquete existente en disco: Jugar entra por él, figure DONE o
+        // no y su veredicto sea el que sea. Tocar Jugar no es pedir una
+        // reparación: repreparar es solo la acción explícita del detalle.
+        // Un comprimido roto tampoco se trata como sin preparar: su
+        // guardián dice el motivo y ofrece el clásico.
+        if (pack != null) {
             // Paquete comprimido (KVPK): Jugar entra directo, sin diálogos
             // intermedios ni oferta de montaje. Solo un fallo ya conocido
             // (marcador de la comprobación previa de :play) o un KVPK roto
@@ -1042,7 +1209,7 @@ fun KyvrenRoot(
                 convertMounted(entry, pack)
                 return
             }
-            // Paquete clásico válido: Jugar entra directo, sin diálogos
+            // Paquete clásico existente: Jugar entra directo, sin diálogos
             // de método. Comprimir se ofrece en el detalle.
             launchPrepared(entry)
         } else if (failedPrepares.containsKey(kyvPrepareKey(entry)) &&
@@ -1739,8 +1906,39 @@ fun KyvrenRoot(
                             }
                         }
                         port.phase == PortPhase.CANCELLED -> {
-                            // Edward lo canceló: ni diálogo ni marca de error.
-                            library.rescan()
+                            val watchdog = watchdogCancelReason
+                                ?.takeIf { it.first == job.key }?.second
+                            if (watchdog == null) {
+                                // Edward lo canceló: ni diálogo ni marca de error.
+                                library.rescan()
+                            } else {
+                                // Lo frenó el vigilante: fallido con motivo
+                                // (fondo y tocado) para que no se re-encole
+                                // solo, y la cola pausada porque la causa
+                                // (espacio/calor) es global.
+                                watchdogCancelReason = null
+                                failedPrepares = failedPrepares + (job.key to watchdog)
+                                queuePausedReason = watchdog
+                                queuePauseOverride = false
+                                queuePauseCanOverride = false
+                                library.rescan()
+                                if (job.tapped) {
+                                    prepareError = KyvPrepareError(
+                                        key = job.key,
+                                        name = job.name,
+                                        titleId = job.titleId,
+                                        basePath = job.basePath,
+                                        mountPath = job.mountPath,
+                                        autoLaunch = job.autoLaunch,
+                                        reason = watchdog,
+                                        entry = games.firstOrNull {
+                                            kyvPrepareKey(it) == job.key
+                                        },
+                                        romfsKvpk = job.romfsKvpk,
+                                        classicBytesBefore = job.classicBytesBefore,
+                                    )
+                                }
+                            }
                         }
                         else -> {
                             // FAILED, INTERRUPTED, o DONE sin paquete.
@@ -1780,6 +1978,45 @@ fun KyvrenRoot(
         }
     }
 
+    // Vigilante anti-congelamiento durante la preparación: cada 5 s mira
+    // el espacio libre y el térmico; dos lecturas seguidas bajo el piso
+    // de 1,5 GB (o en SEVERE) cancelan el porter antes de que el
+    // almacenamiento llegue a cero y Android congele el teléfono
+    // (Kimetsu 2026-12-15). El porter tiene su propio vigilante de disco;
+    // este es la segunda red desde la app. El motivo se escribe antes de
+    // cancelar y la rama CANCELLED lo deja fallido sin reintento solo.
+    LaunchedEffect(port.running, currentPrepare?.key) {
+        val job = currentPrepare ?: return@LaunchedEffect
+        if (!port.running) return@LaunchedEffect
+        var underFloor = 0
+        var severe = 0
+        while (port.running && currentPrepare?.key == job.key) {
+            delay(5_000)
+            if (!port.running || currentPrepare?.key != job.key) break
+            val free = freeBytesNow()
+            underFloor = if (free != null &&
+                free < PreparedPackReuse.SPACE_MARGIN_BYTES
+            ) underFloor + 1 else 0
+            severe = if (thermalSevere()) severe + 1 else 0
+            val reason = when {
+                underFloor >= 2 -> "Preparación detenida para no congelar el teléfono: " +
+                    "quedan ${formatGb(free ?: 0L)} libres (piso de seguridad 1,5 GB). " +
+                    "Liberá espacio hasta tener el tamaño del juego + 1,5 GB libres y " +
+                    "reintentá: retoma del checkpoint, sin empezar de cero."
+                severe >= 2 -> "Preparación detenida para no congelar el teléfono: " +
+                    "está muy caliente. Dejalo enfriar y reintentá: retoma del " +
+                    "checkpoint, sin empezar de cero."
+                else -> null
+            }
+            if (reason != null) {
+                watchdogCancelReason = job.key to reason
+                actions.onToast(reason)
+                actions.onCancelPort()
+                break
+            }
+        }
+    }
+
     // Guardián de arranque: si el servicio nunca empieza (archivo ilegible,
     // servicio muerto), la cola no queda colgada en «Preparando…» para
     // siempre; ese trabajo falla con motivo y sigue el siguiente.
@@ -1810,6 +2047,43 @@ fun KyvrenRoot(
                 failedPrepares = failedPrepares + (job.key to reason)
             }
             startNextPrepare()
+        }
+    }
+
+    // Limpieza segura de temporales al abrir, solo sin port corriendo:
+    // los *-data.partial de los puertos y los work/*/extract/*.partial de
+    // una preparación interrumpida. Nunca guardados, paquetes,
+    // contenedores ni checkpoints de shaders. Ninguna preparación
+    // arranca hasta que esto termina (guarda en startPrepareJob), así no
+    // se borra el temporal de un trabajo recién empezado; si ya había un
+    // port corriendo al abrir, no se toca nada en esta sesión.
+    LaunchedEffect(Unit) {
+        var completed = false
+        try {
+            if (!port.running && currentPrepare == null) {
+                val freed = withContext(Dispatchers.IO) {
+                    PreparedPackReuse.cleanupPartials(
+                        library.portsDirs(),
+                        runCatching { library.workRoot() }.getOrNull(),
+                    ) { !port.running && currentPrepare == null }
+                }
+                if (freed > 0) {
+                    actions.onToast(
+                        "Limpié temporales de una preparación interrumpida: " +
+                            "${PreparedNotice.formatBytes(freed)} recuperados. " +
+                            "Tus juegos, guardados y contenedores quedan como están."
+                    )
+                }
+            }
+            completed = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // La limpieza es best-effort: un fallo no bloquea la cola.
+            completed = true
+        } finally {
+            partialCleanupDone = true
+            if (completed) startNextPrepare()
         }
     }
 

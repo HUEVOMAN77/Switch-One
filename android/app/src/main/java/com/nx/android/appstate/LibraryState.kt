@@ -108,6 +108,9 @@ class LibraryState @Inject constructor(private val port: PortState,
     /** App 私有存储里那个端口目录（包都在这儿，除非玩家把它搬到了卡上） */
     fun internalPortsDir(): File = libraryRepository.internalPortsDir()
 
+    /** La raíz de trabajo del porter (`<title ID>_build` por juego): la limpieza de temporales de KYVREN mira solo `*/extract/*.partial` ahí dentro. */
+    fun workRoot(): File = libraryRepository.workRoot()
+
     /** 这个游戏的包现在在哪：私有的目录，还是卡上那个（重建跟着它走） */
     fun packDirOf(e: GameEntry): File? = libraryRepository.packDirOf(e)
 
