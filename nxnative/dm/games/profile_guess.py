@@ -218,7 +218,7 @@ def shader_sources(imports, glsl_src, glslc_mods, spirv, unreal_paks, trinity_pa
             'ue_legacy': (not vulkan and not gl and bool(legacy_paks), f'{legacy_paks} legacy Unreal pak(s) (version 4, UE 4.18: DRAGON QUEST XI S): the shaders are inline in the cooked packages, compressed in the pak; the shader split decodes them with the game\'s own decoder in the Mac host (dm/host/hle_oodle.c DM_OODLE_SERVE)')}
 
 
-def build_sources(exefs, romfs, modules):
+def build_sources(exefs, romfs, modules, progress=None):
     """shader_sources from an extraction (its ExeFS and RomFS folders) and the modules the profile loads"""
     exefs = Path(exefs); main = nso(exefs / 'main')[0]
     imports = {s for s, defined, _ in nso_syms.dynsyms(main) if not defined}; glsl_src = main.count(b'#version '); gl_names = main.count(b'glShaderSource'); gl_src = len(re.findall(GL_SRC, main))
@@ -256,7 +256,7 @@ def build_sources(exefs, romfs, modules):
                     h = f.read(0x20)
                     if len(h) == 0x20 and h[:8] == b'GFLXPACK' and struct.unpack_from('<I', h, 0x10)[0]:
                         f.seek(struct.unpack_from('<Q', h, 0x18)[0]); e = f.read(4); oodle_gfpak += len(e) == 4 and struct.unpack_from('<H', e, 2)[0] == 3
-    archives = uepak.shader_archive_sources(str(romfs)); io = uepak.io_shader_tocs(str(romfs))
+    io = uepak.io_shader_tocs(str(romfs), progress=progress); archives = uepak.shader_archive_sources(str(romfs), progress=progress, io_tocs=io)
     return shader_sources(imports, glsl_src, glslc_mods, spirv, len(archives) - len(io), trinity, len(uepak.legacy_decoder_paks(str(romfs))), gl_names, gl_src, gl_files, oodle_pkz, oodle_gfpak, len(io))   # #425: a supported IoStore shader library need not have a companion pak
 
 

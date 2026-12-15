@@ -43,7 +43,7 @@
 #        uepak.py job <RomFS> <main NSO> <work dir> [<Mac host> <rewritten modules>]   the shader code archives of every pak, and an Oodle job of their Oodle-compressed shaders (LZ4 ones
 #                                                                       decoded at once); IoStore shader libraries (UE 5.6) decoded at once through the game's Oodle in the host (OodleHost)
 #        uepak.py finish <work dir> <out dir>                           after the host has run the job: the archives with every shader decoded
-import ctypes, json, os, struct, sys, zlib
+import collections, ctypes, io, json, os, struct, sys, tempfile, zlib
 
 PAK_MAGIC, ARCHIVE_VERSION = 0x5A6F12E1, 2
 JOB_MAGIC, OUT_MAGIC = 0x4a4f4d44, 0x524f4d44   # "DMOJ", "DMOR" (hle_oodle.c)
@@ -388,6 +388,64 @@ def lz4_shaders(b, a):
 
 TOC_MAGIC, IO_SHADER_LIBRARY, IO_SHADER_CODE = b'-==--==--==--==-', 8, 9   # EIoChunkType in Unreal Engine 5 (TOC version 4 and later; 4.27 numbers its chunk types otherwise)
 
+# KYVREN (Kimetsu 2026-12-15, congelamiento ~50% con 29 GB libres): la sonda UE4 recorría el
+# .ucas entero (6,09 GB contra 4,1 GB de RAM libre) en cada llamada -- build_sources la pedía
+# dos veces seguidas y uepak.job otra vez por ronda -- descomprimiendo el bloque de cada chunk
+# sin caché y sin decir progreso: se veía congelado. Ahora: el resultado de la sonda se memoriza
+# entre llamadas del mismo proceso (clave: ruta + tamaño + mtime del .utoc y del .ucas, así un
+# archivo cambiado se vuelve a sondear), los bloques descomprimidos se cachean con tope de RAM
+# (Toc._block), la sonda recorre los chunks en orden de bloque (lectura secuencial) y reporta
+# progreso, y io_archive escribe en streaming sin acumular todos los shaders en RAM.
+_LIBRARY_MEMO = {}
+_MEMO_DISK_LOADED = False
+
+def _memo_disk():
+    """La memo de la sonda también en disco si el porter nombra el archivo
+    (KYVREN_UE_PROBE_CACHE, en su carpeta de trabajo -- nunca dentro del RomFS, que se
+    empaqueta): la sonda corre en varios procesos de una preparación (porter, split) y sin
+    esto cada uno releía el contenedor entero. La clave lleva tamaño+mtime, así un archivo
+    cambiado no hereda el resultado viejo. Todo fallo acá es silencioso: es solo una caché."""
+    global _MEMO_DISK_LOADED
+    path = os.environ.get('KYVREN_UE_PROBE_CACHE')
+    if not path:
+        return None
+    if not _MEMO_DISK_LOADED:
+        _MEMO_DISK_LOADED = True
+        try:
+            with open(path, encoding='utf-8') as f:
+                for k, v in json.load(f).items():
+                    kk = json.loads(k)
+                    if isinstance(kk[3], list): kk[3] = tuple(kk[3])
+                    _LIBRARY_MEMO.setdefault(tuple(kk), tuple(v))
+        except Exception:
+            pass
+    return path
+
+def _memo_save(path):
+    if not path:
+        return
+    try:
+        data = {json.dumps(k): list(v) for k, v in _LIBRARY_MEMO.items()}
+        tmp = path + '.partial'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+_BLOCK_CACHE_BYTES = 32 * 2**20   # tope de RAM de bloques descomprimidos por contenedor
+
+def _memo_key(path):
+    try:
+        a = os.stat(path)
+        try:
+            b = os.stat(path[:-5] + '.ucas')
+            ucas = (b.st_size, b.st_mtime_ns)
+        except OSError:
+            ucas = None
+        return (os.path.abspath(path), a.st_size, a.st_mtime_ns, ucas)
+    except OSError:
+        return None
+
 class Toc:
     """An IoStore container: the .utoc's chunk table and compression blocks, the data in the .ucas beside it (<name>_s<n>.ucas for partitions after the first). A chunk is a range of the
     container's uncompressed stream, which is cut into blocks of one size, each stored or compressed on its own (method index 0 = stored, else the TOC's method names from 1).
@@ -415,69 +473,134 @@ class Toc:
         o += 12 * nblk
         self.methods = [b[o + mlen * i:o + mlen * (i + 1)].rstrip(b'\0').decode('latin1') for i in range(nmeth)]
         self.index = {c: i for i, c in enumerate(self.ids)}; self.files = {}
+        self._blocks = collections.OrderedDict(); self._blocks_bytes = 0   # caché LRU de bloques (ver _block)
     def of_type(self, t):
         """Indices of the chunks of one EIoChunkType (Unreal Engine 5 numbering: TOC version 4 and later)"""
         return [i for i, c in enumerate(self.ids) if c[11] == t] if self.version >= 4 else []
-    def shader_library_chunks(self):
+    def shader_library_chunks(self, progress=None):
         """Indices of this container's shader library chunks: type 8 on a TOC version 4+, and on an older TOC (UE4:
         Kimetsu's pakchunk0/1 + global) every chunk that parses whole as a version 1 library table
         (io_library_table_ok). The probe reads only chunks of a plausible table size and never needs a decoder:
-        a chunk whose blocks are Oodle-compressed does not read here and is not claimed."""
+        a chunk whose blocks are Oodle-compressed does not read here and is not claimed.
+
+        KYVREN: el resultado (también el vacío) se memoriza entre llamadas del proceso y la sonda
+        recorre en orden de bloque reportando progreso -- antes cada llamada releía el .ucas
+        entero en silencio y la preparación parecía congelada."""
         found = self.of_type(IO_SHADER_LIBRARY)
         if found or self.version >= 4 or os.environ.get('KYVREN_UE4_IOSTORE', '1') in ('0', 'off', 'no'):
             return found
-        if getattr(self, '_library_chunks', None) is None:
-            # Prefilter on the table's first word (version 1) from the first block only: a container holds
-            # tens of thousands of chunks and reading each whole on a phone would cost minutes; the full
-            # structural parse runs only on the rare chunk that starts like a library table.
-            self._library_chunks = [i for i in range(len(self.ids))
-                                    if 64 <= self.ranges[i][1] <= 64 * 2**20
-                                    and self._chunk_prefix(i) == struct.pack('<I', 1)
-                                    and io_library_table_ok(self, i)]
+        if getattr(self, '_library_chunks', None) is not None:
+            return self._library_chunks
+        disk = _memo_disk()
+        key = _memo_key(self.path)
+        if key is not None and key in _LIBRARY_MEMO:
+            self._library_chunks = list(_LIBRARY_MEMO[key])
+            return self._library_chunks
+        # Prefilter on the table's first word (version 1) from the first block only: a container holds
+        # tens of thousands of chunks and reading each whole on a phone would cost minutes; the full
+        # structural parse runs only on the rare chunk that starts like a library table. En orden de
+        # offset: los chunks que comparten bloque lo descomprimen una vez (caché) y el .ucas se lee
+        # secuencial, no saltando por todo el archivo.
+        cand = [i for i in range(len(self.ids)) if 64 <= self.ranges[i][1] <= 64 * 2**20]
+        cand.sort(key=lambda i: self.ranges[i][0])
+        found = []
+        for done, i in enumerate(cand, 1):
+            if progress and (done % 256 == 0 or done == len(cand)):
+                progress(done, len(cand))
+            if self._chunk_prefix(i) == struct.pack('<I', 1) and io_library_table_ok(self, i):
+                found.append(i)
+        self._library_chunks = sorted(found)
+        if key is not None:
+            if len(_LIBRARY_MEMO) >= 64: _LIBRARY_MEMO.clear()
+            _LIBRARY_MEMO[key] = tuple(self._library_chunks)
+            _memo_save(disk)
         return self._library_chunks
+    def _block(self, k, decode=None):
+        """Bloque k descomprimido, con caché LRU acotada (_BLOCK_CACHE_BYTES). Solo se cachean
+        los métodos que se deshacen acá (guardado/zlib/LZ4): un bloque Oodle lo resuelve el
+        decodificador dado y su respuesta puede ser provisoria (la ronda que anota streams
+        responde ceros), así que nunca se guarda. Sin decodificador para un método que lo pide,
+        levanta ValueError como Toc.read siempre hizo."""
+        hit = self._blocks.get(k)
+        if hit is not None:
+            self._blocks.move_to_end(k)
+            return hit
+        at, size, raw, m = self.blocks[k]
+        meth = self.methods[m - 1] if m else ''
+        if meth == 'Oodle':
+            if not decode: raise ValueError(f'{self.path}: block {k} is Oodle-compressed and no decoder was given')
+            f = self.ucas(at // self.part_size); f.seek(at % self.part_size)
+            d = f.read((size + 15) & ~15 if self.encrypted else size)
+            if self.encrypted: d = aes_decrypt(self.key, d)[:size]
+            return decode(d, raw)
+        if meth not in ('', 'Zlib', 'LZ4'):
+            raise ValueError(f'{self.path}: compression method {meth} is not read')
+        f = self.ucas(at // self.part_size); f.seek(at % self.part_size)
+        d = f.read((size + 15) & ~15 if self.encrypted else size)
+        if self.encrypted:
+            if not self.key: raise ValueError(f'{self.path}: the container is encrypted and no key was given')
+            d = aes_decrypt(self.key, d)[:size]
+        if not meth: out = d[:raw]
+        elif meth == 'Zlib': out = zlib.decompress(d)
+        else:
+            import lz4.block; out = lz4.block.decompress(d, uncompressed_size=raw)
+        if len(out) <= _BLOCK_CACHE_BYTES:
+            self._blocks[k] = out; self._blocks_bytes += len(out)
+            while self._blocks_bytes > _BLOCK_CACHE_BYTES and len(self._blocks) > 1:
+                _, old = self._blocks.popitem(last=False); self._blocks_bytes -= len(old)
+        return out
     def _chunk_prefix(self, i, n=4):
         """Chunk i's first n bytes, reading only the block they sit in; b'' when that block needs a decoder
-        this probe does not have (Oodle) or does not read -- such a chunk is not claimed either way"""
+        this probe does not have (Oodle) or does not read -- such a chunk is not claimed either way.
+        El método se mira antes de leer: un bloque Oodle ni se lee del .ucas."""
         off, ln = self.ranges[i]
         if ln < n:
             return b''
-        try:
-            at, size, raw, m = self.blocks[off // self.block_size]
-            f = self.ucas(at // self.part_size); f.seek(at % self.part_size)
-            d = f.read((size + 15) & ~15 if self.encrypted else size)
-            if self.encrypted:
-                if not self.key: return b''
-                d = aes_decrypt(self.key, d)[:size]
-            meth = self.methods[m - 1] if m else ''
-            if not meth: out = d[:raw]
-            elif meth == 'Zlib': out = zlib.decompress(d)
-            elif meth == 'LZ4':
-                import lz4.block; out = lz4.block.decompress(d, uncompressed_size=raw)
-            else: return b''
-        except Exception:
+        k = off // self.block_size
+        at, size, raw, m = self.blocks[k]
+        meth = self.methods[m - 1] if m else ''
+        if meth not in ('', 'Zlib', 'LZ4'):
             return b''
         s = off % self.block_size
+        if not meth and not self.encrypted:
+            # bloque guardado: los n bytes están tal cual en el .ucas; leer el bloque entero
+            # por cada chunk candidato era releer el contenedor completo en la sonda
+            try:
+                f = self.ucas((at + s) // self.part_size); f.seek((at + s) % self.part_size)
+                return f.read(n)
+            except Exception:
+                return b''
+        try:
+            out = self._block(k)
+        except Exception:
+            return b''
         return out[s:s + n]
     def ucas(self, part):
         if part not in self.files: self.files[part] = open(self.path[:-5] + ('.ucas' if not part else f'_s{part}.ucas'), 'rb')
         return self.files[part]
     def read(self, i, decode=None):
         """Chunk i's bytes; Oodle blocks need decode(block bytes, raw length) → bytes (the game's own decoder, OodleHost)"""
-        off, ln = self.ranges[i]; first = off // self.block_size; out = []
-        for k in range(first, (off + ln - 1) // self.block_size + 1 if ln else first):
-            at, size, raw, m = self.blocks[k]; f = self.ucas(at // self.part_size); f.seek(at % self.part_size)
-            d = f.read((size + 15) & ~15 if self.encrypted else size)
-            if self.encrypted: d = aes_decrypt(self.key, d)[:size]
-            meth = self.methods[m - 1] if m else ''
-            if not meth: out.append(d[:raw])
-            elif meth == 'Oodle':
-                if not decode: raise ValueError(f'{self.path}: chunk {i} is Oodle-compressed and no decoder was given')
-                out.append(decode(d, raw))
-            elif meth == 'Zlib': import zlib; out.append(zlib.decompress(d))
-            elif meth == 'LZ4': import lz4.block; out.append(lz4.block.decompress(d, uncompressed_size=raw))
-            else: raise ValueError(f'{self.path}: compression method {meth} is not read')
+        off, ln = self.ranges[i]; first = off // self.block_size
+        if not ln:
+            return b''
+        last = (off + ln - 1) // self.block_size
+        parts = []
+        for k in range(first, last + 1):
+            try:
+                parts.append(self._block(k, decode))
+            except ValueError as e:
+                # el mensaje histórico nombra el chunk, no el bloque
+                if 'Oodle-compressed and no decoder' in str(e):
+                    raise ValueError(f'{self.path}: chunk {i} is Oodle-compressed and no decoder was given') from e
+                raise
         s = off - first * self.block_size
-        return b''.join(out)[s:s + ln]
+        if len(parts) == 1:
+            return parts[0][s:s + ln]
+        if any(len(x) != self.block_size for x in parts[:-1]):
+            return b''.join(parts)[s:s + ln]   # bloque corto en el medio: la cuenta de siempre
+        parts[0] = parts[0][s:]
+        parts[-1] = parts[-1][:max(0, ln - sum(len(x) for x in parts[:-1]))]
+        return b''.join(parts)
 
 def io_library_name(toc, i, names):
     """A shader library chunk's archive name: Unreal makes its chunk ID from CityHash64 of "<library>-<format>" lowercased, in UTF-16 (FINAL FANTASY RESONANCE: global-sf_glsl_switch-sp_glsl_switch
@@ -544,12 +667,12 @@ def io_group_bytes(toc, gid, raw, stored, decode):
         raise ValueError(f'{toc.path}: a shader group is compressed and no decoder was given')
     return decode(d, raw)
 
-def io_archive(toc, i, decode):
-    """An IoStore shader library (Unreal Engine 5: FIoStoreShaderCodeArchive) as a version 2 shader code archive with every shader decoded, the form the shader tools read.
-    The library chunk: u32 version (1), shader map hashes (20 bytes each), shader hashes (20 each), the shader groups' chunk IDs (12 each), shader map entries {u32 first index, u32 shader count},
-    shader entries (u64: frequency in bits 0-3, group in 4-33, offset in the group's decoded bytes from bit 34), group entries {u32 first index, u32 shader count, u32 raw size, u32 stored size},
-    shader indices (u32): each a u32 count and its elements. Each group is one ShaderCode chunk holding its shaders end to end, Oodle-compressed as a whole when its stored size is below its raw
-    size (FINAL FANTASY RESONANCE: 5,919 groups of 74,244 shaders); a shader runs to the next shader's offset in its group, or to the group's end"""
+def io_archive_to(toc, i, decode, out, progress=None):
+    """io_archive en streaming: escribe el archivo v2 en `out` (binario) sin acumular todos los
+    shaders en RAM -- un grupo decodificado por vez, el código a un spool en disco (pasa a
+    archivo tras 8 MB) y de ahí en orden de shader. Antes: code[] con cada shader + el join
+    final duplicaban la biblioteca entera en memoria (Kimetsu 2026-12-15). Devuelve cuántos
+    shaders escribió. progress(grupos_hechos, grupos_total) si se da."""
     r = R(toc.read(i, decode))
     if r.take('<I') != 1: raise ValueError(f'{toc.path}: shader library chunk {i} is not version 1')
     maph = r.raw(20 * r.take('<I')); nsh = r.take('<I'); shh = r.raw(20 * nsh)
@@ -559,34 +682,75 @@ def io_archive(toc, i, decode):
     groups = [r.take('<IIII') for _ in range(r.take('<I'))]
     k = r.take('<I'); idx = struct.unpack_from(f'<{k}I', r.b, r.o); r.o += 4 * k
     if r.o != len(r.b) or n != nsh or len(gids) != len(groups): raise ValueError(f'{toc.path}: shader library chunk {i} does not parse')
-    code = [None] * n
-    for g, (gid, (first, cnt, raw, stored)) in enumerate(zip(gids, groups)):
-        if gid not in toc.index: raise ValueError(f'{toc.path}: shader group {g} has no chunk')
-        d = io_group_bytes(toc, gid, raw, stored, decode)
-        if len(d) != raw: raise ValueError(f'{toc.path}: shader group {g} decoded to {len(d)} bytes, its entry says {raw}')
-        mine = sorted(((ents[s] >> 34, s) for s in idx[first:first + cnt]))
-        for (at, s), (nxt, _) in zip(mine, mine[1:] + [(raw, None)]):
-            if (ents[s] >> 4) & 0x3FFFFFFF != g: raise ValueError(f'{toc.path}: shader {s} is listed in group {g} but names another')
-            code[s] = d[at:nxt]
-    if any(c is None for c in code): raise ValueError(f'{toc.path}: {sum(c is None for c in code)} shaders in no group')
-    out, off = bytearray(struct.pack('<II', ARCHIVE_VERSION, len(maph) // 20) + maph + struct.pack('<I', n) + shh + struct.pack('<I', len(maps))), 0
-    for a, c in maps: out += struct.pack('<IIII', a, c, 0, 0)
-    out += struct.pack('<I', n)
-    for e, c in zip(ents, code): out += struct.pack('<QIIB', off, len(c), len(c), e & 0xF); off += len(c)
-    out += struct.pack('<I', 0) + struct.pack(f'<I{len(idx)}I', len(idx), *idx)
-    return bytes(out) + b''.join(code)
+    where = [None] * n   # shader -> (offset en el spool, largo); enteros, no los bytes
+    spool_dir = os.path.dirname(os.path.abspath(out.name)) if isinstance(getattr(out, 'name', None), str) else None
+    with tempfile.SpooledTemporaryFile(max_size=8 * 2**20, dir=spool_dir) as spool:
+        for g, (gid, (first, cnt, raw, stored)) in enumerate(zip(gids, groups)):
+            if gid not in toc.index: raise ValueError(f'{toc.path}: shader group {g} has no chunk')
+            d = io_group_bytes(toc, gid, raw, stored, decode)
+            if len(d) != raw: raise ValueError(f'{toc.path}: shader group {g} decoded to {len(d)} bytes, its entry says {raw}')
+            mine = sorted(((ents[s] >> 34, s) for s in idx[first:first + cnt]))
+            for (at, s), (nxt, _) in zip(mine, mine[1:] + [(raw, None)]):
+                if (ents[s] >> 4) & 0x3FFFFFFF != g: raise ValueError(f'{toc.path}: shader {s} is listed in group {g} but names another')
+                where[s] = (spool.tell(), nxt - at)
+                spool.write(d[at:nxt])
+            del d
+            if progress and ((g + 1) % 64 == 0 or g + 1 == len(groups)):
+                progress(g + 1, len(groups))
+        if any(w is None for w in where): raise ValueError(f'{toc.path}: {sum(w is None for w in where)} shaders in no group')
+        head = bytearray(struct.pack('<II', ARCHIVE_VERSION, len(maph) // 20) + maph + struct.pack('<I', n) + shh + struct.pack('<I', len(maps)))
+        for a, c in maps: head += struct.pack('<IIII', a, c, 0, 0)
+        head += struct.pack('<I', n)
+        off = 0
+        for e, (_, ln) in zip(ents, where):
+            head += struct.pack('<QIIB', off, ln, ln, e & 0xF); off += ln
+        head += struct.pack('<I', 0) + struct.pack(f'<I{len(idx)}I', len(idx), *idx)
+        out.write(bytes(head)); del head
+        for at, ln in where:
+            spool.seek(at)
+            left = ln
+            while left:
+                chunk = spool.read(min(left, 1 << 20))
+                if not chunk: raise ValueError(f'{toc.path}: shader spool truncated')
+                out.write(chunk); left -= len(chunk)
+    return n
 
-def io_shader_tocs(romfs):
+def io_archive(toc, i, decode, progress=None):
+    """An IoStore shader library (Unreal Engine 5: FIoStoreShaderCodeArchive) as a version 2 shader code archive with every shader decoded, the form the shader tools read.
+    The library chunk: u32 version (1), shader map hashes (20 bytes each), shader hashes (20 each), the shader groups' chunk IDs (12 each), shader map entries {u32 first index, u32 shader count},
+    shader entries (u64: frequency in bits 0-3, group in 4-33, offset in the group's decoded bytes from bit 34), group entries {u32 first index, u32 shader count, u32 raw size, u32 stored size},
+    shader indices (u32): each a u32 count and its elements. Each group is one ShaderCode chunk holding its shaders end to end, Oodle-compressed as a whole when its stored size is below its raw
+    size (FINAL FANTASY RESONANCE: 5,919 groups of 74,244 shaders); a shader runs to the next shader's offset in its group, or to the group's end.
+    KYVREN: por dentro es io_archive_to (streaming); esta forma en bytes queda para quien la pide
+    entera, el job escribe directo a disco."""
+    buf = io.BytesIO()
+    io_archive_to(toc, i, decode, buf, progress=progress)
+    return buf.getvalue()
+
+def io_shader_tocs(romfs, progress=None):
     """The IoStore containers under the RomFS that hold shader libraries: Unreal Engine 5's type 8 chunks, and
-    UE4's older-TOC libraries found by their table structure (Toc.shader_library_chunks)"""
+    UE4's older-TOC libraries found by their table structure (Toc.shader_library_chunks).
+
+    KYVREN: progress(step, done, total) por contenedor y dentro de la sonda de cada uno, para
+    que revisar un .ucas de varios GB se vea avanzar; y la sonda se memoriza entre llamadas
+    (Toc.shader_library_chunks), así repetir esta función ya no relee el contenedor."""
+    paths = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(romfs) for f in fs if f.endswith('.utoc'))
     out = []
-    for dp, _, fs in os.walk(romfs):
-        for f in fs:
-            if not f.endswith('.utoc'): continue
-            try:
-                if Toc(os.path.join(dp, f), b'\0' * 32).shader_library_chunks(): out.append(os.path.join(dp, f))
-            except (OSError, ValueError, struct.error, IndexError): pass   # truncated headers or chunk/block records
-    return sorted(out)
+    for at, path in enumerate(paths):
+        name = os.path.basename(path)
+        def probe(done, total, at=at, name=name):
+            if progress:
+                progress(f'buscando shaders Unreal en {name}: {done:,}/{total:,} partes',
+                         at * 1000 + (done * 1000 // total if total else 1000), len(paths) * 1000)
+        if progress:
+            progress(f'buscando shaders Unreal en {name} ({at + 1}/{len(paths)})', at * 1000, len(paths) * 1000)
+        try:
+            if Toc(path, b'\0' * 32).shader_library_chunks(progress=probe if progress else None):
+                out.append(path)
+        except (OSError, ValueError, struct.error, IndexError): pass   # truncated headers or chunk/block records
+    if progress and paths:
+        progress('buscando shaders Unreal: contenedores revisados', len(paths) * 1000, len(paths) * 1000)
+    return out
 
 def archive_names(romfs):
     """The shader code archive names ("ShaderArchive-<library>-<format>") the RomFS's manifests list (Unreal's Manifest_UFSFiles_<platform>.txt)"""
@@ -612,11 +776,11 @@ def unreal_paks(romfs, legacy=None):
         if legacy is None or (ver in LEGACY) == legacy: out.append(p)
     return out
 
-def shader_archive_sources(romfs):
+def shader_archive_sources(romfs, progress=None, io_tocs=None):
     """The paks with shader code archives (or with an index that cannot be read here) and the IoStore TOCs with shader libraries: the sources the extraction job has to open.
 
     A pak whose shaders are inline in its cooked packages is not a source: its shaders are read by the split itself, with no game decoder and no device round."""
-    out = io_shader_tocs(romfs)
+    out = list(io_tocs) if io_tocs is not None else io_shader_tocs(romfs, progress=progress)
     for path in unreal_paks(romfs, legacy=False):
         try:
             pak = Pak(path)
@@ -639,13 +803,13 @@ def legacy_decoder_paks(romfs):
             if any(e['method'] and e['method'] not in ZLIB for _, e in pk.legacy_shader_entries()): out.append(p)
     return out
 
-def job(romfs, main_nso, work, decode=None):
+def job(romfs, main_nso, work, decode=None, progress=None):
     """The shader code archives of every pak under the RomFS into <work>/archives, and one Oodle job (<work>/oodle.job) of every compressed shader in them; <work>/job.json lists them.
     The shader libraries of IoStore containers (Unreal Engine 5.6, FINAL FANTASY RESONANCE: no archive in the pak) go there already decoded: their container blocks and shader groups are
     Oodle-compressed, two layers, so they need decode (OodleHost: the game's decoder over a pipe) rather than the job"""
     os.makedirs(os.path.join(work, 'archives'), exist_ok=True)
     img, lo, hi = nso_image(main_nso); key = None; listing, recs = [], []
-    tocs = io_shader_tocs(romfs)
+    tocs = io_shader_tocs(romfs, progress=progress)
     # No decoder is not refused up front any more: a library whose container blocks and shader groups are
     # stored, zlib or LZ4 (a UE4 IoStore game, Kimetsu) decodes whole here. Only a stream that really is
     # Oodle asks for decode, and Toc.read / io_group_bytes say so by name when it is missing.
@@ -653,9 +817,22 @@ def job(romfs, main_nso, work, decode=None):
     for tp in tocs:
         t = Toc(tp)
         for i in t.shader_library_chunks():
-            name = io_library_name(t, i, names) + '.ushaderbytecode'; b = io_archive(t, i, decode)
-            open(os.path.join(work, 'archives', name), 'wb').write(b)
-            listing.append(dict(name=name, pak=os.path.relpath(tp, romfs), path=f'chunk {t.ids[i].hex()}', shaders=len(archive(b)['shaders']), compressed=0, compression='IoStore, decoded'))
+            name = io_library_name(t, i, names) + '.ushaderbytecode'
+            dest = os.path.join(work, 'archives', name); partial = dest + '.partial'
+            def groups(done, total, name=name):
+                if progress:
+                    progress(f'decodificando shaders Unreal de {name}: grupo {done:,}/{total:,}', done, total)
+            if progress:
+                progress(f'decodificando shaders Unreal de {name}', 0, 1)
+            try:
+                with open(partial, 'wb') as f:
+                    count = io_archive_to(t, i, decode, f, progress=groups if progress else None)
+            except BaseException:
+                try: os.unlink(partial)
+                except OSError: pass
+                raise
+            os.replace(partial, dest)
+            listing.append(dict(name=name, pak=os.path.relpath(tp, romfs), path=f'chunk {t.ids[i].hex()}', shaders=count, compressed=0, compression='IoStore, decoded'))
     for pak in unreal_paks(romfs, legacy=False):
         with open(pak, 'rb') as f: enc = footer(f)[0]
         if enc and key is None:

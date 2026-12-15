@@ -34,6 +34,24 @@ def kyvren_switch(name):
     return os.environ.get(name, '1').strip().lower() not in ('0', 'off', 'no', 'false')
 
 
+# Tope de procesos en el teléfono (app): 4. El Nova 10 tiene 8 núcleos pero 4 grandes; con 8
+# workers de traducción/host/contenedor a la vez se pelean por memoria, swap y calor y la
+# preparación parece congelada (Kimetsu 2026-12-15, con 29 GB libres: no era espacio). El plan
+# por memoria de porter/memory.py ya probó que 4 terminan y 8 cuelgan (Ori); el mismo tope vale
+# para compilar el host y comprimir el contenedor en la app. En escritorio no se recorta nada.
+APP_JOBS_CAP = 4
+
+def app_jobs(jobs, app):
+    """Los jobs efectivos: en la app, como máximo APP_JOBS_CAP (y al menos 1); fuera, los pedidos."""
+    try:
+        n = int(jobs)
+    except (TypeError, ValueError):
+        n = 0
+    if not app:
+        return n
+    return max(1, min(n or APP_JOBS_CAP, APP_JOBS_CAP))
+
+
 def shader_progress(line):
     """A shader export's progress line → (step, done, total, note), or None for any other line.
     The note carries the count (the app shows the fraction of the stage, not the numbers) and the tool's own tail"""
@@ -678,7 +696,7 @@ class PhonePort(pipeline.Port):
 
     def build_cmd(self, out, extra):
         """build.py's command line: --os linux on the launcher's line (the machine's own compiler, no NDK), the NDK's clang on Android"""
-        cmd = [PY, DM / 'android/build.py', '--game', self.g.id, '--out', out, '--jobs', str(self.o.jobs)]
+        cmd = [PY, DM / 'android/build.py', '--game', self.g.id, '--out', out, '--jobs', str(self.effective_jobs())]
         if on_linux():
             cmd += ['--os', 'linux']
             if '--gfx' not in extra: cmd += ['--gfx', 'null']   # the headless line: the tools' hosts (the shader capture, the Oodle decoder); the real host passes --gfx itself
@@ -957,7 +975,7 @@ class PhonePort(pipeline.Port):
         os.environ['PATH'] = os.pathsep.join([str(self.tools['dotnet'].parent), os.environ.get('PATH', '')])
         os.environ['DOTNET_ROOT'] = str(toolchain.dotnet_root(self.tools['dotnet']))   # where nx_extract.exe's apphost looks for the runtime (else the system's, which may lack .NET 10)
         # PYTHONUTF8: the engine's tools write their tables with open() and no encoding, which is the ANSI code page on Windows (shader_split.py's "→" failed)
-        self.env = dict(os.environ, J=str(o.jobs), PYTHONIOENCODING='utf-8', PYTHONUTF8='1', DOTNET_CLI_TELEMETRY_OPTOUT='1')
+        self.env = dict(os.environ, J=str(app_jobs(o.jobs, getattr(o, 'app', False))), PYTHONIOENCODING='utf-8', PYTHONUTF8='1', DOTNET_CLI_TELEMETRY_OPTOUT='1')
         # The build tools' own libraries (the toolchain's libshaderc for glslc): the tools are run with the environment the
         # guest has, whose library path holds the rootfs's libraries only, and the tools' own RPATH may point elsewhere
         for lib in toolchain.toolchain_lib_dirs():
@@ -1712,6 +1730,7 @@ class PhonePort(pipeline.Port):
 
     def check_graphics(self):
         """Check graphics support and device requirements for shader preparation before rewriting or compiling."""
+        self._arm_ue_probe_cache()
         if getattr(self, 'mount_light', None):
             # Fase 5: the graphics verdict of the last mounted preparation (build_sources walked
             # the RomFS then; it is pruned now and the same dump cannot change the answer).
@@ -1728,7 +1747,7 @@ class PhonePort(pipeline.Port):
             # universal pack translates the captures (porter/universal.py merge_captures). None of that stops the pack:
             # a universal pack is made anyway and the run log says what is missing. Vulkan was already refused in
             # universal_profile, from the survey, unless the Fase 4 passthrough probe is on for this game.
-            src = profile_guess.build_sources(self.game / 'ExeFS', self.game / 'RomFS', self.g.words('modules'))
+            src = profile_guess.build_sources(self.game / 'ExeFS', self.game / 'RomFS', self.g.words('modules'), progress=self.ue_progress)
             gfx = src['graphics'][0]
             self.gl = gfx == 'gl'
             self.oodle_why = self.ue_why = self.uel_why = self.glslc_why = ''; self.ue_no_game_decoder = False
@@ -1751,7 +1770,7 @@ class PhonePort(pipeline.Port):
                 for k in ('oodle_packs', 'ue_legacy', 'glslc_capture') + (() if self.ue_why else ('ue_decode',)):
                     if src[k][0]: say(f'[RED] shaders kept as {src[k][1]} are not discovered for a universal pack (that step boots the game with the tested build\'s profile patches): each such shader is captured at its first use and translated into the next universal pack')
             return
-        src = profile_guess.build_sources(self.game / 'ExeFS', self.game / 'RomFS', self.g.words('modules'))
+        src = profile_guess.build_sources(self.game / 'ExeFS', self.game / 'RomFS', self.g.words('modules'), progress=self.ue_progress)
         gfx = src['graphics'][0]
         # OpenGL ES: the device's own GL driver runs it (dm/android/gl_android.c); no shaders to translate, the game compiles its GLSL ES at run time
         self.gl = gfx == 'gl'
@@ -1868,6 +1887,25 @@ class PhonePort(pipeline.Port):
         adb.run('pull', f'{self.ODEV}/job.bin.out', str(out), timeout=1800)
         adb.shell(f'rm -f {self.ODEV}/job.bin {self.ODEV}/job.bin.out', check=False)
 
+    def _arm_ue_probe_cache(self):
+        """La memo en disco de la sonda UE (uepak KYVREN_UE_PROBE_CACHE) en la carpeta de
+        trabajo: porter y split comparten el resultado y el .ucas se sondea una sola vez por
+        preparación, no una por proceso."""
+        work = getattr(self, 'work', None)
+        if work:
+            path = str(Path(work) / 'ue_probe_cache.json')
+            os.environ['KYVREN_UE_PROBE_CACHE'] = path
+            if isinstance(getattr(self, 'env', None), dict):
+                self.env['KYVREN_UE_PROBE_CACHE'] = path
+
+    def ue_progress(self, step, done, total):
+        """Progreso de la sonda/decode UE en la etapa: sin esto, revisar un .ucas de varios GB
+        se veía como un congelamiento al ~50% (Kimetsu 2026-12-15)."""
+        try:
+            PROG.set(step=step, done=done, total=total)
+        except Exception:
+            pass   # el progreso nunca debe tumbar la preparación
+
     def device_ue(self):
         """Unreal Engine keeps its shaders in shader code archives that only the game's own Oodle decodes: in its paks (version 11; each shader Oodle-compressed, Octopath Traveler 0), or
         in IoStore containers (Unreal Engine 5.6, FINAL FANTASY RESONANCE: shader libraries whose shader groups are Oodle-compressed as wholes, 5,919 groups in 64 KB container blocks
@@ -1885,6 +1923,7 @@ class PhonePort(pipeline.Port):
         # cleanly instead of booting the game: no ue_shaders is written, the split finds what it finds, and
         # the run-time captures are translated by _capture_only_bundle. A library that is stored/zlib/LZ4
         # records nothing and decodes whole, which is the whole point.
+        self._arm_ue_probe_cache()
         no_game = getattr(self, 'ue_no_game_decoder', False)
         todo = {v: self.dirs[v] for v in self.versions if not ((self.dirs[v] / 'ue_shaders/stamp').exists() and (self.dirs[v] / 'ue_shaders/stamp').read_text() == nsp.ue_stamp(self.dirs[v]))}
         if not todo: return
@@ -1906,7 +1945,7 @@ class PhonePort(pipeline.Port):
                         if len(b) == n: return b   # decoded in an earlier run
                     want.setdefault(k, bytes(comp)); return bytes(n)
                 nsp.rmtree(jd); PROG.set(step=f'{v}: the shader code archives (round {rnd + 1})')
-                try: listing, n = uepak.job(str(d / 'RomFS'), str(d / 'ExeFS/main'), str(jd), decode=dec)
+                try: listing, n = uepak.job(str(d / 'RomFS'), str(d / 'ExeFS/main'), str(jd), decode=dec, progress=self.ue_progress)
                 except (ValueError, struct.error, IndexError) as e:
                     if not want:
                         if no_game:
@@ -1971,6 +2010,10 @@ class PhonePort(pipeline.Port):
             except AdbError as e: say(f'the Oodle decoder left on the device ({e}): {self.ODEV}')
         if getattr(self, 'oodle_local', False): nsp.rmtree(self.work / 'tmp/oodle')
 
+    def effective_jobs(self):
+        """Jobs para host/contenedor/env J: en la app nunca más de APP_JOBS_CAP (ver arriba)."""
+        return app_jobs(getattr(self.o, 'jobs', 0), getattr(self.o, 'app', False))
+
     def translation_workers(self):
         """The translation processes to run: as many as the device's free memory affords, capped by --jobs and by the low-memory mode.
         The memory is read again when the workers start: the split in front of them may have taken some.
@@ -1980,6 +2023,7 @@ class PhonePort(pipeline.Port):
         avail = memory.available_mb()
         n = memory.jobs(avail, os.cpu_count() or 8, forced=self.o.low_mem)
         if self.o.jobs > 0: n = min(n, self.o.jobs)   # --jobs (a maintenance knob) still caps it
+        if getattr(self.o, 'app', False): n = min(n, APP_JOBS_CAP)   # en el teléfono, 4 como máximo
         if n <= 0:
             raise BuildError(f'the device has only {avail:.0f} MB of memory free: the shader translation has no room to run; close the other apps and start it again')
         temp = prep_guard.thermal_celsius()
@@ -1991,12 +2035,17 @@ class PhonePort(pipeline.Port):
         return capped, avail
 
     def shader_plan(self, avail):
-        """(start, cap, batch) de memory.plan con el tope térmico/memoria de la guarda aplicado a
-        los dos números: el plan fijo por memoria no crece, y con calor arranca ya recortado."""
-        start, cap, batch = self.shader_plan(avail)
-        temp = prep_guard.thermal_celsius()
-        cap = prep_guard.worker_cap(cap, avail, temp)
-        start = min(start, cap)
+        """(start, cap, batch) de memory.plan con los topes aplicados a los dos números: --jobs,
+        el tope de la app (APP_JOBS_CAP) y el térmico/memoria de la guarda. El plan fijo por
+        memoria no crece, y con calor arranca ya recortado. (Antes esto se llamaba a sí mismo:
+        recursión infinita al llegar a traducir, Kimetsu 2026-12-15.)"""
+        start, cap, batch = memory.plan(avail, os.cpu_count() or 8,
+                                        forced=getattr(self.o, 'low_mem', False))
+        jobs = getattr(self.o, 'jobs', 0) or 0
+        if jobs > 0: cap = min(cap, jobs)   # --jobs sigue siendo techo, como en translation_workers
+        if getattr(self.o, 'app', False): cap = min(cap, APP_JOBS_CAP)
+        cap = prep_guard.worker_cap(cap, avail, prep_guard.thermal_celsius())
+        start = max(1, min(start, cap))
         return start, cap, batch
 
     # ---- Guarda anti-congelamiento: piso de espacio libre durante toda la preparación ----
@@ -2491,7 +2540,7 @@ class PhonePort(pipeline.Port):
         out = self.aw / ('host-debug' if self.o.debug else 'host')
         if on_linux():   # the launcher's line: a Linux ELF the launcher runs itself (dm/linux/'s front, the machine's compiler), no NDK anywhere
             PROG.stage('host', step="the machine's own compiler")
-            nsp.run(linux_host_args(self.g.id, out, self.o.jobs, release=not self.o.debug),
+            nsp.run(linux_host_args(self.g.id, out, self.effective_jobs(), release=not self.o.debug),
                     self.logs / 'linux_host.log', env=self.env)
             self.so = out / 'dmhost'
         else:
@@ -2538,11 +2587,11 @@ class PhonePort(pipeline.Port):
             return
         if on_linux():
             PROG.stage('host', step="the universal host, the machine's own compiler")
-            cmd = [PY, DM / 'android/build.py', '--universal', '--out', out, '--jobs', str(self.o.jobs),
+            cmd = [PY, DM / 'android/build.py', '--universal', '--out', out, '--jobs', str(self.effective_jobs()),
                    '--os', 'linux', '--gfx', 'vk', '--exe'] + ([] if self.o.debug else ['--release'])
         else:
             PROG.stage('host', step='the universal host' + (' (linking the prebuilt objects)' if host_objs.is_dir() else f' (NDK {self.tools["ndk"].name})'))
-            cmd = [PY, DM / 'android/build.py', '--universal', '--out', out, '--jobs', str(self.o.jobs),
+            cmd = [PY, DM / 'android/build.py', '--universal', '--out', out, '--jobs', str(self.effective_jobs()),
                    '--ndk', str(self.tools['ndk']), '--play' if self.o.app else '--lib'] \
                 + (['--adrenotools'] if not prebuilt_loader() else []) \
                 + (['--use-prebuilt-objs', str(host_objs)] if host_objs.is_dir() else []) \
@@ -2630,7 +2679,7 @@ class PhonePort(pipeline.Port):
                 staged = dst.with_name(dst.name + '.romfs.kvpk')
                 try:
                     PROG.set(step='packing the RomFS (KVPK)', done=0, total=1, unit='B')
-                    stats = kvpk_pack.pack_tree(romfs, staged, self.o.jobs,
+                    stats = kvpk_pack.pack_tree(romfs, staged, self.effective_jobs(),
                                                 progress=lambda d, t: PROG.set(step='packing the RomFS (KVPK)', done=d, total=t, unit='B'))
                     PROG.set(step='verifying the KVPK package', done=0, total=1, unit='B')
                     kvpk_pack.verify(staged, romfs)
@@ -2684,7 +2733,7 @@ class PhonePort(pipeline.Port):
                 say(f'Modo Montaje: DLC {aoc_mounted} will be read from the original dumps too; the extracted aoc folder is pruned with the RomFS')
         if not mount_dumps and not kvpk_staged and not container_stats and not kvpk_no_zstd and romfs_pack.wanted(getattr(self.o, 'romfs_zstd', None), getattr(self.o, 'universal', False), getattr(self.ap, 'romfs_zstd', False)) and romfs.is_dir():   # packed copies of the files that compress, made once into the build folder; the rest stay links to the extraction (mount mode Fase 1: the universal route packs by default, --no-romfs-zstd turns it off)
             PROG.set(step='compressing the RomFS', done=0, total=1, unit='B')
-            nf, npk, raw, out = romfs_pack.pack_tree(romfs, self.aw / 'romfs_zstd' / self.pkg_ver, self.o.jobs, progress=lambda d, t: PROG.set(step='compressing the RomFS', done=d, total=t, unit='B'))
+            nf, npk, raw, out = romfs_pack.pack_tree(romfs, self.aw / 'romfs_zstd' / self.pkg_ver, self.effective_jobs(), progress=lambda d, t: PROG.set(step='compressing the RomFS', done=d, total=t, unit='B'))
             say(f'RomFS compressed: {npk:,} of {nf:,} files packed, {raw / 2**30:.1f} GB -> {out / 2**30:.1f} GB on the device')
             romfs, zenv = self.aw / 'romfs_zstd' / self.pkg_ver, ['DM_ROMFS_ZSTD=1']
         if self.o.app:   # the app runs the game itself: the pack carries what the APK used to (the host with the player's entry, the drivers, the icon, the gamepad's theme)

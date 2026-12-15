@@ -117,7 +117,7 @@ class UniversalUeNoGameDecoder(unittest.TestCase):
     def test_oodle_stream_aborts_cleanly_without_game_decoder(self):
         with tempfile.TemporaryDirectory() as td:
             p = self.port(Path(td))
-            def job(romfs, main, work, decode=None):
+            def job(romfs, main, work, decode=None, progress=None):
                 decode(b'oodle-stream', 64)          # uepak pide un stream: eso ya es Oodle
                 return [{'name': 'x', 'shaders': 1, 'compression': 'IoStore, decoded'}], 0
             with mock.patch.object(phone_port.uepak, 'job', job), \

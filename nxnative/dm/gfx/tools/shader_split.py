@@ -2358,7 +2358,7 @@ def main():
         # Decoded Unreal shader code archives (uepak.py): <version dir>/ue_shaders, or DM_UE_SHADERS
         ued = os.environ.get('DM_UE_SHADERS') or os.path.join(os.path.dirname(os.path.abspath(romfs)), 'ue_shaders')
         names = sorted(f for f in os.listdir(ued) if f.endswith('.ushaderbytecode')) if os.path.isdir(ued) else []
-        if uepak.shader_archive_sources(romfs):
+        if uepak.shader_archive_sources(romfs, progress=lambda step, done, total: print(step, flush=True) if 'partes' not in step else None):
             if not names: red(f'the RomFS has Unreal shader archives, but there are no decoded copies in {ued} (the NSP script writes them)')
             # Shader code sharing is chosen for the cook. An ordinary package in a sibling pak does not establish an inline shader source.
             archive_paks.update(p for p, _ in version_files if p.endswith('.pak'))
@@ -2377,7 +2377,7 @@ def main():
         files.extend(aoc_files)
         # Each add-on is a separate RomFS with its own shader code sharing setting.
         with os.scandir(aoc) as addons:
-            archive_addons = {a.name for a in addons if a.is_dir(follow_symlinks=False) and uepak.shader_archive_sources(a.path)}
+            archive_addons = {a.name for a in addons if a.is_dir(follow_symlinks=False) and uepak.shader_archive_sources(a.path, progress=lambda step, done, total: print(step, flush=True) if 'partes' not in step else None)}
         archive_paks.update(p for p, r in aoc_files if p.endswith('.pak') and r.split('/', 2)[1] in archive_addons)
     zdicts = {k: v for r in romfs_v for k, v in zs_dicts(r).items()}   # Tears of the Kingdom's zstd dictionaries (zs_dicts)
     keys = {}

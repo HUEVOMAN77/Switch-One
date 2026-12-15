@@ -71,9 +71,14 @@ class IoStoreDetection(unittest.TestCase):
 
     def test_nonshader_and_unsupported_containers_do_not_request_decode(self):
         container(self.romfs / 'NoLibrary', library=False)
-        container(self.romfs / 'OldNumbering', version=3)
         (self.romfs / 'Invalid.utoc').write_bytes(b'not an IoStore TOC')
         self.assertFalse(profile_guess.build_sources(self.exefs, self.romfs, ['main'])['ue_decode'][0])
+
+    def test_old_numbering_library_is_detected_by_structure(self):
+        # KYVREN Kimetsu: un TOC v3 (UE4) numera los tipos de chunk distinto; la biblioteca se
+        # reconoce por la estructura de su tabla, no por el número de tipo.
+        container(self.romfs / 'OldNumbering', version=3)
+        self.assertTrue(profile_guess.build_sources(self.exefs, self.romfs, ['main'])['ue_decode'][0])
 
     def test_port_selects_existing_device_decode_and_checks_device_requirement(self):
         container(self.romfs / 'Synthetic')
