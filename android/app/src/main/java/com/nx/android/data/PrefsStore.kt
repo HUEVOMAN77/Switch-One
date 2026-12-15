@@ -114,6 +114,10 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         // Default apagado/Normal: calidad intacta como hoy.
         const val EMUFLOW = "emuflow.enabled"
         const val GFX_MODE = "gfx.mode"
+        // Vulkan 1.1 rapido para todos: barreras estrechas + CB_DRAWS.
+        // Default prendido; vuelta atras por juego con vk11.off.<title>.
+        const val VK11_FAST = "vk11.fast"
+        fun vk11OffKey(titleId: String) = "vk11.off." + titleId.uppercase()
     }
 
     val prefs: SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)

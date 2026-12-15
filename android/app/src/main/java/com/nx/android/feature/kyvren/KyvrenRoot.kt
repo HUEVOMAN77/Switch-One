@@ -3484,6 +3484,32 @@ private fun KyvrenSettings(
             }
         }
 
+        // Vulkan 1.1 rapido universal: barreras estrechas y mitad de
+        // submissions en todos los juegos, sin bajar calidad. Cada
+        // juego puede volver atras en su detalle si un titulo falla.
+        var vk11 by remember {
+            mutableStateOf(prefs.bool(PrefsStore.VK11_FAST, true))
+        }
+        KyvrenSettingCard(
+            icon = Icons.Filled.PlayArrow,
+            title = "Vulkan 1.1 rápido para todos",
+            desc = "Menos CPU y GPU en todos los juegos: barreras " +
+                "estrechas y mitad de submissions, misma calidad. " +
+                "Si un juego falla, en su detalle podés apagarlo solo " +
+                "para ese juego.",
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KyvrenChip("Activado", vk11) {
+                    vk11 = true
+                    prefs.put(PrefsStore.VK11_FAST, true)
+                }
+                KyvrenChip("Desactivado", !vk11) {
+                    vk11 = false
+                    prefs.put(PrefsStore.VK11_FAST, false)
+                }
+            }
+        }
+
         // Driver universal: el de Configuración manda en todos los
         // juegos, salvo el que tenga driver propio elegido en su
         // detalle. Sin universal elegido, todo como hoy (automático).
@@ -4565,6 +4591,25 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
             "y de StevenMXZ/Vauzi-17; se instalan y quedan elegidos solos.",
         color = KyvMuted, fontSize = 12.5.sp,
     )
+    val vk11Prefs = PrefsStore(LocalContext.current)
+    var vk11Off by remember {
+        mutableStateOf(vk11Prefs.bool(PrefsStore.vk11OffKey(entry.titleId), false))
+    }
+    Spacer(Modifier.height(10.dp))
+    Text("Vulkan 1.1 rápido en este juego", color = KyvWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(6.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        KyvrenChip("Activado", !vk11Off) {
+            vk11Off = false
+            vk11Prefs.put(PrefsStore.vk11OffKey(entry.titleId), false)
+            onToast("Vulkan 1.1 rápido activado en este juego. Se aplica al próximo arranque")
+        }
+        KyvrenChip("Apagado solo aquí", vk11Off) {
+            vk11Off = true
+            vk11Prefs.put(PrefsStore.vk11OffKey(entry.titleId), true)
+            onToast("Vulkan 1.1 rápido apagado solo en este juego. Se aplica al próximo arranque")
+        }
+    }
     if (fallbackReason.isNotBlank()) {
         Spacer(Modifier.height(10.dp))
         Text(fallbackReason, color = KyvMuted, fontSize = 12.5.sp)
