@@ -559,6 +559,26 @@ fun KyvrenRoot(
         }
     }
 
+    /**
+     * ¿Este juego ya está preparado y se retoma tal cual? El paquete entero
+     * (o entero salvo el runtime, que el lanzamiento reconstruye solo) no se
+     * re-portea por instalar otra versión encima. Un paquete del método
+     * anterior (montado) cuenta como preparado acá: su conversión nunca se
+     * hace en segundo plano sin el toque de Edward (play() la decide).
+     */
+    fun alreadyPrepared(entry: GameEntry): Boolean {
+        val pack = entry.pack ?: return false
+        if (library.statusOf(entry) != GameStatus.DONE) return false
+        // Un importado es carpeta del jugador: nunca se re-portea solo.
+        if (entry.isImported) return true
+        if (pack.romfsMount.isNotBlank()) return true
+        val verdict = PreparedPackReuse.verify(
+            pack.pack, entry.titleId,
+            File(context.filesDir, "runtimes/${entry.titleId.lowercase()}"),
+        ).verdict
+        return verdict != PreparedPackReuse.Verdict.REPREPARE
+    }
+
     /** Arranca el siguiente de la cola si no hay nada en curso y no toca pausar. */
     fun startNextPrepare() {
         if (currentPrepare != null || port.running) return
@@ -663,26 +683,6 @@ fun KyvrenRoot(
             else prepareQueue + job
         }
         startNextPrepare()
-    }
-
-    /**
-     * ¿Este juego ya está preparado y se retoma tal cual? El paquete entero
-     * (o entero salvo el runtime, que el lanzamiento reconstruye solo) no se
-     * re-portea por instalar otra versión encima. Un paquete del método
-     * anterior (montado) cuenta como preparado acá: su conversión nunca se
-     * hace en segundo plano sin el toque de Edward (play() la decide).
-     */
-    fun alreadyPrepared(entry: GameEntry): Boolean {
-        val pack = entry.pack ?: return false
-        if (library.statusOf(entry) != GameStatus.DONE) return false
-        // Un importado es carpeta del jugador: nunca se re-portea solo.
-        if (entry.isImported) return true
-        if (pack.romfsMount.isNotBlank()) return true
-        val verdict = PreparedPackReuse.verify(
-            pack.pack, entry.titleId,
-            File(context.filesDir, "runtimes/${entry.titleId.lowercase()}"),
-        ).verdict
-        return verdict != PreparedPackReuse.Verdict.REPREPARE
     }
 
     /**
