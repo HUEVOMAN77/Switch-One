@@ -811,19 +811,55 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         val dumpList = MountLaunchGuard.envValue(pack, "DM_ROMFS_MOUNT")
             ?: return MountVerdict()
         if (dumpList.isBlank()) return MountVerdict()
-        // Paquete del método anterior (montado desde el dump): ese camino
-        // ya no existe. Nunca se llama al lector de montaje ni se muestra
-        // su error. Se bloquea con motivo claro y salidas que actúan:
-        // jugar desde el clásico si existe, o preparar el paquete
-        // comprimido desde el archivo original y entrar solo.
-        AppLog.line(
-            "[RED] paquete del método anterior para ${packTitleId.orEmpty()}: " +
-                "se ofrece preparar el comprimido, sin lector de montaje"
-        )
-        return MountVerdict(
-            blockedReason = "este paquete quedó en el método anterior",
-            classicBackup = classicBackupPack(pack)?.absolutePath.orEmpty(),
-        )
+        // Paquete montado, nuevo o de una preparación anterior: entra
+        // directo leyendo del archivo original. La comprobación previa
+        // usa el mismo lector del host; solo bloquea si ese lector dice
+        // que no monta y no hay carpeta extraída de respaldo. Nunca se
+        // reprepara un paquete existente por ser de un método anterior
+        // (Silksong, 2026-12-15: la biblioteca ya lanzaba directo, pero
+        // esta pantalla lo bloqueaba como «método anterior»).
+        val keysPath = MountLaunchGuard.envValue(pack, "DM_MOUNT_KEYS")
+        if (MountLaunchGuard.okMatches(pack, dumpList, keysPath, host)) {
+            return MountVerdict()
+        }
+        val fallbackDir = MountLaunchGuard.envValue(pack, "DM_ROMFS")
+            ?: File(pack, "romfs").absolutePath
+        val verdict = runCatching {
+            System.load(host)
+            Native.mountCheck(dumpList, keysPath.orEmpty(), fallbackDir)
+        }.getOrElse {
+            // Runtime viejo sin el gancho: no bloquear un paquete que ya
+            // funcionaba; el host decide al primer acceso a rom y la
+            // evidencia del registro protege el siguiente arranque.
+            AppLog.line(
+                "[montaje] comprobación previa no disponible para " +
+                    "${packTitleId.orEmpty()}: ${it.message}; arranco igual"
+            )
+            return MountVerdict()
+        }
+        val reason = verdict.substringAfter('\n', "").trim()
+        return when {
+            verdict.startsWith("failed") -> {
+                MountLaunchGuard.recordFailure(pack, dumpList, keysPath, reason, host)
+                AppLog.line(
+                    "[montaje] no monta ${packTitleId.orEmpty()}: $reason"
+                )
+                MountVerdict(
+                    blockedReason = reason.ifBlank {
+                        "el lector del host no pudo montar el archivo original"
+                    },
+                    classicBackup = classicBackupPack(pack)?.absolutePath.orEmpty(),
+                )
+            }
+            verdict.startsWith("fallback") -> {
+                MountLaunchGuard.recordFailure(pack, dumpList, keysPath, reason, host)
+                MountVerdict(folderFallback = true)
+            }
+            else -> {
+                MountLaunchGuard.recordOk(pack, dumpList, keysPath, host)
+                MountVerdict()
+            }
+        }
     }
 
 

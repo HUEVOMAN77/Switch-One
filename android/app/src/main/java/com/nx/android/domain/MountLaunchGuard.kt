@@ -316,17 +316,18 @@ object MountLaunchGuard {
      */
     fun blockedText(reason: String, hasClassicBackup: Boolean): String =
         if (hasClassicBackup) {
-            "Este paquete quedó en el método anterior, que ya no se usa. " +
-                "Tu paquete clásico preparado sigue ahí: podés jugar desde él, " +
-                "y el detalle ofrece comprimirlo para ahorrar espacio."
+            "El montaje desde tu archivo original no se pudo leer " +
+                "($reason). Tu paquete clásico preparado sigue ahí: " +
+                "podés jugar desde él sin repreparar nada."
         } else {
             failureText(reason)
         }
 
     /** El mensaje claro cuando no hay respaldo: qué pasó y qué se ofrece. */
     fun failureText(reason: String): String =
-        "Este paquete quedó en el método anterior, que ya no se usa, y no hay " +
-            "paquete clásico de respaldo. Podés preparar el paquete comprimido " +
+        "El montaje desde tu archivo original no se pudo leer ($reason) " +
+            "y no hay paquete clásico de respaldo. No te lanzo a " +
+            "pantalla negra: podés preparar el paquete comprimido " +
             "desde tu archivo original y entrar solo al terminar; " +
             "tus guardados quedan intactos."
 
