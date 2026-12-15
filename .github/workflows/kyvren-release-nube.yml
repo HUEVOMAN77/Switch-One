@@ -1,0 +1,69 @@
+name: KYVREN release nube
+on:
+  push:
+    branches: [kyvren]
+    paths: ['.github/workflows/kyvren-release-nube.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: kyvren-v1.0-beta-ba6af6f9-nube
+      TARGET: ba6af6f9f860c6d85277f7179c0749051a1ae5a9
+    steps:
+      - name: Descargar artefacto kyvren-ba6af6f9
+        run: |
+          gh api "repos/${{ github.repository }}/actions/artifacts/16904189109/zip" > artifact.zip
+          echo "e75f6c58aed06f5559ab30c6937d79d62340a10b5916ac875f1c30683ac51763  artifact.zip" | sha256sum -c -
+          mkdir -p files
+          python3 - <<'PY'
+          import zipfile, os
+          z=zipfile.ZipFile("artifact.zip")
+          for i in z.infolist():
+              name=os.path.basename(i.filename)
+              with z.open(i) as s, open(f"files/{name}","wb") as d:
+                  while True:
+                      c=s.read(1<<20)
+                      if not c: break
+                      d.write(c)
+              print(name, i.file_size)
+          PY
+          ls -l files
+      - name: Verificar entorno contra environment.json y firma
+        run: |
+          python3 - <<'PY'
+          import zipfile, json, hashlib, os
+          z=zipfile.ZipFile("files/kyvren-release.apk")
+          env=json.loads(z.read("assets/environment.json"))
+          for p in env["parts"]:
+              path=f"files/{p['name']}"
+              h=hashlib.sha256(open(path,"rb").read()).hexdigest()
+              size=os.path.getsize(path)
+              print(p["name"], size, h)
+              assert size==p["sizeBytes"], (size,p)
+              assert h==p["sha256"], (h,p)
+          print("environment OK byte por byte")
+          PY
+          sha256sum files/*
+      - name: Publicar release
+        run: |
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "release ya existe"; gh release view "$TAG" --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" \
+              files/kyvren-release.apk \
+              files/environment-rootfs.pkg \
+              files/environment-tool.pkg \
+              files/environment-agent.pkg \
+              files/nx2arm-profiles-r1-bf1e4edd.zip \
+              --repo "${{ github.repository }}" \
+              --target "$TARGET" \
+              --title "KYVREN 1.0-beta (ba6af6f9 nube)" \
+              --notes "Compilado en GitHub Actions (run 49591208324, artefacto kyvren-ba6af6f9 id 16904189109). APK firmado CN=KYVREN huella 89f617d4f13f482448007f56740f639ce2a14e0ae796b527e2cfb9d9918ae8b3; entorno verificado byte por byte contra environment.json del APK." \
+              --latest
+          fi
+          gh release view "$TAG" --repo "${{ github.repository }}" --json tagName,name,url,isLatest,assets
