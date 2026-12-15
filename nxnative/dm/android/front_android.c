@@ -238,8 +238,17 @@ __attribute__((weak)) void dm_overlay_redraw(void) {}   // the backend presents 
 // ---- holding the game: in the background and while the pause menu is open. Its clock reads wait (reason 1) and its audio goes to the silent sink ----
 static _Atomic int g_running, g_bg, g_menu;
 __attribute__((weak)) int vk_lsfg_available(void) { return 0; }   // the null renderer has no LSFG
+// EmuFlow propio (gfx_vk_present.c): sin Lossless.dll, DM_EMUFLOW=1 o
+// DM_GFX_MODE=1 (Speed) habilita la generacion; DM_GFX_MODE=2 (Quality) la
+// apaga. Con Lossless presente manda LSFG como siempre.
+static int emuflow_env_on(void) {
+    const char *m = getenv("DM_GFX_MODE"); int mode = m ? atoi(m) : 0;
+    if (mode == 2) return 0;
+    const char *e = getenv("DM_EMUFLOW");
+    return (e && atoi(e) != 0) || mode == 1;
+}
 int dm_framegen_enabled(void) {
-    return atomic_load(&g_set_framegen) && vk_lsfg_available();
+    return atomic_load(&g_set_framegen) && (vk_lsfg_available() || emuflow_env_on());
 }
 int dm_framegen_target(void) { return atomic_load(&g_set_fg_target); }
 int dm_game_held(void) { return atomic_load(&g_bg) || atomic_load(&g_menu); }
@@ -739,7 +748,7 @@ int dm_menu_state(void) {
     if (!atomic_load(&g_menu)) return -1;
     if (atomic_load(&g_edit)) return OVE_ST | atomic_load(&g_ed_st);
     if (atomic_load(&g_sp_on)) return OVS_ST | (atomic_load(&g_sp_hi) + 1) << 4 | (atomic_load(&g_sp_ver) & 255) << 20;
-    int lossless = vk_lsfg_available();
+    int lossless = vk_lsfg_available() || emuflow_env_on();   // EmuFlow tambien habilita la fila
     return atomic_load(&g_set_overlay) | atomic_load(&g_set_rumble) << 1 | (dm_opmode() != 0) << 2 | atomic_load(&g_set_fps) << 3 | (atomic_load(&g_menu_hi) + 1) << 4 |
            (atomic_load(&g_menu_tab) & 1) << 8 | (atomic_load(&g_menu_tab) >> 1 & 1) << 19 |
            (atomic_load(&g_set_opacity) - OV_OPACITY_MIN) / 5 << 9 | (atomic_load(&g_set_sharp) / 25) << 13 |
@@ -875,7 +884,7 @@ static void menu_do(int item) {
     else if (item == OVM_FPS) { atomic_store(&g_set_fps, !atomic_load(&g_set_fps)); settings_save(); }
     else if (fps_opt_press(item)) settings_save();   // the counter's rows, corner, colour, outline and size
     else if (item == OVM_FRAMEGEN) {
-        if (!vk_lsfg_available()) { dm_overlay_redraw(); return; }
+        if (!vk_lsfg_available() && !emuflow_env_on()) { dm_overlay_redraw(); return; }
         atomic_fetch_xor(&g_set_framegen, 1);
         settings_save();
     }

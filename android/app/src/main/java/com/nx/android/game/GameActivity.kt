@@ -1076,7 +1076,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             // <=44, la del main) a los núcleos grandes; el resto queda al
             // scheduler. DM_PIN_GUEST_BIG default 0: ningún otro juego lo
             // prende, y con Modo Turbo apagado el host no pinea nada.
-            fighterzEnv = arrayOf("DM_PIN_GUEST_BIG=1", "DM_VK_XSETCACHE=1", "DM_VK_DIRTY_HOT=1", "DM_VK_PCACHE_PER_DRIVER=1", "DM_VK_SYNC_PIPE_MS=8", "DM_VK_SYNC_PIPE_SPAN_MS=1000")
+            fighterzEnv = arrayOf("DM_PIN_GUEST_BIG=1", "DM_VK_XSETCACHE=1", "DM_VK_DIRTY_HOT=1", "DM_VK_PCACHE_PER_DRIVER=1", "DM_VK_SYNC_PIPE_MS=8", "DM_VK_SYNC_PIPE_SPAN_MS=1000", "DM_EMUFLOW=1", "DM_THERMAL_BUDGET=1")
             AppLog.line("[fighterz] handheld forzado (docked=0), pacing fijo 30 (fps_pin=30), hilos críticos a núcleos grandes, descriptor cache persistente, dirty-hot, pipeline cache por driver")
         }
         // Sistema Dual Fase 3: el Modo Turbo de Configuración manda al arrancar:
@@ -1105,7 +1105,17 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             overlay.reason == "conflict" -> AppLog.line("[RED] [mod] the pack already sets DM_ROMFS_OVERLAY; the selected mod is not applied")
             else -> AppLog.line("[RED] [mod] the selected mod is gone; not applied")
         }
-        val env = motion.envLines() + fighterzEnv +
+        // EmuFlow global y modos graficos de Configuracion: filas env al
+        // arrancar; el interruptor en vivo del menu del juego manda en
+        // la sesion. Quality (2) apaga EmuFlow en el host.
+        val emuflowEnv = arrayOf(
+            "DM_GFX_MODE=" + (prefs.str(PrefsStore.GFX_MODE, "0").toIntOrNull() ?: 0),
+        ) + if (prefs.bool(PrefsStore.EMUFLOW, false)) {
+            arrayOf("DM_EMUFLOW=1", "DM_THERMAL_BUDGET=1")
+        } else {
+            emptyArray()
+        }
+        val env = motion.envLines() + emuflowEnv + fighterzEnv +
             (overlay?.romfs?.let { arrayOf("DM_ROMFS_OVERLAY=${it.absolutePath}") } ?: emptyArray())
             // A6: el controlador por defecto se escribe ANTES de arrancar el host (el host lee
             // env.txt al arrancar: escrito después, no vale para este arranque).

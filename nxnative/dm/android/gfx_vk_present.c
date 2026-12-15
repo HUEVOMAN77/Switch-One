@@ -25,6 +25,7 @@
 #include "rot_vert.spv.h"
 #include "rot_frag.spv.h"
 static int framegen_display_clock(void);
+static void emu_drop(void);   // EmuFlow: definida con el bloque de mezcla
 #include "sr_vert.spv.h"
 #include "sr_frag.spv.h"
 #include "fsr1_frag.spv.h"   // KYVREN 1.2 Fase 1: FSR1 upscale while DRS lowered the picture
@@ -175,7 +176,7 @@ static void swap_destroy(void) {
     pace_reset();
     present_time_reset();
     if (g_swap) { pthread_mutex_lock(&g_vk_queue_mu); vkQueueWaitIdle(V.q); pthread_mutex_unlock(&g_vk_queue_mu);
-                  vk_lsfg_destroy(); ov_fb_drop(); for (uint32_t i = 0; i < g_nsimg; i++) if (g_sview[i]) { vkDestroyImageView(V.dev, g_sview[i], NULL); g_sview[i] = VK_NULL_HANDLE; }
+                  vk_lsfg_destroy(); emu_drop(); ov_fb_drop(); for (uint32_t i = 0; i < g_nsimg; i++) if (g_sview[i]) { vkDestroyImageView(V.dev, g_sview[i], NULL); g_sview[i] = VK_NULL_HANDLE; }
                   for (uint32_t i = 0; i < g_nsimg; i++) { vkDestroySemaphore(V.dev, g_done_sem[i], NULL); g_done_sem[i] = VK_NULL_HANDLE; }
                   vkDestroySwapchainKHR(V.dev, g_swap, NULL); g_swap = VK_NULL_HANDLE; rot_drop_image(); g_pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR; g_calpha = 0; g_calpha_supported = 0; }
 #ifdef DM_LINUX
@@ -1784,6 +1785,143 @@ static int fsr_ready(void) {   // g_sr's objects are ready (sr_ready ran); 0: SG
     g_fsr.pfmt = g_sfmt;
     return 1;
 }
+// KYVREN EmuFlow (idea de Emu Native, implementacion propia; su fg_chain es
+// GPL-3.0-or-later y no se copia): generacion de frames 30->60 sin
+// Lossless.dll. El frame intermedio es la mezcla 50/50 del frame anterior y
+// el actual (sin busqueda de movimiento: en escenas rapidas puede verse
+// doble imagen, el interruptor en vivo lo apaga). Solo con DM_EMUFLOW=1
+// (live) y cuando LSFG no esta disponible: con Lossless presente manda el
+// camino de siempre. DM_GFX_MODE: 0 Normal (como hoy), 1 Speed (EmuFlow +
+// presupuesto termico), 2 Quality (sin EmuFlow, imagen intacta); el
+// default 0 no baja calidad. DM_THERMAL_BUDGET=1: con estado termico
+// SEVERE+ (dm_thermal_status) el generado se salta ese frame (menos calor,
+// misma salida real) y las imagenes duermen: sin uso por 300 presents o al
+// apagar, prev/mid se liberan y no consumen nada.
+__attribute__((weak)) int dm_thermal_status(void) { return -1; }
+static int emu_env(const char *k) { const char *e = getenv(k); return e && atoi(e) != 0; }
+static int emu_gfx_mode(void) { const char *e = getenv("DM_GFX_MODE"); int v = e ? atoi(e) : 0; return v == 1 || v == 2 ? v : 0; }
+static int emu_on(void) {
+    if (emu_gfx_mode() == 2) return 0;
+    return emu_env("DM_EMUFLOW") || emu_gfx_mode() == 1;
+}
+static int emu_thermal_skip(void) {
+    if (!emu_env("DM_THERMAL_BUDGET") && emu_gfx_mode() != 1) return 0;
+    return dm_thermal_status() >= 3;   // AThermal SEVERE=3: el generado descansa, el real sigue
+}
+static struct { VkImage prev, mid; VkDeviceMemory prev_mem, mid_mem; VkImageView prev_view, mid_view;
+                VkPipeline pipe; VkFormat fmt; uint32_t w, h; int has_prev, dead; uint64_t idle; } g_emu;
+static void emu_drop(void) {   // duerme sin uso: sin imagenes retenidas
+    if (g_emu.prev_view) vkDestroyImageView(V.dev, g_emu.prev_view, NULL);
+    if (g_emu.mid_view) vkDestroyImageView(V.dev, g_emu.mid_view, NULL);
+    if (g_emu.prev) vkDestroyImage(V.dev, g_emu.prev, NULL);
+    if (g_emu.mid) vkDestroyImage(V.dev, g_emu.mid, NULL);
+    if (g_emu.prev_mem) vkFreeMemory(V.dev, g_emu.prev_mem, NULL);
+    if (g_emu.mid_mem) vkFreeMemory(V.dev, g_emu.mid_mem, NULL);
+    if (g_emu.pipe) vkDestroyPipeline(V.dev, g_emu.pipe, NULL);
+    memset(&g_emu, 0, sizeof g_emu);
+}
+static int emu_img(VkImage *img, VkDeviceMemory *mem, VkImageView *view, uint32_t w, uint32_t h, VkFormat fmt) {
+    VkImageCreateInfo ic = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, fmt, {w, h, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL,
+        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED};
+    VkResult r = vkCreateImage(V.dev, &ic, NULL, img);
+    VkMemoryRequirements rq = {0}; if (!r) vkGetImageMemoryRequirements(V.dev, *img, &rq);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, rq.size, vk_mem_type(rq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
+    if (!r) r = vkAllocateMemory(V.dev, &ai, NULL, mem);
+    if (!r) r = vkBindImageMemory(V.dev, *img, *mem, 0);
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, *img, VK_IMAGE_VIEW_TYPE_2D, fmt, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (!r) r = vkCreateImageView(V.dev, &vi, NULL, view);
+    return r == VK_SUCCESS;
+}
+static int emu_ready(uint32_t w, uint32_t h, VkFormat fmt) {
+    if (g_emu.dead || !V.has_dynrender) return 0;
+    if (g_emu.prev && g_emu.w == w && g_emu.h == h && g_emu.fmt == fmt) return 1;
+    emu_drop();
+    if (!emu_img(&g_emu.prev, &g_emu.prev_mem, &g_emu.prev_view, w, h, fmt) ||
+        !emu_img(&g_emu.mid, &g_emu.mid_mem, &g_emu.mid_view, w, h, fmt)) {
+        emu_drop(); g_emu.dead = 1;
+        VKRED_ONCE(118, "EmuFlow: no pude crear las imagenes %ux%u; sigue el present de siempre", w, h);
+        return 0;
+    }
+    g_emu.w = w; g_emu.h = h; g_emu.fmt = fmt;
+    return 1;
+}
+// Pipeline de mezcla: sr.vert/sr.frag (sharp=0, muestra plana) con blend de
+// alfa constante 0.5 sobre mid (que ya trae el frame anterior copiado).
+static int emu_pipe(uint32_t k, vkimg_t *im) {
+    if (!sr_ready(k, im, NULL)) return 0;   // objetos g_sr (layout, sampler, sets)
+    if (g_emu.pipe) return 1;
+    VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo vc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof sr_vert_spv, sr_vert_spv};
+    VkShaderModuleCreateInfo fc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof sr_frag_spv, sr_frag_spv};
+    VkResult r = vkCreateShaderModule(V.dev, &vc, NULL, &vm); if (!r) r = vkCreateShaderModule(V.dev, &fc, NULL, &fm);
+    VkPipelineShaderStageCreateInfo ss[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, vm, "main", NULL},
+                                            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fm, "main", NULL}};
+    VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0};
+    VkPipelineViewportStateCreateInfo vs = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, NULL, 0, 1, NULL, 1, NULL};
+    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, NULL, 0, 0, 0, VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE, VK_FRONT_FACE_COUNTER_CLOCKWISE, 0, 0, 0, 0, 1};
+    VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, NULL, 0, VK_SAMPLE_COUNT_1_BIT};
+    VkPipelineColorBlendAttachmentState ba = {1, VK_BLEND_FACTOR_CONSTANT_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA, VK_BLEND_OP_ADD,
+                                              VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, 0xf};
+    VkPipelineColorBlendStateCreateInfo cbs = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, 0, 0, 1, &ba, {0.5f, 0.5f, 0.5f, 0.5f}};
+    VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
+    VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, 1, &g_emu.fmt};
+    VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rci, 0, 2, ss, &vi, &ia, NULL, &vs, &rs, &ms, NULL, &cbs, &dy, g_sr.layout, VK_NULL_HANDLE};
+    if (!r) r = vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &g_emu.pipe);
+    vk_pipeline_cache_changed();
+    if (vm) vkDestroyShaderModule(V.dev, vm, NULL); if (fm) vkDestroyShaderModule(V.dev, fm, NULL);
+    if (r) { g_emu.pipe = VK_NULL_HANDLE; g_emu.dead = 1; VKRED_ONCE(119, "EmuFlow: pipeline de mezcla: %d; sigue el present de siempre", r); return 0; }
+    return 1;
+}
+// Graba en cb: mid = mezcla(prev, actual) si hay prev; prev = actual.
+// Devuelve 1 si mid es un frame generado presentable.
+static int emu_record(VkCommandBuffer cb, uint32_t k, vkimg_t *im, const VkOffset3D offsets[2], int interpolate) {
+    uint32_t w = (uint32_t)(offsets[1].x - offsets[0].x), h = (uint32_t)(offsets[1].y - offsets[0].y);
+    int flip = offsets[0].y > offsets[1].y;
+    if (flip) h = (uint32_t)(offsets[0].y - offsets[1].y);
+    if (!w || !h || !emu_ready(w, h, im->fmt) || !emu_pipe(k, im)) return 0;
+    int gen = interpolate && g_emu.has_prev;
+    VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{offsets[0].x, offsets[0].y, 0}, {offsets[1].x, offsets[1].y, 1}},
+                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int)w, (int)h, 1}}};
+    if (gen) {
+        barrier(cb, g_emu.prev, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        barrier(cb, g_emu.mid, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageBlit cp = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int)w, (int)h, 1}},
+                          {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int)w, (int)h, 1}}};
+        vkCmdBlitImage(cb, g_emu.prev, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_emu.mid, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp, VK_FILTER_NEAREST);
+        barrier(cb, g_emu.prev, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+        barrier(cb, g_emu.mid, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        VkClearValue black = {{{0, 0, 0, 1}}};
+        VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, g_emu.mid_view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED,
+                                        VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, black};
+        VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {w, h}}, 1, 0, 1, &ca, NULL, NULL};
+        vkCmdBeginRendering(cb, &ri);
+        VkViewport vp = {0, 0, (float)w, (float)h, 0, 1}; VkRect2D sc = {{0, 0}, {w, h}};
+        vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &sc);
+        sr_push pc = {{1.0f / (float)im->w, 1.0f / (float)im->h, (float)im->w, (float)im->h},
+                      {-1, -1, 1, 1},
+                      {(float)offsets[0].x / (float)im->w, (float)(flip ? offsets[1].y : offsets[0].y) / (float)im->h,
+                       (float)offsets[1].x / (float)im->w, (float)(flip ? offsets[0].y : offsets[1].y) / (float)im->h},
+                      flip ? 1.0f : 0.0f, 0.0f};
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_emu.pipe);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_sr.layout, 0, 1, &g_sr.set[k], 0, NULL);
+        vkCmdPushConstants(cb, g_sr.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+        vkCmdDraw(cb, 6, 1, 0, 0);
+        vkCmdEndRendering(cb);
+        barrier(cb, g_emu.mid, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    }
+    barrier(cb, g_emu.prev, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, g_emu.prev, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
+    barrier(cb, g_emu.prev, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    g_emu.has_prev = 1; g_emu.idle = 0;
+    return gen;
+}
+static void emu_idle_tick(void) {   // duerme sin uso (menos calor/memoria)
+    if ((g_emu.prev || g_emu.pipe) && ++g_emu.idle > 300) { emu_drop(); VKLOG("[emuflow] sin uso: imagenes liberadas (descansa)"); }
+}
+
 // Blit validity, checked before the blit is recorded: an invalid blit (MSAA source into the 1-sample swapchain, a
 // format without BLIT_SRC/BLIT_DST, a source without TRANSFER_SRC) is undefined behaviour on some drivers and a
 // black picture with a visible overlay on others. When the blit is invalid the sampled SGSR draw takes its place
@@ -1850,6 +1988,9 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
     int wants_history = mode == PRESENT_CAPTURE || mode == PRESENT_HISTORY;
     int capture = im && wants_history && vk_lsfg_prepare((VkExtent2D){(uint32_t)cw, (uint32_t)ch}, offsets);
     int generated = mode == PRESENT_CAPTURE && capture && vk_lsfg_has_history();
+    // EmuFlow propio solo sin LSFG: con Lossless presente manda el de siempre.
+    int emu = !capture && im && wants_history && emu_on() && !emu_thermal_skip() && sampled_ok(im);
+    if (!emu) emu_idle_tick();
     vkResetFences(V.dev, 1, &g_pfence[k]);
     int turned = g_pre != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;   // composed into g_rot.img, then copied turned into the swapchain image
     VkImage tgt = turned ? g_rot.img : g_simg[idx]; VkImageView tview = turned ? g_rot.view : g_sview[idx];
@@ -1859,7 +2000,13 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
     if (im && im->layout == VK_IMAGE_LAYOUT_UNDEFINED) { barrier(cb, im->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL); im->layout = VK_IMAGE_LAYOUT_GENERAL; }   // an imported frame buffer, first shown (gl_android.c)
     VkImage source = im ? im->img : VK_NULL_HANDLE;
     VkImageView midpoint_view = VK_NULL_HANDLE;
-    if (capture) {
+    if (emu && emu_record(cb, k, im, offsets, mode == PRESENT_CAPTURE)) {
+        generated = 1; source = g_emu.mid; midpoint_view = g_emu.mid_view;
+        offsets[0] = (VkOffset3D){0, 0, 0};
+        offsets[1] = (VkOffset3D){cw, ch, 1};
+        period *= 0.5;
+        ticket = 0;
+    } else if (capture) {
         VkImage midpoint = vk_lsfg_record(cb, source, generated, &midpoint_view);
         if (generated) {
             source = midpoint;

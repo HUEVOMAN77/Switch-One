@@ -31,6 +31,7 @@ DM_DRS_MIN	float	0.85	profile	live	hle_nvn.c	KYVREN 1.2 Fase 1: the lowest scale
 DM_DRS_TARGET_FPS	int		profile	live	hle_nvn.c	KYVREN 1.2 Fase 1: the frame rate DRS auto defends, 20 to 120; unset = the game's own rate (its present interval, or a 30 fps ceiling)
 DM_DYN_FPS	int		profile	live	hle_nvn.c	the frame rate DM_DYN_SCALE's budget is a share of, 30 or 60, when the frame step is off; unset = the rate the game's present interval gives. For a game that paces itself at 30 fps with interval 1 (the budget otherwise reads 60 fps)
 DM_DYN_SCALE	str		profile	live	hle_nvn.c	the host's dynamic resolution: a level for a profile's env row, `low` (lowest scale 0.85 against 90% of the frame time), `medium` (0.70, 85%) or `high` (0.50, 80%), or a number, the lowest scale (0.5 to 0.95, 85% budget); 0 or unset = off. In a game with a render-scale stub: every 30 frames held at the cap, GPU p90 over the budget lowers the scale 0.05, under 70% of it raises it (Tears of the Kingdom's pond: 1.0 -> 0.6 saved only 2.6 ms of GPU p90). In a game without one (no state page) it steers the engine's own dynamic resolution: the GPU clock the game reads (nvnDeviceGetTimestampInNanoseconds, GetCurrentTimestampInNanoseconds) runs k times as fast, k between 1 and 1 / (lowest scale)², raised 15% while GPU p90 is over the budget and lowered under 70% of it, the budget taken at 30 fps under a 30 fps ceiling (hle_nvn.c engine_dyn_tick). Only for engines whose resolution controller reads NVN counter timestamps (Pokémon Scarlet / Violet); a game that paces frames on them would be thrown off
+DM_EMUFLOW	bool	0	profile	live	gfx_vk_present.c front_android.c	1 = EmuFlow propio de KYVREN (idea de Emu Native, implementacion propia): frame intermedio mezcla 50/50 anterior+actual, 30->60 sin Lossless.dll; solo cuando LSFG no esta disponible, con Lossless manda LSFG. Default 0 = como hoy. Duerme sin uso (imagenes liberadas tras 300 presents)
 DM_ENV_FILE_KEYS	str		app,ios	start	main.m	the iOS launcher: the keys an env file set (Launcher.swift keeps them)
 DM_FD_LOG	int		debug	?	hle_fdstat.c	
 DM_FIXED_TIME	str		debug	?	hle_time.c main.c	
@@ -49,6 +50,7 @@ DM_FULLSCREEN	str		debug,ios	?	front_mac.m	start in fullscreen
 DM_GAME_ARGS_ADD	str		debug	start	main.c	more arguments after the profile's `game_args`, split at spaces: an engine's own options tried without a new port. A shipping Unreal build ignores `-dpcvars=` and `-ini:` (Final Fantasy Resonance: `r.ScreenPercentage=25` changed nothing)
 DM_GAME_ENV	str		debug	?	hle_os.c	
 DM_GAME_ID	str		app	start	front_android.c	the game's title ID, given by the app (the save's and temp's subfolder: the app's one process hosts many games)
+DM_GFX_MODE	int	0	profile	live	gfx_vk_present.c front_android.c	modos graficos: 0 Normal (default, calidad intacta), 1 Speed (EmuFlow + presupuesto termico, menos calor), 2 Quality (sin EmuFlow, imagen intacta). No cambia resolucion ni shaders
 DM_GLSLC_CAPTURE	str		debug	?	hle_glslc.c	
 DM_GL_ACTIVE	str		debug	?	gfx_vk_shader.c	
 DM_GL_CAPTURE	str		debug,ios	?	hle_gl.m	
@@ -271,6 +273,7 @@ DM_TEST_SWKBD_HOLD_MS	int		debug	?	hle_swkbd.c
 DM_TEST_SWKBD_LAG_MS	int		debug	?	hle_swkbd.c	test: slow down "keyboard handed back → the game's thread gets the result" to verify that auto-accept does not jump the gun // front end path cleanup (dm_cursor.c): auto-accept after the name is typed on the naming page
 DM_TEST_UP_LEAK	str		debug,ios	?	nvn_mtl.m	test switch DM_TEST_UP_LEAK=1: do not retire the old block, as before the fix (for comparison, to measure the leak)
 DM_TEST_UP_LOST	int		debug,ios	?	nvn_mtl.m	
+DM_THERMAL_BUDGET	bool	0	profile	live	gfx_vk_present.c	1 = menos calor misma salida: con estado termico SEVERE+ el frame generado de EmuFlow se salta y solo sale el real; sin calor no cambia nada
 DM_THR	str		debug	?	main.c	
 DM_THRCPU	str		debug,ios	?	memstat.m	
 DM_TIME_OFFSET	str		debug	start	hle_time.c	the user clocks run that many seconds from the device's time (a test jumps to the next day or hour without changing the device's clock); the steady clock is unchanged

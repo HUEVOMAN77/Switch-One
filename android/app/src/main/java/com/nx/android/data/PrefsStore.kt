@@ -109,6 +109,11 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         // sistema, una ruta = ese driver. La elección por juego gana
         // sobre esta; esta gana sobre el automático (AutoDriver).
         const val GLOBAL_DRIVER = "driver.global"
+        // KYVREN EmuFlow: generacion de frames 30->60 propia sin
+        // Lossless.dll y modos graficos Speed/Normal/Quality.
+        // Default apagado/Normal: calidad intacta como hoy.
+        const val EMUFLOW = "emuflow.enabled"
+        const val GFX_MODE = "gfx.mode"
     }
 
     val prefs: SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)

@@ -3438,6 +3438,52 @@ private fun KyvrenSettings(
             }
         }
 
+        // EmuFlow y modos graficos (idea de Emu Native, propio):
+        // generacion 30->60 sin Lossless.dll y menos calor con
+        // presupuesto termico. Default apagado/Normal: como hoy.
+        var emuflow by remember {
+            mutableStateOf(prefs.bool(PrefsStore.EMUFLOW, false))
+        }
+        var gfxMode by remember {
+            mutableStateOf(prefs.str(PrefsStore.GFX_MODE, "0").toIntOrNull() ?: 0)
+        }
+        KyvrenSettingCard(
+            icon = Icons.Filled.PlayArrow,
+            title = "EmuFlow y modos gráficos",
+            desc = "EmuFlow genera el frame intermedio 30 a 60 sin " +
+                "Lossless.dll, con presupuesto térmico: si el teléfono " +
+                "calienta, el generado descansa y sale solo el real. " +
+                "Speed = EmuFlow + menos calor. Normal = como hoy. " +
+                "Quality = sin EmuFlow, imagen intacta. En FighterZ " +
+                "EmuFlow ya viene prendido; el menú del juego lo " +
+                "apaga en vivo.",
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KyvrenChip("EmuFlow sí", emuflow) {
+                    emuflow = true
+                    prefs.put(PrefsStore.EMUFLOW, true)
+                }
+                KyvrenChip("EmuFlow no", !emuflow) {
+                    emuflow = false
+                    prefs.put(PrefsStore.EMUFLOW, false)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KyvrenChip("Speed", gfxMode == 1) {
+                    gfxMode = 1
+                    prefs.put(PrefsStore.GFX_MODE, "1")
+                }
+                KyvrenChip("Normal", gfxMode == 0) {
+                    gfxMode = 0
+                    prefs.put(PrefsStore.GFX_MODE, "0")
+                }
+                KyvrenChip("Quality", gfxMode == 2) {
+                    gfxMode = 2
+                    prefs.put(PrefsStore.GFX_MODE, "2")
+                }
+            }
+        }
+
         // Driver universal: el de Configuración manda en todos los
         // juegos, salvo el que tenga driver propio elegido en su
         // detalle. Sin universal elegido, todo como hoy (automático).
