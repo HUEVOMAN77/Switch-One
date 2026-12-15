@@ -7,7 +7,7 @@ import hashlib, importlib.util, json, os, re, shlex, shutil, sys, time, tracebac
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from porter import config, datapack, dumps, fpslocker, install, paths, profiles, product_cache, romfs_pack, toolchain
+from porter import config, datapack, dumps, fpslocker, install, paths, profiles, product_cache, recompiler, romfs_pack, toolchain
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
 from porter.upstream import BuildError, PROG, android_profile, game, nacp, nsp, profile_guess, say, trinity, uepak
@@ -952,7 +952,7 @@ class Port:
             if self.provisional and profile_guess.heap_check_needed(self.game / 'ExeFS') and not nsp.heap_checked(self.g):
                 say('[RED] no heap check: it boots the game in the Mac host; the provisional profile keeps its guessed heap keys')
 
-    # ---- shaders: upstream's split, then SPIR-V for the Vulkan backend ----
+    # ---- shaders: the one universal recompilation method (porter/recompiler.py) ----
     def shaders(self):
         if getattr(self, 'gl', False):   # an OpenGL ES game: the driver compiles its shaders on the device
             self.dmsv = None
@@ -986,20 +986,32 @@ class Port:
             if p := shader_progress(s): PROG.set(step=p[0], done=p[1], total=p[2], note=p[3])   # the export's own count: the stage shows how far it has come
             elif m := re.match(r'(translating|compressing) (\d+) shaders', s): PROG.set(step=f'{m.group(1)} {int(m.group(2)):,} shaders')   # compressing: the bundle's SPIR-V (dmsv.py)
             elif s.startswith('[RED] '): say(s)
-        nsp.run([PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(self.o.jobs), '--dotnet', self.tools['dotnet'], '--xlate', xlate, '--capture', cap, '--report', report],
-                self.logs / 'android_shaders.log', env=self.env, on_line=line)
+        sealed = recompiler.inventory(pkg, cap)
+        recompiler.write_manifest(self.work / 'shader', 'sealed', input_key=key, inventory=sealed)
+        plan = recompiler.plan_for(None, jobs_cap=self.o.jobs or 4)
+        def run_once(current):
+            recompiler.write_manifest(self.work / 'shader', 'translate', input_key=key, inventory=sealed,
+                                      workers=current.workers, batch=current.batch, attempt=current.attempt)
+            nsp.run([PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(current.workers),
+                     '--batch', str(current.batch), '--dotnet', self.tools['dotnet'], '--xlate', xlate,
+                     '--capture', cap, '--report', report],
+                    self.logs / 'android_shaders.log', env=self.env, on_line=line)
+        recompiler.run_supervised(run_once, plan)
         import shader_products
         try:
             count, expected, complete = shader_products.check_bundle(tmp, json.loads(report.read_text(encoding='utf-8')))
             if input_key() != key: raise ValueError('shader inputs changed during export; port again')
         except (OSError, ValueError, TypeError, KeyError) as e:
             raise BuildError(f'invalid shader export: {e} (see {self.logs / "android_shaders.log"})') from e
-        if count == 0: raise BuildError(f'no shader translated (see {self.logs / "android_shaders.log"})')
         note = f'{count:,} of {expected:,} shaders, {tmp.stat().st_size / 2**20:,.0f} MB'
-        # Unsupported shaders are deterministic for these inputs; retain their report on reuse.
-        if not complete:
-            note += f', {expected - count:,} failed (see shaders.dmsv.report.json)'
-            say('[RED] ' + note)
+        try:
+            recompiler.verify_complete(count, expected, complete)
+        except ValueError as e:
+            recompiler.write_manifest(self.work / 'shader', 'incomplete', input_key=key,
+                                      inventory=sealed, count=count, expected=expected)
+            raise BuildError(str(e) + f' (see {self.logs / "android_shaders.log"})') from e
+        recompiler.write_manifest(self.work / 'shader', 'complete', input_key=key, inventory=sealed,
+                                  count=count, expected=expected)
         nsp.swap_in(tmp, self.dmsv)
         report.replace(published_report)
         product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))

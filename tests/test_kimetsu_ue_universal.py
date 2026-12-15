@@ -133,55 +133,8 @@ class UniversalUeNoGameDecoder(unittest.TestCase):
     def test_switches_default_on_and_off_by_name(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertTrue(phone_port.kyvren_switch('KYVREN_UE_UNIVERSAL'))
-            self.assertTrue(phone_port.kyvren_switch('KYVREN_CAPTURE_BUNDLE'))
         with mock.patch.dict(os.environ, {'KYVREN_UE_UNIVERSAL': '0'}):
             self.assertFalse(phone_port.kyvren_switch('KYVREN_UE_UNIVERSAL'))
-
-
-class CaptureOnlyBundle(unittest.TestCase):
-    def capture(self, cap, body=b'control+code'):
-        cap.mkdir(parents=True, exist_ok=True)
-        name = hashlib.sha256(body).hexdigest()[:16] + '.bin'
-        (cap / name).write_bytes(b'DMSC' + struct.pack('<2I', 7, len(body) - 7) + body)
-        return name[:16]
-
-    def port(self, root):
-        p = phone_port.PhonePort.__new__(phone_port.PhonePort)
-        p.aw, p.work, p.logs, p.env, p.work_root = root / 'aw', root / 'work', root / 'logs', {}, None
-        p.o = types.SimpleNamespace(low_mem=False, jobs=0)
-        p.tools = {'dotnet': 'dotnet'}
-        p.translator = lambda: (Path('dmsh_xlate.dll'), 'xkey')
-        p.translation_workers = lambda: (2, 4096)
-        return p
-
-    def test_no_captures_or_switch_off_touches_nothing(self):
-        with tempfile.TemporaryDirectory() as td:
-            p = self.port(Path(td))
-            self.assertFalse(p._capture_only_bundle(RuntimeError('split: shaders 0')))
-            self.capture(p.aw / 'captured_shaders')
-            with mock.patch.dict(os.environ, {'KYVREN_CAPTURE_BUNDLE': '0'}):
-                self.assertFalse(p._capture_only_bundle(RuntimeError('split: shaders 0')))
-            self.assertFalse((p.aw / 'shaders.dmsv').exists())
-
-    def test_captures_translate_alone_without_stamp(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td); p = self.port(root)
-            key = self.capture(p.aw / 'captured_shaders')
-            (p.aw / 'shaders.dmsv.key').parent.mkdir(parents=True, exist_ok=True)
-            (p.aw / 'shaders.dmsv.key').write_text('old receipt')
-            fake_products = types.SimpleNamespace(check_bundle=lambda path, report: (1, 1, True))
-            def run(cmd, log, env=None, on_line=None):
-                self.assertIn('--keys', cmd); self.assertIn(key, cmd[cmd.index('--keys') + 1])
-                out = Path(cmd[3]); out.write_bytes(b'bundle')
-                Path(str(out) + '.report.json').write_text(json.dumps({'schema': 1}))
-            with mock.patch.dict(sys.modules, {'shader_products': fake_products}), \
-                 mock.patch.object(phone_port.nsp, 'run', run), \
-                 mock.patch.object(phone_port.PROG, 'set'), \
-                 mock.patch.object(phone_port.PROG, 'end'):
-                self.assertTrue(p._capture_only_bundle(RuntimeError('split: shaders 0')))
-            self.assertEqual(p.dmsv, p.aw / 'shaders.dmsv')
-            self.assertEqual((p.aw / 'shaders.dmsv').read_bytes(), b'bundle')
-            self.assertFalse((p.aw / 'shaders.dmsv.key').exists())   # sin stamp: reintenta descubrir
 
 
 if __name__ == '__main__':

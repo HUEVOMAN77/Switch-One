@@ -174,20 +174,19 @@ class UniversalShaders(unittest.TestCase):
 
     def test_universal_shaders_translate_without_a_table(self):
         port = self._port()
-        port._shaders_translated = lambda: setattr(port, 'dmsv', Path('/pack/shaders.dmsv'))
+        port._recompile_universal = lambda: setattr(port, 'dmsv', Path('/pack/shaders.dmsv'))
         port.shaders()
         self.assertEqual(port.dmsv, Path('/pack/shaders.dmsv'))
 
-    def test_universal_shaders_best_effort(self):
-        # A game whose shaders cannot be discovered or translated still gets its pack (no bundle): it loads, the
-        # host captures each missing shader at its first use, and the next universal pack translates the captures.
+    def test_universal_shaders_incomplete_never_ready(self):
+        # Método único: sin bundle completo no hay paquete listo a medias.
         from porter.upstream import BuildError
         port = self._port()
         def fail():
             raise BuildError('the shader split found no shaders in main or the RomFS')
-        port._shaders_translated = fail
-        port.shaders()   # must not raise
-        self.assertIsNone(port.dmsv)
+        port._recompile_universal = fail
+        with self.assertRaises(BuildError):
+            port.shaders()
 
     def test_pull_captures_merges_the_pack_first(self):
         from porter import pipeline

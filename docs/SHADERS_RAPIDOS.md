@@ -1,7 +1,27 @@
-# Traducción de shaders: rápida y completa, nunca lista a medias
+# Recompilación universal KYVREN: un solo método, completo o reanudable
 
-Método vigente desde la corrección del registro de Ori del 2026-12-13
-(`Music_0_hh0f.zip`: Ori update v131072, Turnip 710, `DM_ROMFS_ZSTD=1`).
+Método único desde el 2026-12-15 (`porter/recompiler.py`), para todos los
+juegos, con perfil o universales. Los métodos anteriores (traducción
+tradicional como ruta separada, shaders al vuelo con bundle vacío/parcial y
+paquete sin shaders best-effort) están borrados: no hay interruptor para
+volver a ellos.
+
+1. **Inventario sellado.** Antes de traducir se sella qué entró: paquete del
+   split (archivos y bytes) más capturas en corrida, con manifiesto atómico
+   `recompiler-manifest.json` por fase. Si el sistema mata la preparación, el
+   registro dice en qué fase del método murió.
+2. **Supervisor acotado.** Workers y lote salen de la memoria libre y la
+   temperatura del SoC (máximo 4 en el teléfono). Si el sistema mata un
+   intento (señal, memoria, timeout), el supervisor baja a la mitad de
+   workers y de lote y retoma del checkpoint, hasta 3 intentos; un error
+   ordinario de traducción no se reintenta. El checkpoint y las capturas se
+   conservan en disco hasta verificar el bundle entero: más espacio, a
+   propósito, a cambio de no perder trabajo ni congelar el teléfono.
+3. **Puerta de listo.** Solo un bundle completo verificado (todos los shaders
+   del inventario) se marca listo, se sella y se publica en la caché
+   compartida. Vacío o parcial es preparación incompleta reanudable, nunca
+   un juego listo a medias. Un bundle completo ya verificado se reutiliza por
+   su clave sellada: los paquetes que ya funcionan no se re-traducen.
 
 ## Lo que probó ese registro
 
@@ -36,8 +56,7 @@ Método vigente desde la corrección del registro de Ori del 2026-12-13
    **incompleta reanudable**: no hay swap-in, ni sello, ni borrado del
    checkpoint, ni publicación en caché compartida; el motivo sale en
    español («preparación incompleta: faltan X de Y shaders… Volvé a
-   preparar: retoma del checkpoint»). Vale también para el camino universal
-   best-effort y para la caché: un bundle incompleto cacheado se descarta y
+   preparar: retoma del checkpoint»). Vale también para la caché: un bundle incompleto cacheado se descarta y
    un recibo `complete=False` nunca se reutiliza como listo.
 3. **Aviso en pantalla.** Si el juego presenta sin imagen y hay draws
    saltados por falta de programa, el host dibuja sobre negro, con los

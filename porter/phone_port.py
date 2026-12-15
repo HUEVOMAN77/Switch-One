@@ -12,7 +12,7 @@ import collections, hashlib, importlib.util, json, mmap, os, re, shlex, shutil, 
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from porter import pipeline
+from porter import pipeline, recompiler
 from porter import auto_profile, config, datapack, driver_rules, dumps, fps_auto, fpslocker, install, kvpk_pack, memory, mount_cache, pack_reuse, paths, prep_guard, prep_verify, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal, universal_learn
 from porter.pipeline import *   # deliberate: pipeline.py stays identical to upstream, so the fork imports it wholesale; the app mode's own constants shadow theirs below
 from porter.adb import NO_ADB, Adb, AdbError
@@ -29,11 +29,8 @@ SHADER_PROGRESS_RX = re.compile(r'^progress: (.+): (\d+)/(\d+) shaders(?: \((.*)
 
 def kyvren_switch(name):
     """A KYVREN porter switch from the environment, on unless turned off by name (0/off/no): the rollback for
-    an additive step, without touching a profile. KYVREN_UE_UNIVERSAL (the universal UE decode that needs no
-    game decoder), KYVREN_CAPTURE_BUNDLE (the captures-only bundle when discovery found nothing) and
-    KYVREN_SHADER_ONTHEFLY (the principal shader method since 2026-12-15: only the shaders a game
-    actually asked for are translated, from run-time captures and the shared cache; the old
-    discover-and-translate-everything preparation is the rollback, KYVREN_SHADER_ONTHEFLY=0)."""
+    an additive step, without touching a profile (KYVREN_UE_UNIVERSAL, the universal UE decode that
+    needs no game decoder). The shader recompilation method has no switch: it is the only method."""
     return os.environ.get(name, '1').strip().lower() not in ('0', 'off', 'no', 'false')
 
 
@@ -211,8 +208,7 @@ class ShaderIncomplete(BuildError):
     marked so (Ori 2026-12-13: 48,751 of 52,682 shaders were swapped in, stamped and the
     checkpoint pruned, so the game loaded to a black screen with music and no way to resume
     the missing 3,931). The checkpoint stays, so preparing again resumes where it stopped.
-    Raised through the universal best-effort path too: a pack without its shaders is not a
-    pack, however the game was found."""
+    A pack without its whole shader bundle is not a ready pack, however the game was found."""
 
 
 # The Vulkan driver loader and its four hooks: the host loads a driver through libadrenotools (dm/android/gfx_vk_core.c,
@@ -1964,7 +1960,7 @@ class PhonePort(pipeline.Port):
         # KYVREN universal (Kimetsu): no game decoder may run -- the noting decoder below still records every
         # stream uepak.job asks for, and the first recorded stream (or a per-shader Oodle job) ends the decode
         # cleanly instead of booting the game: no ue_shaders is written, the split finds what it finds, and
-        # the run-time captures are translated by _capture_only_bundle. A library that is stored/zlib/LZ4
+        # the run-time captures join the sealed inventory. A library that is stored/zlib/LZ4
         # records nothing and decodes whole, which is the whole point.
         self._arm_ue_probe_cache()
         no_game = getattr(self, 'ue_no_game_decoder', False)
@@ -2260,262 +2256,23 @@ class PhonePort(pipeline.Port):
             say("[RED] the online SDK's NRO is kept from the next universal pack on (this pack already rewrote the modules)")
 
     def shaders(self):
-        if self.o.universal and not getattr(self, 'gl', False) and not getattr(self, 'vk_passthrough', False) \
-                and kyvren_switch('KYVREN_SHADER_ONTHEFLY'):
-            # Método principal (Edward, 2026-12-15): shaders al vuelo. La
-            # preparación ya NO descubre ni traduce el juego entero (la etapa
-            # que saturaba y congelaba el teléfono): solo entran los shaders
-            # que el juego ya pidió jugando (capturas, con la caché compartida
-            # y el checkpoint incremental de _capture_only_bundle). Los que
-            # falten se capturan en su primer uso, el host recarga el bundle
-            # cuando crece (gfx_vk_shader.c) y la próxima preparación ligera
-            # traduce solo los nuevos. El método viejo queda de respaldo con
-            # KYVREN_SHADER_ONTHEFLY=0. Un bundle completo de una preparación
-            # anterior nunca se destruye: se reutiliza tal cual.
-            self._shaders_on_the_fly()
-            return
-        if self.o.universal and not getattr(self, 'gl', False) and not getattr(self, 'vk_passthrough', False):
-            # Fase 3: no profile table. The split's general readers discover the shaders in the game's own files
-            # (the tables they write live only in the scratch profile, as an experimental port's provisional tables
-            # do) and dmsh_xlate translates them on the phone into the pack's shaders.dmsv, beside the run-time
-            # captures pull_captures brought in. The bundle is cached on disk keyed on those inputs, so the next
-            # universal pack reuses the translation. Best effort, unlike a profile port: a game whose shaders the
-            # split cannot find, or a phone with no room to translate, still gets its pack -- it loads, the host
-            # captures each missing shader at its first use, and the next universal pack translates the captures.
-            try:
-                self._shaders_translated()
-            except ShaderIncomplete:
-                raise   # never ready at half: the checkpoint resumes it, a shaderless pack does not ship
-            except Exception as e:   # best effort means every failure of the stage, not only BuildError (a missing tool, a full disk, a bad capture)
-                # FighterZ (2026-12-14): the translation finished whole (10,691 of 10,691)
-                # and a later step of the stage still failed, so this handler shipped a
-                # shaderless pack that opened black and exited. A bundle that exists on
-                # disk is never thrown away by a bookkeeping failure after it: recover
-                # it whole, or fail the preparation in Spanish -- never ready shaderless
-                # when the shaders were in fact translated.
-                if self._recover_shader_bundle(e):
-                    return
-                if self._capture_only_bundle(e):
-                    return
-                self.dmsv = None
-                PROG.end('none: no shader bundle in this pack (see below)')
-                say(f'[RED] shaders: none translated for this universal pack ({type(e).__name__}: {e}); the game still loads, each shader it asks for is captured at its first use, and making the universal pack again translates the captures')
-            return
-        self._shaders_translated()
-
-    def _shaders_on_the_fly(self):
-        """Shaders al vuelo: bundle de solo capturas/caché compartida, sin traducir el juego entero.
-
-        Sin capturas todavía, el bundle nace vacío pero válido (DMSV v2, 0
-        entradas) con su reporte marcado on_the_fly: el host lo abre, captura
-        cada shader en su primer uso y recarga el bundle cuando la
-        preparación ligera lo hace crecer. Nunca se pisa un bundle con
-        shaders ya traducidos por un vacío."""
-        aw = getattr(self, 'aw', None)
-        if aw is None:
-            self.dmsv = None
-            PROG.end('none: shaders al vuelo, sin carpeta de paquete')
-            return
-        dest = aw / 'shaders.dmsv'
-        report = Path(str(dest) + '.report.json')
-        # Bundle anterior con shaders: se conserva (probado o de capturas);
-        # solo se suman capturas nuevas si las hay.
-        have = 0
-        try:
-            if dest.is_file() and dest.stat().st_size >= 12:
-                head = dest.read_bytes()[:12]
-                if head[:4] == b'DMSV':
-                    have = struct.unpack_from('<I', head, 8)[0]
-        except OSError:
-            have = 0
-        # Bundle completo de una preparación anterior (sin marca al vuelo y
-        # sin fallados): jamás se pisa con uno de solo capturas.
-        if have:
-            try:
-                rep = json.loads(report.read_text(encoding='utf-8'))
-                if not rep.get('on_the_fly') and not rep.get('failed') \
-                        and len(rep.get('expected') or []) == have:
-                    self.dmsv = dest
-                    say(f'[RED] shaders: método al vuelo; bundle completo anterior conservado '
-                        f'({have:,} shader(s)), no se re-traduce nada')
-                    PROG.end(f'{have:,} shaders (al vuelo, bundle completo conservado)')
-                    return
-            except (OSError, ValueError):
-                pass
-        if self._capture_only_bundle(ValueError('método al vuelo: solo capturas')):
-            # Marcar el reporte: incompleto a propósito, no es un fallo.
-            try:
-                rep = json.loads(report.read_text(encoding='utf-8'))
-                rep['on_the_fly'] = True
-                report.write_text(json.dumps(rep), encoding='utf-8')
-            except (OSError, ValueError):
-                pass
-            say('[RED] shaders: método al vuelo activo; los que falten se capturan jugando '
-                'y entran solos en la próxima preparación ligera, sin traducir el juego entero')
-            return
-        if have:
-            self.dmsv = dest
-            say(f'[RED] shaders: método al vuelo; se conserva el bundle anterior ({have:,} shader(s)) '
-                'y los nuevos se capturan jugando')
-            PROG.end(f'{have:,} shaders (al vuelo, bundle conservado)')
-            return
-        # Primera vez, sin capturas: bundle vacío válido + reporte al vuelo.
-        try:
-            aw.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_name('shaders.dmsv.onthefly-partial')
-            tmp.write_bytes(b'DMSV' + struct.pack('<II', 2, 0))
-            nsp.swap_in(tmp, dest)
-            report.write_text(json.dumps(
-                {'schema': 1, 'expected': [], 'failed': [], 'on_the_fly': True}), encoding='utf-8')
-            nsp.rmtree(aw / 'shaders.dmsv.key')
-            self.dmsv = dest
-            say('[RED] shaders: método al vuelo; todavía ninguno capturado, el juego arranca ya '
-                'y cada shader se captura en su primer uso para traducirse solo')
-            PROG.end('0 shaders (al vuelo: se capturan jugando)')
-        except OSError as e:
-            self.dmsv = None
-            say(f'[RED] shaders: no pude crear el bundle al vuelo ({e}); el juego carga igual y captura')
-
-    def _recover_shader_bundle(self, cause):
-        """A finished bundle beside a failed stage step: link it into the pack.
-
-        Candidates, newest first: the partial the export just wrote and the bundle a
-        previous preparation swapped in, each with its report. A whole bundle is
-        swapped in and used; an incomplete one raises ShaderIncomplete (the
-        checkpoint resumes it); no bundle at all returns False and the universal
-        best-effort path keeps its meaning (shaders the split could not discover)."""
-        aw = getattr(self, 'aw', None)
-        if aw is None: return False
-        import shader_products
-        for bundle in (aw / 'shaders.dmsv.partial', aw / 'shaders.dmsv'):
-            report = Path(str(bundle) + '.report.json')
-            if not bundle.is_file() or not report.is_file(): continue
-            if bundle.name == 'shaders.dmsv':
-                # El bundle de una preparación anterior solo se recupera si
-                # su recibo dice que es de las entradas de hoy: uno viejo
-                # (otra versión, otras capturas, otro traductor) enlazado
-                # como listo es el error que la clave de caché evita.
-                key = getattr(self, '_shader_input_key', None)
-                if not key or product_cache.reused(
-                        aw / 'shaders.dmsv.key', key, bundle, companions=(report,)) is None:
-                    continue
-            try:
-                count, expected, complete = shader_products.check_bundle(
-                    bundle, json.loads(report.read_text(encoding='utf-8')))
-            except (OSError, ValueError, TypeError, KeyError):
-                continue   # not a readable bundle: not evidence of translated shaders
-            if count == 0: continue
-            if not complete:
-                raise ShaderIncomplete(
-                    f'preparación incompleta: faltan {expected - count:,} de {expected:,} shaders; '
-                    f'el juego no quedó listo. Volvé a preparar: retoma del checkpoint y solo traduce '
-                    f'los que faltan, sin empezar de cero')
-            dest = aw / 'shaders.dmsv'
-            if bundle != dest:
-                nsp.swap_in(bundle, dest)
-                report.replace(Path(str(dest) + '.report.json'))
-            self.dmsv = dest
-            say(f'[RED] shaders: un paso posterior a la traducción falló ({type(cause).__name__}: {cause}), '
-                f'pero el paquete de shaders estaba completo ({count:,} de {expected:,}) y se enlazó al juego')
-            PROG.end(f'{count:,} of {expected:,} shaders (recovered whole bundle)')
-            return True
-        return False
-
-    def _capture_only_bundle(self, cause):
-        """KYVREN (Kimetsu 0100309016E7A000): discovery found no shader (the split skipped the IoStore
-        containers, or the UE archives need the game's Oodle), but the host already captured shaders at
-        run time -- 160+ pending, and re-porting repeated the same discovery failure, so they never
-        translated and every draw stayed skipped (no program). Translate ONLY the captures into the
-        pack's bundle: shader_vk.py with an empty package and --keys naming the captures, so a stale
-        shader_map row can never pull a missing package file in. Incremental by the stable checkpoint:
-        captures already translated are restored, only new ones cost work, and each preparation adds
-        what the last run captured -- no full re-port, no RomFS walk. The bundle is deliberately NOT
-        stamped and NOT published to the shared cache: it is not the game's whole shader set, the next
-        preparation must retry discovery, and a capture-only bundle must never be reused as complete.
-        A capture that fails to translate does not sink the rest: what translated ships, the rest is
-        captured again at its next use. KYVREN_CAPTURE_BUNDLE=0 restores the shaderless pack."""
-        if not kyvren_switch('KYVREN_CAPTURE_BUNDLE'):
-            return False
-        aw = getattr(self, 'aw', None)
-        if aw is None:
-            return False
-        cap = aw / 'captured_shaders'
-        keys = []
-        try:
-            names = sorted(p.name for p in cap.glob('*.bin')) if cap.is_dir() else []
-        except OSError:
-            return False
-        for nm in names:
-            if not re.fullmatch(r'[0-9a-f]{16}\.bin', nm):
-                continue
-            try:
-                b = (cap / nm).read_bytes()
-            except OSError:
-                continue
-            if len(b) < 12 or b[:4] != b'DMSC':
-                continue
-            nctl, ncode = struct.unpack_from('<2I', b, 4)
-            body = b[12:12 + nctl + ncode]
-            if len(body) == nctl + ncode and hashlib.sha256(body).hexdigest()[:16] == nm[:16]:
-                keys.append(nm[:16])
-        if not keys:
-            return False
-        try:
-            import shader_products
-            xlate, xkey = self.translator()
-            workers, _avail = self.translation_workers()
-            start, cap_workers, batch = self.shader_plan(_avail)
-            pkg = self.work / 'shader' / 'pkg-capture'
-            pkg.mkdir(parents=True, exist_ok=True)
-            dest = aw / 'shaders.dmsv'
-            tmp = dest.with_name('shaders.dmsv.capture-partial'); nsp.rmtree(tmp)
-            report = Path(str(tmp) + '.report.json'); nsp.rmtree(report)
-            checkpoint = shader_checkpoint(self.work / 'shader')
-            cmd = [PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(cap_workers),
-                   '--initial-jobs', str(start), '--batch', str(batch),
-                   '--batch-timeout-margin', str(120 if getattr(self.o, 'app', False) else 0),
-                   '--reserve-mb', str(memory.RESERVE_MB), '--dotnet', self.tools['dotnet'],
-                   '--xlate', xlate, '--capture', cap, '--keys', ','.join(keys),
-                   '--report', report, '--checkpoint', checkpoint,
-                   '--checkpoint-salt', shader_checkpoint_salt(checkpoint, xkey)]
-            if getattr(self, 'work_root', None) is not None:
-                cmd += ['--shared-checkpoint',
-                        universal.shared_cache_dir(self.work_root) / 'shaders' / xkey[:16]]
-            def line(s):
-                if p := shader_progress(s):
-                    PROG.set(step=p[0], done=p[1], total=p[2], note=p[3])
-                elif s.startswith('[RED] '):
-                    say(s)
-            say(f'[RED] shaders: el descubrimiento no encontró ninguno ({type(cause).__name__}: {cause}), '
-                f'pero hay {len(keys):,} capturado(s) jugando: se traducen solo esos, sin re-portear entero')
-            shader_stage_log(self.logs, 'capture-translate', workers=start, batch=batch)
-            nsp.run(cmd, self.logs / 'android_shaders_capture.log', env=self.env, on_line=line)
-            count, expected, complete = shader_products.check_bundle(
-                tmp, json.loads(report.read_text(encoding='utf-8')))
-            if count == 0:
-                raise ValueError('no captured shader translated')
-            nsp.swap_in(tmp, dest)
-            report.replace(Path(str(dest) + '.report.json'))
-            nsp.rmtree(aw / 'shaders.dmsv.key')   # not stamped: discovery retries next preparation
-            self.dmsv = dest
-            note = (f'{count:,} de {expected:,} shader(s) capturado(s) traducido(s)'
-                    + ('' if complete else f'; {expected - count:,} no se pudieron traducir y se capturan de nuevo al usarlos')
-                    + '. Los que falten se capturan jugando y entran en la próxima preparación, sin re-portear entero')
-            say('[RED] shaders: ' + note)
-            PROG.end(f'{count:,} of {expected:,} captured shaders (captures-only bundle)')
-            return True
-        except Exception as e:
-            say(f'[RED] shaders: tampoco se pudieron traducir los capturados ({type(e).__name__}: {e}); '
-                f'el juego carga igual y sigue capturando')
-            return False
-
-    def _shaders_translated(self):
-        if getattr(self, 'gl', False) or getattr(self, 'vk_passthrough', False):   # OpenGL ES: the driver compiles its shaders; native Vulkan: the game's SPIR-V goes to the driver as it is
+        """The one recompilation method for every game (porter/recompiler.py):
+        seal the inventory, translate it whole under the bounded supervisor,
+        verify the complete bundle, and only then is the pack ready. Profile
+        and universal games take the same route; there is no on-the-fly empty
+        bundle and no shaderless best-effort pack. A bundle that already
+        verified whole is reused by its sealed input key, so packages that
+        already work (Wonder, FighterZ, Silksong) are never re-translated."""
+        if getattr(self, 'gl', False) or getattr(self, 'vk_passthrough', False):
             self.dmsv = None
             why = 'none: the game renders with OpenGL ES' if getattr(self, 'gl', False) else 'none: native Vulkan passthrough, the game SPIR-V needs no bundle'
             for st in ('shader split', 'Vulkan shaders'): PROG.stage(st); PROG.end(why)
             return
+        self._recompile_universal()
+
+    def _recompile_universal(self):
         self.translation_workers()   # no room to translate: say so now, not after the long split
+        recompiler.write_manifest(self.work / 'shader', 'inventory')
         shader_stage_log(self.logs, 'split')
         sv = self.versions
         pkg = self.work / 'shader' / 'pkg'
@@ -2557,10 +2314,15 @@ class PhonePort(pipeline.Port):
                                    ('files', nsp.profile_files(self.g) + extra), xkey, product_cache.inventory(Path(xlate).parent),
                                    ('files', sorted(cap.glob('*.bin'))))
         key = input_key()
-        self._shader_input_key = key   # _recover_shader_bundle: solo un bundle de ESTAS entradas se recupera
+        self._shader_input_key = key
+        sealed = recompiler.inventory(pkg, cap)
+        recompiler.write_manifest(self.work / 'shader', 'sealed', input_key=key, inventory=sealed)
+        say(f"[RED] recompilación universal: inventario sellado ({sealed['package_files']:,} archivo(s), "
+            f"{sealed['captures']:,} captura(s)); se traduce entero y solo listo con el bundle completo")
         published_report = Path(str(self.dmsv) + '.report.json')
         if (note := product_cache.reused(kf, key, self.dmsv, companions=(published_report,))) is not None:
             prune_shader_checkpoints(self.work / 'shader')
+            recompiler.write_manifest(self.work / 'shader', 'complete', input_key=key, inventory=sealed, reused='pack')
             self.note_reused(f'bundle de shaders de esta carpeta ({note})')
             PROG.end(f'{note}, reused (inputs unchanged)'); return
         if getattr(self, 'work_root', None) is not None:
@@ -2590,6 +2352,7 @@ class PhonePort(pipeline.Port):
                     staged_report.replace(published_report)
                     product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))
                     prune_shader_checkpoints(self.work / 'shader')
+                    recompiler.write_manifest(self.work / 'shader', 'complete', input_key=key, inventory=sealed, reused='shared')
                     self.note_reused(f'bundle de shaders completo de la caché compartida ({note})')
                     PROG.end(f'{note}, reused from the shared shader cache (inputs unchanged)'); return
         tmp = self.dmsv.with_name('shaders.dmsv.partial'); nsp.rmtree(tmp)
@@ -2599,48 +2362,47 @@ class PhonePort(pipeline.Port):
             elif m := re.match(r'(translating|compressing) (\d+) shaders', s): PROG.set(step=f'{m.group(1)} {int(m.group(2)):,} shaders')   # compressing: the bundle's SPIR-V (dmsv.py)
             elif s.startswith('[RED] '): say(s)
         workers, avail = self.translation_workers()   # read again: the split in front may have taken some memory
-        # The speed plan (porter/memory.py plan): the proven worker count the free memory affords,
-        # fixed for the whole stage -- growing toward one per core overshot on the Nova 10 (the
-        # growth check read free memory while workers were between batches and a peak measured on
-        # a finished child, then eight .NET processes contended for 4 big + 4 little cores, swap
-        # and heat: slower than four, and the system closed it). --jobs still caps the ceiling.
-        start, cap, batch = self.shader_plan(avail)
-        free = 'the device reports no memory' if avail is None else f'{avail:.0f} MB free'
         temp = prep_guard.thermal_celsius()
-        say(f'shader translation: {start} worker(s), batches of {batch} '
-            f'({memory.basis(avail, self.o.low_mem)}; {free}'
-            f'{"; SoC " + format(temp, ".0f") + " °C" if temp is not None else ""})')
-        shader_stage_log(self.logs, 'translate', workers=start, batch=batch)
-        # The checkpoint: one stable folder, entries keyed by their job's stem, so a system kill
-        # loses only the batches in flight, a retry resumes, and an app update never throws the
-        # paid-for entries away. The bundle itself is still only swapped in whole below -- a kill
-        # never marks a half bundle ready.
+        try:
+            plan = recompiler.plan_for(avail, temp, jobs_cap=min(workers, getattr(self.o, 'jobs', 0) or workers),
+                                       app=bool(getattr(self.o, 'app', False)))
+        except ValueError as e:
+            raise BuildError(str(e)) from e
+        free = 'the device reports no memory' if avail is None else f'{avail:.0f} MB free'
+        say(f'recompilación universal: {plan.workers} worker(s), lotes de {plan.batch} '
+            f'({free}{"; SoC " + format(temp, ".0f") + " °C" if temp is not None else ""})')
+        shader_stage_log(self.logs, 'translate', workers=plan.workers, batch=plan.batch)
+        recompiler.write_manifest(self.work / 'shader', 'translate', input_key=key, inventory=sealed,
+                                  workers=plan.workers, batch=plan.batch, attempt=plan.attempt)
         checkpoint = shader_checkpoint(self.work / 'shader', key)
         prune_shader_checkpoints(self.work / 'shader', keep=checkpoint)
         resumed = len(list(checkpoint.glob('*.ok'))) if checkpoint.is_dir() else 0
         if resumed: say(f'retomando la preparación de shaders: {resumed:,} entradas guardadas en el checkpoint, no se empieza de cero')
-        try:
-            # The shared checkpoint: one folder per translator build, beside the build folders,
-            # so a shader another game (or this game in another folder) already translated under
-            # the same job is reused instead of retranslated. The captures pull_captures brought
-            # into cap translate into this bundle through --capture, as before.
-            shared_ckpt = None
-            if getattr(self, 'work_root', None) is not None:
-                shared_ckpt = universal.shared_cache_dir(self.work_root) / 'shaders' / xkey[:16]
-            cmd = [PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(cap), '--initial-jobs', str(start),
-                   '--batch', str(batch),
-                   # El pacer térmico de la app puede SIGSTOPear un lote hasta 120 s
-                   # (prep_guard.COOL_MAX_WAIT_S) y el timeout del lote cuenta ese
-                   # tiempo detenido: sin el margen, un lote pausado por calor se
-                   # mata como colgado y su reintento calienta de nuevo.
+        shared_ckpt = None
+        if getattr(self, 'work_root', None) is not None:
+            shared_ckpt = universal.shared_cache_dir(self.work_root) / 'shaders' / xkey[:16]
+        def run_once(current):
+            # The thermal pacer may SIGSTOP a batch up to 120 s and the batch
+            # timeout counts that stopped time: without the margin a paused
+            # batch is killed as hung and its retry heats the phone again.
+            cmd = [PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(current.workers),
+                   '--initial-jobs', str(current.workers), '--batch', str(current.batch),
                    '--batch-timeout-margin', str(120 if getattr(self.o, 'app', False) else 0),
                    '--reserve-mb', str(memory.RESERVE_MB),
                    '--dotnet', self.tools['dotnet'], '--xlate', xlate, '--capture', cap, '--report', report,
                    '--checkpoint', checkpoint,
                    '--checkpoint-salt', shader_checkpoint_salt(checkpoint, xkey)]
             if shared_ckpt is not None: cmd += ['--shared-checkpoint', shared_ckpt]
-            nsp.run(cmd,
-                    self.logs / 'android_shaders.log', env=self.env, on_line=line)
+            recompiler.write_manifest(self.work / 'shader', 'translate', input_key=key, inventory=sealed,
+                                      workers=current.workers, batch=current.batch, attempt=current.attempt)
+            nsp.run(cmd, self.logs / 'android_shaders.log', env=self.env, on_line=line)
+        def on_retry(current, nxt, error):
+            say(f'[RED] recompilación universal: el sistema cerró el intento {current.attempt} '
+                f'({error}); sigo más suave con {nxt.workers} worker(s) y lotes de {nxt.batch}, '
+                'retomando del checkpoint sin empezar de cero')
+            shader_stage_log(self.logs, 'translate-retry', workers=nxt.workers, batch=nxt.batch)
+        try:
+            recompiler.run_supervised(run_once, plan, on_retry=on_retry)
         except BuildError as e:
             if (reason := shader_death_reason(e)) is not None:
                 raise BuildError(f'{reason} ({e})') from e
@@ -2651,17 +2413,17 @@ class PhonePort(pipeline.Port):
             if input_key() != key: raise ValueError('shader inputs changed during export; port again')
         except (OSError, ValueError, TypeError, KeyError) as e:
             raise BuildError(f'invalid shader export: {e} (see {self.logs / "android_shaders.log"})') from e
-        if count == 0: raise BuildError(f'no shader translated (see {self.logs / "android_shaders.log"})')
         note = f'{count:,} of {expected:,} shaders, {tmp.stat().st_size / 2**20:,.0f} MB'
-        if not complete:
-            # Never ready at half: no swap-in, no stamp, no checkpoint prune, no shared publish.
-            # The partial bundle and its report stay beside the checkpoint for diagnosis, and
-            # preparing again resumes from the checkpoint (only the missing shaders translate).
+        try:
+            recompiler.verify_complete(count, expected, complete)
+        except ValueError as e:
+            # Never ready at half: no swap-in, no stamp, no checkpoint prune.
             say('[RED] ' + note + f', {expected - count:,} failed (see shaders.dmsv.report.json)')
-            raise ShaderIncomplete(
-                f'preparación incompleta: faltan {expected - count:,} de {expected:,} shaders; '
-                f'el juego no quedó listo. Volvé a preparar: retoma del checkpoint y solo traduce '
-                f'los que faltan, sin empezar de cero (detalle en {self.logs / "android_shaders.log"})')
+            recompiler.write_manifest(self.work / 'shader', 'incomplete', input_key=key,
+                                      inventory=sealed, count=count, expected=expected)
+            raise ShaderIncomplete(str(e) + f' (detalle en {self.logs / "android_shaders.log"})') from e
+        recompiler.write_manifest(self.work / 'shader', 'complete', input_key=key, inventory=sealed,
+                                  count=count, expected=expected)
         nsp.swap_in(tmp, self.dmsv)
         report.replace(published_report)
         product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))
