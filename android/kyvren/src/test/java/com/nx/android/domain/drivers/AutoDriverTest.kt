@@ -1,5 +1,7 @@
 package com.nx.android.domain.drivers
 
+import com.nx.android.data.drivers.DriverCatalog
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -155,5 +157,87 @@ class AutoDriverTest {
         assertFalse(AutoDriver.shippedDefaultAllowed("turnip", 7))
         assertFalse(AutoDriver.shippedDefaultAllowed(null, 0))
         assertFalse(AutoDriver.shippedDefaultAllowed("turnip", 0))
+    }
+
+    @Test
+    fun realCatalogGen6PicksTheProven710First() {
+        // Regresión del crash de FighterZ en la 642L: el catálogo real puso
+        // primero el Turnip v26.0.0 R8 de KIMCHI (vulkan.ad07xx.so,
+        // «unsupported gpu hacks») y el automático lo descargó solo. El
+        // orden del catálogo es la preferencia: en Gen6 manda el 710 v4.6
+        // probado en ese teléfono.
+        assertEquals(
+            "Turnip-710-720-722-v4.6.zip",
+            AutoDriver.releaseFor(6, DriverCatalog.RELEASES)?.file,
+        )
+        // Y el R8 no se anuncia compatible con la 642L.
+        val kimchi = DriverCatalog.RELEASES.first { it.file == "Turnip_v26.0.0_R8.zip" }
+        assertFalse(kimchi.compatible642L)
+    }
+
+    @Test
+    fun autoAppliedRowIsDecidedAgainNotManual() {
+        // La fila que escribió el propio automático (con su marcador) no es
+        // elección del jugador: se vuelve a decidir. Sin esto, el driver
+        // automático que cerraba el juego quedaba como «Manual» para
+        // siempre y el crash se repetía en bucle.
+        val kimchi = AutoDriver.Installed(
+            "Mesa Turnip driver v26.0.0 - R8", "Mesa Turnip driver v26.0.0 - R8",
+            "/drivers/KIMCHI/vulkan.ad07xx.so", shipped = false,
+        )
+        val installed710 = AutoDriver.Installed(
+            "710 720 & 722 v4.6", "710 720 & 722 v4.6",
+            "/drivers/710/libvulkan_freedreno.so", shipped = false,
+        )
+        val d = AutoDriver.decide(
+            marker = null, manualRow = kimchi.libraryPath,
+            shippedPath = shipped.libraryPath,
+            installed = listOf(shipped, kimchi, installed710),
+            adrenoGeneration = 6, catalog = catalog, autoApplied = true,
+        )
+        assertTrue(d is AutoDriver.Decision.UseInstalled)
+        assertEquals(installed710, (d as AutoDriver.Decision.UseInstalled).driver)
+        // La misma fila sin marcador sí es manual y se respeta.
+        assertEquals(
+            AutoDriver.Decision.Manual,
+            AutoDriver.decide(
+                marker = null, manualRow = kimchi.libraryPath,
+                shippedPath = shipped.libraryPath,
+                installed = listOf(shipped, kimchi, installed710),
+                adrenoGeneration = 6, catalog = catalog, autoApplied = false,
+            ),
+        )
+    }
+
+    @Test
+    fun failedDriverIsNotChosenAgainByAuto() {
+        // El driver que ya cerró este juego al arrancar (DriverFallback) no
+        // se reelige solo: ni instalado ni descargando el mismo release.
+        val installed710 = AutoDriver.Installed(
+            "710 720 & 722 v4.6", "710 720 & 722 v4.6",
+            "/drivers/710/libvulkan_freedreno.so", shipped = false,
+        )
+        val d = AutoDriver.decide(
+            marker = null, manualRow = null,
+            shippedPath = shipped.libraryPath,
+            installed = listOf(shipped, installed710),
+            adrenoGeneration = 6, catalog = catalog,
+            failedPaths = setOf(installed710.libraryPath),
+        )
+        // El catálogo de prueba no trae otro genérico para Gen6: no se
+        // descarga el mismo 710 que falló.
+        assertTrue(d is AutoDriver.Decision.NoRelease)
+    }
+
+    @Test
+    fun globalDriverWinsOverAutoAppliedRow() {
+        val global = "/drivers/Global/libvulkan_freedreno.so"
+        val autoRow = "/drivers/710/libvulkan_freedreno.so"
+        // La fila del automático no bloquea al universal.
+        assertTrue(AutoDriver.globalApplies(
+            autoRow, shipped.libraryPath, 6, global, false, autoApplied = true))
+        // La manual de verdad sigue ganando.
+        assertFalse(AutoDriver.globalApplies(
+            autoRow, shipped.libraryPath, 6, global, false, autoApplied = false))
     }
 }

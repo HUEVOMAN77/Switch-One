@@ -33,46 +33,59 @@ object DriverCatalog {
     private const val KIMCHI = "https://github.com/K11MCH1/AdrenoToolsDrivers/releases/download/v26.0.0-rc08/"
 
     val RELEASES = listOf(
-        // K11MCH1/AdrenoToolsDrivers: Turnip v26.0.0 R8 para Adreno 6xx/7xx,
-        // la 642L de Edward entra en 6xx.
-        DriverRelease("Turnip_v26.0.0_R8.zip", "Turnip v26.0.0 R8 (KIMCHI)", "Mesa Turnip driver v26.0.0 - R8",
-            DriverNote.GPU_6XX_7XX_8XX, KIMCHI + "Turnip_v26.0.0_R8.zip",
-            repo = "K11MCH1/AdrenoToolsDrivers", compatible642L = true),
-        DriverRelease("Turnip_v26.0.0_R8_Gmem.zip", "Turnip v26.0.0 R8 Gmem (KIMCHI)", "Mesa Turnip driver v26.0.0 - R8 GMEM",
-            DriverNote.GPU_6XX_7XX_8XX, KIMCHI + "Turnip_v26.0.0_R8_Gmem.zip",
-            repo = "K11MCH1/AdrenoToolsDrivers", compatible642L = true),
-        DriverRelease("Turnip_v26.0.0_R8_Sysmem.zip", "Turnip v26.0.0 R8 Sysmem (KIMCHI)", "Mesa Turnip driver v26.0.0 - R8 SYSMEM",
-            DriverNote.GPU_6XX_7XX_8XX, KIMCHI + "Turnip_v26.0.0_R8_Sysmem.zip",
-            repo = "K11MCH1/AdrenoToolsDrivers", compatible642L = true),
-        // StevenMXZ/Adreno-Tools-Drivers: Turnip v27.0.0 R4 unificado 6xx/7xx/8xx.
-        DriverRelease("Turnip_v27.0.0-R4-Unified.zip", "Turnip 27.0.0 R4 Unified", "Turnip v27.0.0 Uni",
-            DriverNote.GPU_6XX_7XX_8XX, STEVEN_R4 + "Turnip_v27.0.0-R4-Unified.zip",
-            repo = "StevenMXZ/Adreno-Tools-Drivers", compatible642L = true),
-        DriverRelease("Turnip_v27.0.0-R4.zip", "Turnip 27.0.0 R4", "Turnip v27.0.0-R4",
-            DriverNote.GPU_7XX, STEVEN_R4 + "Turnip_v27.0.0-R4.zip",
-            repo = "StevenMXZ/Adreno-Tools-Drivers"),
-        // Vauzi-17/710: el que ya corre FighterZ, en versiones más nuevas.
-        DriverRelease("Turnip-710-720-722-v4.8.zip", "Turnip 710 v4.8", "710 720 & 722 v4.8",
-            DriverNote.GPU_6XX_7XX_8XX, TURNIP_710_48 + "Turnip-710-720-722-v4.8.zip",
-            repo = "Vauzi-17/710", compatible642L = true),
-        DriverRelease("Turnip-710-720-722-v4.8-sw.zip", "Turnip 710 v4.8 (Switch)", "710 720 & 722 v4.8-sw",
-            DriverNote.GPU_7XX_8XX_SWITCH, TURNIP_710_48 + "Turnip-710-720-722-v4.8-sw.zip",
-            repo = "Vauzi-17/710", compatible642L = true),
-        DriverRelease("Turnip-710-720-722-v4.8-unified.zip", "Turnip 710 v4.8 Unified", "710 720 & 722 v4.8-unified",
-            DriverNote.GPU_6XX_7XX_8XX, TURNIP_710_48 + "Turnip-710-720-722-v4.8-unified.zip",
+        // El orden de esta lista ES el orden de preferencia del automático
+        // entre los drivers genéricos (AutoDriver.releaseFor toma el
+        // primero que cubre la generación): primero el probado en la
+        // Adreno 642L de Edward (Turnip 710 v4.6, Mesa 27, FighterZ y
+        // Wonder corriendo con él), después su familia, y al final los
+        // sin probar en esa GPU. Poner primero un genérico sin probar lo
+        // convierte en el automático de todos los juegos: pasó con el
+        // Turnip v26.0.0 R8 de KIMCHI (librería vulkan.ad07xx.so, meta
+        // «Compiled from Source + unsupported gpu hacks»), que el
+        // automático descargó para FighterZ en la 642L y lo cerró con
+        // señal 11; por eso tampoco lleva compatible642L: su propio
+        // paquete dice que es para otra generación con trucos, no que
+        // soporte la 642L. Sigue en el catálogo para elegirlo a mano.
+        // Vauzi-17/710: la familia probada en la 642L, v4.6 primero.
+        DriverRelease("Turnip-710-720-722-v4.6.zip", "Turnip 710 v4.6", "710 720 & 722 v4.6",
+            DriverNote.GPU_6XX_7XX_8XX, TURNIP_710 + "Turnip-710-720-722-v4.6.zip",
             repo = "Vauzi-17/710", compatible642L = true),
         DriverRelease("Turnip-710-720-722-v4.7.zip", "Turnip 710 v4.7", "710 720 & 722 v4.7",
             DriverNote.GPU_6XX_7XX_8XX, TURNIP_710_47 + "Turnip-710-720-722-v4.7.zip",
             repo = "Vauzi-17/710", compatible642L = true),
-        DriverRelease("Turnip_Gen8_V39.zip", "Turnip Gen8 V39", "Turnip Gen8 V39",
-            DriverNote.GPU_8XX, BASE + "Turnip_Gen8_V39.zip",
-            repo = "StevenMXZ/Adreno-Tools-Drivers"),
+        DriverRelease("Turnip-710-720-722-v4.8.zip", "Turnip 710 v4.8", "710 720 & 722 v4.8",
+            DriverNote.GPU_6XX_7XX_8XX, TURNIP_710_48 + "Turnip-710-720-722-v4.8.zip",
+            repo = "Vauzi-17/710", compatible642L = true),
+        DriverRelease("Turnip-710-720-722-v4.8-unified.zip", "Turnip 710 v4.8 Unified", "710 720 & 722 v4.8-unified",
+            DriverNote.GPU_6XX_7XX_8XX, TURNIP_710_48 + "Turnip-710-720-722-v4.8-unified.zip",
+            repo = "Vauzi-17/710", compatible642L = true),
+        // StevenMXZ/Adreno-Tools-Drivers: Turnip v27.0.0 R4 unificado 6xx/7xx/8xx.
+        DriverRelease("Turnip_v27.0.0-R4-Unified.zip", "Turnip 27.0.0 R4 Unified", "Turnip v27.0.0 Uni",
+            DriverNote.GPU_6XX_7XX_8XX, STEVEN_R4 + "Turnip_v27.0.0-R4-Unified.zip",
+            repo = "StevenMXZ/Adreno-Tools-Drivers", compatible642L = true),
+        // K11MCH1/AdrenoToolsDrivers: Turnip v26.0.0 R8 (ad07xx, ver arriba).
+        DriverRelease("Turnip_v26.0.0_R8.zip", "Turnip v26.0.0 R8 (KIMCHI)", "Mesa Turnip driver v26.0.0 - R8",
+            DriverNote.GPU_6XX_7XX_8XX, KIMCHI + "Turnip_v26.0.0_R8.zip",
+            repo = "K11MCH1/AdrenoToolsDrivers"),
+        DriverRelease("Turnip_v26.0.0_R8_Gmem.zip", "Turnip v26.0.0 R8 Gmem (KIMCHI)", "Mesa Turnip driver v26.0.0 - R8 GMEM",
+            DriverNote.GPU_6XX_7XX_8XX, KIMCHI + "Turnip_v26.0.0_R8_Gmem.zip",
+            repo = "K11MCH1/AdrenoToolsDrivers"),
+        DriverRelease("Turnip_v26.0.0_R8_Sysmem.zip", "Turnip v26.0.0 R8 Sysmem (KIMCHI)", "Mesa Turnip driver v26.0.0 - R8 SYSMEM",
+            DriverNote.GPU_6XX_7XX_8XX, KIMCHI + "Turnip_v26.0.0_R8_Sysmem.zip",
+            repo = "K11MCH1/AdrenoToolsDrivers"),
+        // Los afinados para emulador de Switch (Gen7 los prefiere) y el resto.
+        DriverRelease("Turnip-710-720-722-v4.8-sw.zip", "Turnip 710 v4.8 (Switch)", "710 720 & 722 v4.8-sw",
+            DriverNote.GPU_7XX_8XX_SWITCH, TURNIP_710_48 + "Turnip-710-720-722-v4.8-sw.zip",
+            repo = "Vauzi-17/710", compatible642L = true),
         DriverRelease("Turnip-710-720-722-v4.6-sw.zip", "Turnip 710 v4.6 (Switch)", "710 720 & 722 v4.6-sw",
             DriverNote.GPU_7XX_8XX_SWITCH, TURNIP_710 + "Turnip-710-720-722-v4.6-sw.zip",
             repo = "Vauzi-17/710", compatible642L = true),
-        DriverRelease("Turnip-710-720-722-v4.6.zip", "Turnip 710 v4.6", "710 720 & 722 v4.6",
-            DriverNote.GPU_6XX_7XX_8XX, TURNIP_710 + "Turnip-710-720-722-v4.6.zip",
-            repo = "Vauzi-17/710", compatible642L = true),
+        DriverRelease("Turnip_v27.0.0-R4.zip", "Turnip 27.0.0 R4", "Turnip v27.0.0-R4",
+            DriverNote.GPU_7XX, STEVEN_R4 + "Turnip_v27.0.0-R4.zip",
+            repo = "StevenMXZ/Adreno-Tools-Drivers"),
+        DriverRelease("Turnip_Gen8_V39.zip", "Turnip Gen8 V39", "Turnip Gen8 V39",
+            DriverNote.GPU_8XX, BASE + "Turnip_Gen8_V39.zip",
+            repo = "StevenMXZ/Adreno-Tools-Drivers"),
         DriverRelease("Turnip_v27.0.0-R2.zip", "Turnip 27.0.0-R2", "Turnip 27.0.0-R2",
             DriverNote.GPU_7XX, BASE + "Turnip_v27.0.0-R2.zip",
             repo = "StevenMXZ/Adreno-Tools-Drivers"),

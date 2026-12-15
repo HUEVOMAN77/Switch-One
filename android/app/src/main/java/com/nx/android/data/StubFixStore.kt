@@ -1,6 +1,7 @@
 package com.nx.android.data
 
 import android.content.Context
+import com.nx.android.data.drivers.DriverFallbackStore
 import com.nx.android.data.playback.PackEnvStore
 import com.nx.android.domain.DrsPolicy
 import com.nx.android.domain.RunSummary
@@ -137,10 +138,29 @@ object StubFixStore {
     /** La fila actual la puso el driver universal, no una elección de este juego. */
     fun manualDriverIsGlobal(pack: File): Boolean = PackEnvStore.driverGlobalApplied(pack)
 
-    /** Fija el driver de este juego (null = automático, "" = sistema, ruta = ese driver). */
+    /** La fila actual la puso el automático, no una elección de este juego. */
+    fun manualDriverIsAuto(pack: File): Boolean = PackEnvStore.driverAutoApplied(pack)
+
+    /**
+     * El motivo guardado del último respaldo de driver de este juego
+     * (DriverFallback), en español, o vacío si nunca falló uno.
+     */
+    fun driverFallbackReason(pack: File): String =
+        runCatching { DriverFallbackStore.readRecord(pack).reason }.getOrDefault("")
+
+    /**
+     * Fija el driver de este juego (null = automático, "" = sistema, ruta =
+     * ese driver). Elegir a mano un driver que ya había cerrado este juego
+     * lo saca de los fallados: es una decisión explícita de probarlo otra
+     * vez, con el respaldo detrás. Elegir automático o sistema no borra
+     * los fallados: el automático sigue sin reelegir solo el que falló.
+     */
     fun setManualDriver(pack: File, driver: String?) {
         val lang = PackEnvStore.current(pack).first
         PackEnvStore.set(pack, lang, driver)
+        if (!driver.isNullOrBlank()) {
+            runCatching { DriverFallbackStore.clearFailed(pack, driver) }
+        }
     }
 
     /**

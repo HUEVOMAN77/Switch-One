@@ -28,8 +28,24 @@ package com.nx.android.domain.drivers
  *    incluido: un driver de otra generación es peor que el del sistema.
  * 4. Se elige el Turnip que corresponde a la generación: el incluido solo
  *    sirve en Gen8; en una Adreno 642L (Gen6) el del catálogo es el
- *    Turnip 710 v4.6. Si el que corresponde no está instalado, se descarga
- *    con el flujo que ya existe (DriverCatalog.download).
+ *    Turnip 710 v4.6, el probado en ese teléfono. El orden del catálogo es
+ *    el orden de preferencia entre los genéricos: poner primero uno sin
+ *    probar en la generación lo convierte en el automático (pasó con el
+ *    Turnip v26.0.0 R8 de KIMCHI, librería vulkan.ad07xx.so con «unsupported
+ *    gpu hacks», que cerró FighterZ en la 642L). Si el que corresponde no
+ *    está instalado, se descarga con el flujo que ya existe
+ *    (DriverCatalog.download).
+ * 5. La fila que la propia app escribió al aplicar el automático lleva
+ *    marcador (NX2A_DRIVER_AUTO_APPLIED, como el del universal): no es
+ *    elección del jugador, así que cada arranque se vuelve a decidir y un
+ *    cambio de catálogo o de respaldo se refleja sin repreparar. Sin el
+ *    marcador, la fila escrita por el automático se leía como manual para
+ *    siempre («sin selección automática: Manual» tras el crash del R8) y
+ *    el driver que cerraba el juego quedaba fijo en bucle.
+ * 6. Un driver que ya cerró este juego al arrancar (DriverFallback) no se
+ *    vuelve a elegir solo: ni instalado ni descargando el mismo release.
+ *    El juego queda con el del sistema hasta que el jugador elija a mano
+ *    u otro automático seguro.
  */
 object AutoDriver {
 
@@ -73,9 +89,14 @@ object AutoDriver {
      * luego el genérico. El de OneUI nunca se elige solo: es para una capa
      * concreta de Samsung y elegirlo sin saber la capa sería adivinar.
      */
-    fun releaseFor(generation: Int, catalog: List<DriverRelease>): DriverRelease? {
+    fun releaseFor(
+        generation: Int,
+        catalog: List<DriverRelease>,
+        excluded: Set<DriverRelease> = emptySet(),
+    ): DriverRelease? {
         val covering = catalog.filter {
-            generation in generationsOf(it.note) && it.note != DriverNote.GPU_7XX_ONE_UI
+            it !in excluded &&
+                generation in generationsOf(it.note) && it.note != DriverNote.GPU_7XX_ONE_UI
         }
         if (generation == 7) {
             covering.firstOrNull { it.note == DriverNote.GPU_7XX_8XX_SWITCH }?.let { return it }
@@ -100,17 +121,29 @@ object AutoDriver {
         installed: List<Installed>,
         adrenoGeneration: Int,
         catalog: List<DriverRelease>,
+        autoApplied: Boolean = false,
+        failedPaths: Set<String> = emptySet(),
     ): Decision {
         if (marker != null && marker != "turnip") return Decision.NoRule
         val shipped = installed.firstOrNull { it.shipped }
         val defaultRow = manualRow != null && shippedPath != null && manualRow == shippedPath &&
             adrenoGeneration in 1..7
-        if (manualRow != null && !defaultRow) return Decision.Manual
+        // La fila del propio automático no es elección del jugador: se
+        // vuelve a decidir en cada arranque (regla 5).
+        if (manualRow != null && !defaultRow && !autoApplied) return Decision.Manual
         if (adrenoGeneration <= 0) return Decision.UnknownGpu
-        val release = releaseFor(adrenoGeneration, catalog)
+        // Los releases cuyo driver instalado ya cerró este juego quedan
+        // fuera, para no descargar de nuevo el mismo que falló (regla 6).
+        val failedReleases = catalog.filter { release ->
+            installed.any { it.libraryPath in failedPaths && isRelease(it, release) }
+        }.toSet()
+        val release = releaseFor(adrenoGeneration, catalog, failedReleases)
             ?: return Decision.NoRelease(adrenoGeneration)
-        val ready = installed.firstOrNull { isRelease(it, release) }
-            ?: shipped?.takeIf { adrenoGeneration == 8 }
+        val ready = installed.firstOrNull {
+            it.libraryPath !in failedPaths && isRelease(it, release)
+        } ?: shipped?.takeIf {
+            adrenoGeneration == 8 && it.libraryPath !in failedPaths
+        }
         if (ready != null) {
             return Decision.UseInstalled(
                 ready,
@@ -149,9 +182,13 @@ object AutoDriver {
         adrenoGeneration: Int,
         globalRow: String?,
         globalApplied: Boolean,
+        autoApplied: Boolean = false,
     ): Boolean {
         if (globalRow == null) return false
         if (globalApplied) return true
+        // La fila del automático no bloquea al universal: el universal
+        // gana sobre el automático, y esa fila la escribió el automático.
+        if (autoApplied) return true
         if (manualRow == null) return true
         val defaultRow = shippedPath != null && manualRow == shippedPath &&
             adrenoGeneration in 1..7

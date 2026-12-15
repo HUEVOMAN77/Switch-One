@@ -4397,23 +4397,29 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
     var installed by remember(entry.titleId) { mutableStateOf<List<Driver>>(emptyList()) }
     var row by remember(entry.titleId) { mutableStateOf<String?>(null) }
     var rowIsGlobal by remember(entry.titleId) { mutableStateOf(false) }
+    var rowIsAuto by remember(entry.titleId) { mutableStateOf(false) }
+    var fallbackReason by remember(entry.titleId) { mutableStateOf("") }
     var loaded by remember(entry.titleId) { mutableStateOf(false) }
     var busy by remember(entry.titleId) { mutableStateOf(false) }
 
     fun refresh() {
         scope.launch {
-            val drivers = withContext(Dispatchers.IO) {
+            installed = withContext(Dispatchers.IO) {
                 runCatching { Drivers.ensureShipped(context) }
-                val list = runCatching { Drivers.list(context) }.getOrDefault(emptyList())
-                Triple(
-                    list,
-                    runCatching { StubFixStore.manualDriver(pack) }.getOrNull(),
-                    runCatching { StubFixStore.manualDriverIsGlobal(pack) }.getOrDefault(false),
-                )
+                runCatching { Drivers.list(context) }.getOrDefault(emptyList())
             }
-            installed = drivers.first
-            row = drivers.second
-            rowIsGlobal = drivers.third
+            row = withContext(Dispatchers.IO) {
+                runCatching { StubFixStore.manualDriver(pack) }.getOrNull()
+            }
+            rowIsGlobal = withContext(Dispatchers.IO) {
+                runCatching { StubFixStore.manualDriverIsGlobal(pack) }.getOrDefault(false)
+            }
+            rowIsAuto = withContext(Dispatchers.IO) {
+                runCatching { StubFixStore.manualDriverIsAuto(pack) }.getOrDefault(false)
+            }
+            fallbackReason = withContext(Dispatchers.IO) {
+                runCatching { StubFixStore.driverFallbackReason(pack) }.getOrDefault("")
+            }
             loaded = true
         }
     }
@@ -4430,6 +4436,7 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
             if (ok) {
                 row = driver
                 rowIsGlobal = false
+                rowIsAuto = false
                 onToast("Driver de este juego: $label. Se aplica al próximo arranque")
             } else onToast("No pude guardar el driver de este juego")
         }
@@ -4498,7 +4505,11 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
         else -> installed.firstOrNull { it.library.absolutePath == currentRow }?.label
             ?: File(currentRow).parentFile?.name ?: "manual"
     }
-    val currentLabel = if (rowIsGlobal) "$baseLabel (universal de Configuración)" else baseLabel
+    val currentLabel = when {
+        rowIsGlobal -> "$baseLabel (universal de Configuración)"
+        rowIsAuto -> "$baseLabel (automático)"
+        else -> baseLabel
+    }
     Text("Driver de este juego", color = KyvWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
     Text(
@@ -4508,13 +4519,20 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
             "y de StevenMXZ/Vauzi-17; se instalan y quedan elegidos solos.",
         color = KyvMuted, fontSize = 12.5.sp,
     )
+    if (fallbackReason.isNotBlank()) {
+        Spacer(Modifier.height(10.dp))
+        Text(fallbackReason, color = KyvMuted, fontSize = 12.5.sp)
+    }
     Spacer(Modifier.height(10.dp))
-    KyvrenChip("Automático", loaded && row == null) { choose(null, "Automático") }
+    KyvrenChip("Automático", loaded && (row == null || rowIsAuto)) { choose(null, "Automático") }
     Spacer(Modifier.height(8.dp))
-    KyvrenChip("Sistema", loaded && !rowIsGlobal && row == "") { choose("", "Sistema") }
+    KyvrenChip("Sistema", loaded && !rowIsGlobal && !rowIsAuto && row == "") { choose("", "Sistema") }
     installed.forEach { driver ->
         Spacer(Modifier.height(8.dp))
-        KyvrenChip(driver.label, !rowIsGlobal && row == driver.library.absolutePath) {
+        KyvrenChip(
+            driver.label,
+            !rowIsGlobal && !rowIsAuto && row == driver.library.absolutePath,
+        ) {
             choose(driver.library.absolutePath, driver.label)
         }
     }

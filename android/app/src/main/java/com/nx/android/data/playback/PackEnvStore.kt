@@ -121,6 +121,28 @@ internal object PackEnvStore {
         set(pack, current(pack).first, driver, mtReplay(pack), menuButton(pack),
             movieFast(pack), externalDisplay(pack), globalMarker = true)
 
+    /**
+     * La fila DM_VK_DRIVER la escribió la app al aplicar el driver
+     * automático (NX2A_DRIVER_AUTO_APPLIED=1, mismo namespace de la app):
+     * no es elección del jugador, así que el próximo arranque vuelve a
+     * decidir (AutoDriver) y la pantalla lo muestra como automático, no
+     * como manual. Sin este marcador, la fila del automático se leía como
+     * manual para siempre y un driver que cerraba el juego quedaba fijo.
+     * Cualquier escritura manual o universal la quita.
+     */
+    fun driverAutoApplied(pack: File): Boolean {
+        for (l in lines(pack)) {
+            val (k, v) = splitRow(l)
+            if (k == "NX2A_DRIVER_AUTO_APPLIED") return v.trim() == "1"
+        }
+        return false
+    }
+
+    /** Escribe el driver automático en este paquete, con su marcador. */
+    fun setAutoDriver(pack: File, driver: String) =
+        set(pack, current(pack).first, driver, mtReplay(pack), menuButton(pack),
+            movieFast(pack), externalDisplay(pack), autoMarker = true)
+
     fun externalDisplay(pack: File): Boolean {
         for (l in lines(pack)) {
             val (k, v) = splitRow(l)
@@ -161,8 +183,8 @@ internal object PackEnvStore {
      */
     fun set(pack: File, lang: String?, driver: String?, replay: EnvSwitchChoice,
             menuButton: EnvSwitchChoice, movieFast: EnvSwitchChoice, external: Boolean,
-            globalMarker: Boolean = false) {
-        val owned = setOf("DM_LANG", "DM_VK_DRIVER", "DM_VK_MT_REPLAY", "DM_MENU_BUTTON", "DM_MOVIE_FAST", "NX2A_EXTERNAL_DISPLAY", "NX2A_DRIVER_GLOBAL")
+            globalMarker: Boolean = false, autoMarker: Boolean = false) {
+        val owned = setOf("DM_LANG", "DM_VK_DRIVER", "DM_VK_MT_REPLAY", "DM_MENU_BUTTON", "DM_MOVIE_FAST", "NX2A_EXTERNAL_DISPLAY", "NX2A_DRIVER_GLOBAL", "NX2A_DRIVER_AUTO_APPLIED")
         val rest = lines(pack).filter { l -> splitRow(l).first !in owned }.toMutableList()
         lang?.let { rest.add("DM_LANG=$it") }
         driver?.let { rest.add("DM_VK_DRIVER=$it") }
@@ -177,6 +199,7 @@ internal object PackEnvStore {
         }
         if (external) rest.add("NX2A_EXTERNAL_DISPLAY=1")
         if (globalMarker) rest.add("NX2A_DRIVER_GLOBAL=1")
+        if (autoMarker) rest.add("NX2A_DRIVER_AUTO_APPLIED=1")
         val env = File(pack, "env.txt")
         val tmp = File(pack, "env.txt.new")
         tmp.writeText((rest + "").joinToString("\n"), Charsets.UTF_8)   // trailing newline, as the porter wrote it

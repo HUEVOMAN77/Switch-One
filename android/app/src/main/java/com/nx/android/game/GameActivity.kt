@@ -99,6 +99,7 @@ import com.nx.android.data.RuntimeStorage
 import com.nx.android.data.RuntimeLibraries
 import com.nx.android.data.GlRendererProbe
 import com.nx.android.data.drivers.DriverCatalog
+import com.nx.android.data.drivers.DriverFallbackStore
 import com.nx.android.data.drivers.Drivers
 import com.nx.android.data.hasGyroscope
 import com.nx.android.data.library.LibraryFileScanner
@@ -108,6 +109,7 @@ import com.nx.android.domain.GpuFamily
 import com.nx.android.domain.KnownLaunchWarning
 import com.nx.android.domain.RuntimeBuildMarker
 import com.nx.android.domain.drivers.AutoDriver
+import com.nx.android.domain.drivers.DriverFallback
 import com.nx.android.domain.AudioSessionEventKind
 import com.nx.android.game.GameActivity.Companion.prepareScope
 import com.nx.android.game.overlay.audioOutputDevices
@@ -1094,6 +1096,13 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             // A6: el controlador por defecto se escribe ANTES de arrancar el host (el host lee
             // env.txt al arrancar: escrito después, no vale para este arranque).
             applyDefaultDriver(File(pack))
+            // Respaldo de driver: queda el intento (qué driver entra y de
+            // dónde salió) antes de arrancar el host. Si el juego presenta
+            // imagen y sigue vivo, la vigilancia lo borra (driver probado);
+            // si cierra al arrancar, el respaldo deja este juego con el
+            // driver del sistema en vez de repetir el crash en bucle.
+            runCatching { writeDriverAttempt(File(pack)) }
+                .onFailure { AppLog.line("[RED] [driver-fallback] no pude guardar el intento: ${it.message}") }
             if (!Native.start(pack, filesDir.path, titleId, resources.displayMetrics.densityDpi, env, this)) {
                 // L1: Native.start dijo que no, y eso NO es «salir por las buenas»: antes se
                 // mataba el proceso en silencio (endProcess) y ni el diálogo de fallo ni la
@@ -1103,6 +1112,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 // la pide desde dentro, no este camino.)
                 preparePhase = PreparePhase.FAILED
                 prepareReason = locale.str(R.string.runtime_update_failed)
+                // Arranque fallido con un driver sin probar: mismo respaldo
+                // que un crash, el próximo arranque entra con el del sistema.
+                runCatching { applyDriverFallback(File(pack), 0) }.getOrNull()?.let {
+                    prepareReason = "$prepareReason\n\n$it"
+                }
                 AppLog.line("[RED] Native.start returned false for ${packTitleId.orEmpty()}")
                 Gamespec.appendEvent(
                     paths.nxHome,
@@ -1119,6 +1133,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             // decir nada en el hilo principal. Es un fallo de arranque visible.
             preparePhase = PreparePhase.FAILED
             prepareReason = t.message.orEmpty().ifBlank { t.javaClass.simpleName }
+            // Si el intento ya estaba escrito, el que falló fue el arranque
+            // del host con ese driver: mismo respaldo que un crash. Sin
+            // intento (falló la preparación previa) no se toca el driver.
+            runCatching { applyDriverFallback(File(pack), 0) }.getOrNull()?.let {
+                prepareReason = "$prepareReason\n\n$it"
+            }
             AppLog.line("[RED] launch preparation failed for ${packTitleId.orEmpty()}: ${t.message}")
             Gamespec.appendEvent(
                 paths.nxHome,
@@ -1156,6 +1176,13 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             // el principio, sin saltar un crash rápido.
             var offset = -1L   // -1: primera lectura, desde la cola
             var tail = ""
+            // Respaldo de driver: el intento se retira cuando el juego ya
+            // presenta imagen y sigue vivo 30 s (driver probado en este
+            // juego); un crash antes de eso deja el juego con el driver
+            // del sistema (applyDriverFallback).
+            val watchStartedAt = System.currentTimeMillis()
+            var sawPresent = false
+            var attemptCleared = false
             while (hostRunning && crashReason.isBlank()) {
                 kotlinx.coroutines.delay(500)
                 val len = runCatching { log.length() }.getOrDefault(0L)
@@ -1175,13 +1202,34 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 offset += readBytes
                 val text = tail + chunk
                 tail = text.takeLast(160)
+                if (!sawPresent && text.contains("present path")) sawPresent = true
+                if (!attemptCleared && sawPresent &&
+                    System.currentTimeMillis() - watchStartedAt >= 30_000L
+                ) {
+                    attemptCleared = true
+                    runCatching {
+                        if (DriverFallbackStore.readAttempt(pack) != null) {
+                            DriverFallbackStore.clearAttempt(pack)
+                            AppLog.line("[driver-fallback] el driver presentó imagen y sigue vivo: probado en este juego, respaldo retirado")
+                        }
+                    }
+                }
                 val crash = CrashWatch.find(text) ?: continue
                 val warning = runCatching {
                     val ported = LibraryFileScanner.portFromPack(pack)
                     KnownLaunchWarning.forGame(
                         ported?.titleId ?: packTitleId, ported?.display)
                 }.getOrNull()
-                val reason = CrashWatch.reason(crash, warning)
+                // Crash con el intento todavía presente: el driver no
+                // llegó a probarse, así que el juego queda ya con el del
+                // sistema y el motivo se suma a esta pantalla. Si el
+                // intento ya se había retirado (driver probado jugando),
+                // la elección del jugador no se toca.
+                val fallbackReason = runCatching {
+                    applyDriverFallback(pack, crash.signal)
+                }.getOrNull()
+                val reason = CrashWatch.reason(crash, warning) +
+                    (fallbackReason?.let { "\n\n$it" } ?: "")
                 AppLog.line("[crash] ${crash.line}")
                 withContext(Dispatchers.Main) {
                     prepareReason = reason
@@ -1331,6 +1379,91 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     /**
+     * Respaldo de driver (DriverFallback): deja el intento de este arranque
+     * — qué driver entra, su etiqueta y de dónde salió la elección — antes
+     * de arrancar el host. Con el driver del sistema no hay intento que
+     * guardar (no hay a dónde volver) y se limpia cualquier resto.
+     */
+    private fun writeDriverAttempt(pack: File) {
+        val row = PackEnvStore.current(pack).second
+        if (row.isNullOrBlank()) {
+            DriverFallbackStore.clearAttempt(pack)
+            return
+        }
+        val source = when {
+            PackEnvStore.driverGlobalApplied(pack) -> DriverFallback.Source.GLOBAL
+            PackEnvStore.driverAutoApplied(pack) -> DriverFallback.Source.AUTO
+            else -> DriverFallback.Source.MANUAL
+        }
+        val label = runCatching { Drivers.list(this) }.getOrDefault(emptyList())
+            .firstOrNull { it.library.absolutePath == row }?.label
+            ?: File(row).parentFile?.name ?: row
+        DriverFallbackStore.writeAttempt(
+            pack, DriverFallback.Attempt(row, label, source),
+        )
+        AppLog.line("[driver-fallback] intento con $label ($source): si cierra al arrancar, este juego queda con el del sistema")
+    }
+
+    /**
+     * Aplica el respaldo tras un crash o un arranque fallido con el intento
+     * todavía presente: registra el driver como fallado en este juego (el
+     * automático no lo reelige solo), deja la fila en el driver del sistema
+     * y devuelve el motivo en español. Sin intento (driver ya probado
+     * jugando, o el del sistema) no toca nada y devuelve null. Si el
+     * jugador ya cambió la fila a mano después del crash, su elección nueva
+     * se respeta: solo se registra el fallo del driver anterior.
+     */
+    private fun applyDriverFallback(pack: File, signal: Int): String? {
+        val attempt = DriverFallbackStore.readAttempt(pack) ?: return null
+        if (!DriverFallback.shouldFallback(attempt, signal)) {
+            DriverFallbackStore.clearAttempt(pack)
+            return null
+        }
+        val record = DriverFallbackStore.recordFailure(pack, attempt, signal)
+        if (PackEnvStore.current(pack).second == attempt.driverPath) {
+            PackEnvStore.set(pack, PackEnvStore.current(pack).first, "")
+        }
+        DriverFallbackStore.clearAttempt(pack)
+        AppLog.line("[driver-fallback] ${record.reason}")
+        return record.reason
+    }
+
+    /**
+     * La recuperación al abrir el juego: si quedó un intento de la corrida
+     * anterior junto a su línea CRASH en log.txt (el proceso murió antes de
+     * que la vigilancia pudiera reaccionar), el respaldo se aplica ahora,
+     * antes de elegir driver, y este arranque ya entra seguro. Un intento
+     * sin CRASH (salida normal, la app cerrada por el sistema) no culpa a
+     * nadie: se borra y todo sigue como estaba. El host todavía no rotó el
+     * log (rota al arrancar), así que log.txt es el de la corrida anterior.
+     */
+    private suspend fun recoverDriverFallback(pack: File) {
+        val attempt = DriverFallbackStore.readAttempt(pack) ?: return
+        val log = File(pack, GameLog.FILE)
+        val tail = runCatching {
+            if (!log.isFile) "" else java.io.RandomAccessFile(log, "r").use { raf ->
+                val from = maxOf(0L, raf.length() - 512L * 1024)
+                raf.seek(from)
+                val buf = ByteArray((raf.length() - from).toInt())
+                raf.readFully(buf)
+                String(buf, Charsets.UTF_8)
+            }
+        }.getOrDefault("")
+        val crash = CrashWatch.find(tail)
+        if (crash == null) {
+            DriverFallbackStore.clearAttempt(pack)
+            AppLog.line("[driver-fallback] intento anterior sin crash (${attempt.label}): se retira sin culpar al driver")
+            return
+        }
+        val reason = applyDriverFallback(pack, crash.signal) ?: return
+        withContext(Dispatchers.Main) {
+            prepareStep = "El driver ${attempt.label} cerró este juego al arrancar; " +
+                "entro con el driver del sistema."
+        }
+        AppLog.line("[driver-fallback] recuperado al abrir: $reason")
+    }
+
+    /**
      * Auto-driver (Sistema Dual Fase 1): con pedido de regla en el pack
      * (NX2A_DRIVER_AUTO=turnip, porter/driver_rules.tsv) o sin él, si el
      * teléfono es Adreno KYVREN selecciona solo el Turnip de su generación,
@@ -1341,6 +1474,14 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
      * con el driver que ya tenía.
      */
     private suspend fun applyAutoDriver(pack: File) {
+        // Primero el respaldo: si la corrida anterior cerró al arrancar con
+        // un driver sin probar y el proceso murió antes de reaccionar, este
+        // arranque ya entra con el del sistema (recoverDriverFallback).
+        try {
+            recoverDriverFallback(pack)
+        } catch (t: Throwable) {
+            AppLog.line("[RED] [driver-fallback] recuperación falló: ${t.message}")
+        }
         runCatching {
             // Sin marcador también se decide: el default es el Turnip de
             // la generación (AutoDriver), no el Gen8 incluido. Antes este
@@ -1361,10 +1502,19 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             // confundirse con una elección de este juego.
             val manualRow = PackEnvStore.current(pack).second
             val globalApplied = PackEnvStore.driverGlobalApplied(pack)
+            val autoApplied = PackEnvStore.driverAutoApplied(pack)
+            val failedPaths = DriverFallbackStore.readRecord(pack).failedPaths
             val globalRow = PrefsStore(this).globalDriver()
-            if (AutoDriver.globalApplies(
+            // El universal que ya cerró este juego al arrancar no se vuelve
+            // a aplicar aquí solo: manda el automático seguro (que también
+            // evita los fallados) o el del sistema que dejó el respaldo.
+            val globalFailed = !globalRow.isNullOrBlank() && globalRow in failedPaths
+            if (globalFailed) {
+                AppLog.line("[driver-fallback] el driver universal ya cerró este juego al arrancar: no lo reaplico aquí")
+            }
+            if (!globalFailed && AutoDriver.globalApplies(
                     manualRow, shipped?.library?.absolutePath, generation,
-                    globalRow, globalApplied,
+                    globalRow, globalApplied, autoApplied,
                 )
             ) {
                 PackEnvStore.setGlobalDriver(pack, globalRow!!)
@@ -1392,10 +1542,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 },
                 adrenoGeneration = generation,
                 catalog = DriverCatalog.RELEASES,
+                autoApplied = autoApplied,
+                failedPaths = failedPaths,
             )
             when (decision) {
                 is AutoDriver.Decision.UseInstalled -> {
-                    PackEnvStore.set(pack, PackEnvStore.current(pack).first, decision.driver.libraryPath)
+                    PackEnvStore.setAutoDriver(pack, decision.driver.libraryPath)
                     withContext(Dispatchers.Main) { prepareStep = decision.notice }
                     AppLog.line("[auto-driver] ${decision.notice}")
                 }
@@ -1404,7 +1556,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                     AppLog.line("[auto-driver] ${decision.notice}")
                     val downloaded = DriverCatalog.download(this, decision.release) { }
                     downloaded.onSuccess { driver ->
-                        PackEnvStore.set(pack, PackEnvStore.current(pack).first, driver.library.absolutePath)
+                        PackEnvStore.setAutoDriver(pack, driver.library.absolutePath)
                         AppLog.line("[auto-driver] ${driver.label} instalado y seleccionado")
                     }
                     downloaded.exceptionOrNull()?.let {

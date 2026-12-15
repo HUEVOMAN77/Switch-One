@@ -364,13 +364,15 @@ static void cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescrip
 // The set a stage's last draw got, and what it was built from. Between two draws most stages change no texture, sampler, image or storage buffer, only
 // the offsets of their constant buffers, which go to the bind (dynamic uniform buffers). Then nothing is collected or hashed: the constant buffers alone are
 // looked at again, and their buffer and range must be the same (the offset too for one that is not dynamic). It holds within one submission (the sets and
-// the driver segments' copies are its own) while the stage's shader and bindings (g_bind_gen, g_ubo_gen; only real changes count), the texture IDs (g_tex_gen),
+// the driver segments' copies are its own) while the stage's shader, the slots that shader actually reads (set_rel_key; a change to any other slot of
+// the stage does not invalidate it -- UE4 binds far more slots than a FighterZ shader reads, and keying on every slot made the memo miss and the
+// stage recollect for nothing), its uniform buffers (g_ubo_gen; only real changes count), the texture IDs (g_tex_gen),
 // sampler IDs (g_samp_gen), memory pools (vk_pool_gen) and the base instance (the driver segment's c0 + 0x644) are unchanged. Images keep the last_use the
 // first build gave them: the fence it names is the same for the whole submission. Not for compute (its driver segment holds the dispatch size and its storage
 // buffers are marked written), nor for a shader that reads handles or addresses from uniform buffer memory (that memory changes under the same bindings).
 // DM_VK_X_NOSETMEMO=1 (live): always collected. DM_VK_X_SETVERIFY=1 (live): one hit in 64 is collected anyway and compared, [RED] on a difference
 enum { MEMO_CB = 16 };
-typedef struct { vkshader_t *s; uint64_t epoch, bind, ubo, ubd, tex, samp, h, h2, um, im; uint32_t pool, binst, dofs[96]; int ncb; uint8_t ci[MEMO_CB], cpos[MEMO_CB]; VkDescriptorBufferInfo cd[MEMO_CB]; VkDescriptorSet set; } set_memo_t;
+typedef struct { vkshader_t *s; uint64_t epoch, bind, rel, ubo, ubd, tex, samp, h, h2, um, im; uint32_t pool, binst, dofs[96]; int ncb; uint8_t ci[MEMO_CB], cpos[MEMO_CB], tcopy; VkDescriptorBufferInfo cd[MEMO_CB]; VkDescriptorSet set; } set_memo_t;   // rel: set_rel_key of the slots the shader reads; tcopy: its set holds a per-bind texel buffer copy, so it also needs bind unchanged (stage_set)
 static set_memo_t g_smemo_own[3], *g_smemo[3] = {&g_smemo_own[0], &g_smemo_own[1], &g_smemo_own[2]};   // each stage's last set: an entry of g_rmemo (rmemo_entry; its own without the table)
 static uint64_t g_bind_gen[6], g_ubo_gen[6];   // a stage's handles or storage buffers changed (bind_handles_rec, OP_BIND_SSBO), its uniform buffers (OP_BIND_UBO)
 uint64_t g_set_memo, g_set_memo_bad;   // memo hits, and differences the verify mode found
@@ -412,13 +414,47 @@ static int sparse_sbuf_desc(uint64_t a, uint64_t n, VkDescriptorBufferInfo *bi) 
     g_sparse_sbuf[k] = (typeof(g_sparse_sbuf[0])){base, size, g_set_epoch, gen, buf, off};
     *bi = (VkDescriptorBufferInfo){buf, off, size}; return 1;
 }
+// The slots a memo-eligible shader's set is actually built from, hashed in binding order (set_memo_ok has already refused the kinds that read
+// handles or addresses from uniform buffer memory, and the dynamic slot arrays): texture/texel-buffer/image handles, the sampler ID and
+// registration count each sampled binding resolves through (samp_for), storage buffer ranges, and the driver segments -- bank 0 is every
+// storage buffer of the stage (g_ssboh) plus the base instance (checked apart), a c2 bank is every handle slot of the stage (g_c2h), so a
+// shader reading c2 keeps the old all-slots invalidation, as its segment really holds them all. Constant buffers are compared apart
+// (set_memo_get), the support and c1 buffers are the shader's own, and an unknown binding is filled from its declaration alone. Everything
+// else the collection reads is guarded by the generations set_memo_get checks (texture/sampler IDs, pools) and the submission epoch.
+static inline uint64_t rel_mix(uint64_t h, uint64_t v) { h = (h ^ v) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; return h; }
+static uint64_t set_rel_key(int st, const vkshader_t *s) {
+    uint64_t h = 0x84222325cbf29ce4ull ^ (uint64_t)st;
+    for (int i = 0; i < s->nbind; i++) { const dmsv_bind *b = &s->b[i];
+        switch (b->kind) {
+        case RK_TEX: case RK_TBUF:
+            h = rel_mix(h, vk_tex_slot_handle(S.tex[st], S.img[st], (unsigned)b->reg) ^ (uint64_t)(i + 1) << 56);
+            if (b->kind == RK_TEX && b->samp == RS_TEX && b->reg >= 0 && b->reg < 256) h = rel_mix(h, S.tex_sseq[st][b->reg]);
+            else if (b->kind == RK_TEX && b->samp == RS_SLOT && b->samp_arg >= 0 && b->samp_arg < 128)
+                h = rel_mix(h, (S.samp[st][b->samp_arg] >> 20) ^ S.samp_sseq[st][b->samp_arg] * 0xC2B2AE3D27D4EB4Full);
+            break;
+        case RK_IMG: case RK_IMG_TBUF:
+            h = rel_mix(h, (b->reg >= 0 && b->reg < 32 ? S.img[st][b->reg] : 0) ^ (uint64_t)(i + 1) << 56); break;
+        case RK_TEX_C2A: { int cnt = b->count ? b->count : 32;
+            for (int k = 0; k < cnt; k++) h = rel_mix(h, (b->off >= 0 ? c2_handle(st, b->off + 8 * k) : 0) ^ (uint64_t)(i + 1) << 56);
+            if (b->samp == RS_SLOT && b->samp_arg >= 0 && b->samp_arg < 128)
+                h = rel_mix(h, (S.samp[st][b->samp_arg] >> 20) ^ S.samp_sseq[st][b->samp_arg] * 0xC2B2AE3D27D4EB4Full);
+            break; }
+        case RK_SBUF:
+            if (b->reg >= 0 && b->reg < 16) { h = rel_mix(h, S.ssbo[st][b->reg].addr); h = rel_mix(h, S.ssbo[st][b->reg].size); }
+            h = rel_mix(h, nvn_sparse_gen());   // a sparse snapshot's bytes follow the mapping (sparse_sbuf_desc)
+            break;
+        case RK_DRV: h = rel_mix(h, b->reg == 0 ? g_ssboh[st] : g_c2h[st]); break;
+        default: break;
+        } }
+    return h ? h : 1;
+}
 static uint64_t g_verify_n, g_verify_slot_bad, g_verify_bad;   // DM_VK_X_SETVERIFY checks: made, slot descriptors differing, anything differing
 static uint64_t g_verify_dofs[8];   // DM_VK_X_SETVERIFY: dynamic offsets that differ from the memo's, by binding kind (1 constant buffer, 3 driver segment)
-static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs, const VkDescriptorBufferInfo *cbd) {   // cbd: the stage's constant buffer descriptors by binding (stage_set), or NULL
+static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs, const VkDescriptorBufferInfo *cbd, uint64_t rel) {   // cbd: the stage's constant buffer descriptors by binding (stage_set), or NULL; rel: set_rel_key now
     set_memo_t *m = g_smemo[st];
     if (m->s != s) { g_memo_why[1]++; return 0; }
     if (m->epoch != g_set_epoch || m->binst != g_draw_binst) { g_memo_why[5]++; return 0; }
-    if (m->bind != g_bind_gen[st]) { g_memo_why[2]++; return 0; }
+    if (m->rel != rel || (m->tcopy && m->bind != g_bind_gen[st])) { g_memo_why[2]++; return 0; }   // a tcopy set holds one bind's bytes: no comeback after the slots moved away and back
     if (m->tex != g_tex_gen || m->samp != __atomic_load_n(&g_samp_gen, __ATOMIC_ACQUIRE) || m->pool != vk_pool_gen()) { g_memo_why[3]++; return 0; }
     if (m->ubo != g_ubo_gen[st] || m->ubd != g_ubd_gen) {   // the constant buffers again: most draws move only their offsets
         for (int c = 0; c < m->ncb; c++) { VkDescriptorBufferInfo d; if (cbd) d = cbd[m->ci[c]]; else cbuf_desc(st, s, &s->b[m->ci[c]], &d);
@@ -429,14 +465,14 @@ static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs, const VkDescripto
     memcpy(dofs, m->dofs, sizeof *dofs * (size_t)s->ndyn); g_num_um = m->um; g_num_im = m->im;
     g_memo_why[0]++; return 1;
 }
-// Several sets a stage had in this submission, by its bindings' content (g_c2h, g_sseqh, g_ssboh: order-free hashes of every slot of the stage, kept by the
-// binds in O(1)): a stage whose bindings come back to an earlier draw's gets that draw's set without collecting or hashing anything, set_memo_get checking
+// Several sets a stage had in this submission, by the slots each shader reads (set_rel_key, not every slot of the stage): a stage whose relevant
+// bindings come back to an earlier draw's gets that draw's set without collecting anything, set_memo_get checking
 // the rest as for the last set (shader, submission, base instance, tables, constant buffers). The last-set memo alone missed 9,500 stage sets a frame in
 // Sifu's title scene (a binding changed), and 6,200 of the sets they collected were found again in the submission. A hit trusts the 64-bit rmemo_key for the
 // slots: nothing compares them (the entry keeps no copy of them; set_memo_get still compares the constant buffers). DM_VK_X_SETVERIFY collects one hit in 64
 // anyway, with the c2 segment built again rather than found by its hash (drv_shared), and logs [RED] on a difference. A stage that made a per-bind texel
 // buffer copy while it was collected (vk_tbuf_view's fallback) is not kept here: its set holds that bind's bytes (stage_set)
-enum { RMEMO = 2048 };
+enum { RMEMO = 4096 };   // direct-mapped: at 2048 same-frame entries evicted each other a few times a frame in FighterZ's ~160 collects
 typedef struct { uint64_t key; int st; set_memo_t m; } rmemo_t;
 static rmemo_t *g_rmemo; uint64_t g_rmemo_hit, g_rmemo_put;
 // The buffers of the stage's constant buffers go into the key too: Sifu's game scene keeps them in many pools (a VkBuffer each), and one entry per bindings
@@ -453,25 +489,24 @@ static uint64_t cb_sig(const vkshader_t *s, const VkDescriptorBufferInfo *cbd) {
         h = (h ^ (uint64_t)(uintptr_t)d->buffer ^ (d->range << 40)) * 0x9E3779B97F4A7C15ull; h ^= h >> 31; }
     return h;
 }
-static uint64_t rmemo_key(int st, const vkshader_t *s, uint64_t cbs) {
+static uint64_t rmemo_key(int st, const vkshader_t *s, uint64_t cbs, uint64_t rel) {
     uint64_t k = ((uint64_t)(uintptr_t)s + (uint64_t)st) * 0x9E3779B97F4A7C15ull ^ cbs; k ^= k >> 29;
-    k ^= g_c2h[st] * 0xC2B2AE3D27D4EB4Full; k ^= k >> 31; k ^= g_sseqh[st] * 0x165667B19E3779F9ull; k ^= k >> 29; k ^= g_ssboh[st] * 0x85EBCA77C2B2AE63ull;
+    k ^= rel * 0xC2B2AE3D27D4EB4Full; k ^= k >> 31;
     return k ^ (k >> 32);
 }
-static int rmemo_take(int st, vkshader_t *s, uint32_t *dofs, uint64_t cbs, const VkDescriptorBufferInfo *cbd) {
+static int rmemo_take(int st, vkshader_t *s, uint32_t *dofs, uint64_t cbs, const VkDescriptorBufferInfo *cbd, uint64_t rel) {
     if (!g_rmemo) return 0;
-    uint64_t k = rmemo_key(st, s, cbs); rmemo_t *e = &g_rmemo[k % RMEMO];
+    uint64_t k = rmemo_key(st, s, cbs, rel); rmemo_t *e = &g_rmemo[k % RMEMO];
     if (e->key != k || e->st != st || e->m.s != s || e->m.epoch != g_set_epoch) return 0;
-    // the stage's last set from now. Its bindings are taken to be those it was made with (an equal rmemo_key), so the generation is today's: set_memo_get's
-    // binding check then holds by construction, and the hit rests on the key (see above)
-    g_smemo[st] = &e->m; e->m.bind = g_bind_gen[st];
-    return set_memo_get(st, s, dofs, cbd);
+    // the stage's last set from now; set_memo_get re-checks rel (and bind, for a tcopy entry, which stage_set never stores here)
+    g_smemo[st] = &e->m;
+    return set_memo_get(st, s, dofs, cbd, rel);
 }
 // The entry a stage's new set is written into, in place (a ~1.7 KB copy each way took 7% of Sifu's replay thread): another stage's memo left pointing at
 // it only misses, as the entry then names another shader
-static set_memo_t *rmemo_entry(int st, const vkshader_t *s, uint64_t cbs) {
+static set_memo_t *rmemo_entry(int st, const vkshader_t *s, uint64_t cbs, uint64_t rel) {
     if (!g_rmemo && !(g_rmemo = calloc(RMEMO, sizeof *g_rmemo))) return &g_smemo_own[st];
-    uint64_t k = rmemo_key(st, s, cbs); rmemo_t *e = &g_rmemo[k % RMEMO]; e->key = k; e->st = st; g_rmemo_put++;
+    uint64_t k = rmemo_key(st, s, cbs, rel); rmemo_t *e = &g_rmemo[k % RMEMO]; e->key = k; e->st = st; g_rmemo_put++;
     return &e->m;
 }
 // A memo entry's slot descriptors one by one, for the verify mode's [RED] line naming the binding that differs: a side table made on the first verify
@@ -525,9 +560,10 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     // the constant buffer descriptors now, unless the last set holds without looking at them (nothing moved since)
     VkDescriptorBufferInfo cbd[CBD_MAX]; int have_cbd = 0;
     if (memo) { const set_memo_t *m0 = g_smemo[st]; if (!(m0->s == s && m0->ubo == g_ubo_gen[st] && m0->ubd == g_ubd_gen)) { cbd_fill(st, s, cbd); have_cbd = 1; } }
-    int got = memo && set_memo_get(st, s, dofs, have_cbd ? cbd : NULL); uint64_t cbs = 0; int have_cbs = 0;
+    uint64_t rel = memo ? set_rel_key(st, s) : 0;
+    int got = memo && set_memo_get(st, s, dofs, have_cbd ? cbd : NULL, rel); uint64_t cbs = 0; int have_cbs = 0;
     if (!got && memo) { if (!have_cbd) { cbd_fill(st, s, cbd); have_cbd = 1; }
-        cbs = cb_sig(s, cbd); have_cbs = 1; if (rmemo_take(st, s, dofs, cbs, cbd)) { got = 1; g_rmemo_hit++; } }
+        cbs = cb_sig(s, cbd); have_cbs = 1; if (rmemo_take(st, s, dofs, cbs, cbd, rel)) { got = 1; g_rmemo_hit++; } }
     if (got) { static unsigned nv; if (!g_x_setverify || ++nv % 64) { g_set_memo++; return g_smemo[st]->set; }
         verify = 1; memcpy(vd, dofs, sizeof *dofs * (size_t)s->ndyn); vum = g_num_um; vim = g_num_im; }
     uint64_t gtex = g_tex_gen, gsamp = __atomic_load_n(&g_samp_gen, __ATOMIC_ACQUIRE); uint32_t gpool = vk_pool_gen();   // before collecting: a change racing it (game thread) leaves the memo outdated
@@ -733,8 +769,8 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                 snprintf(first, sizeof first, " first: binding %u kind %d reg %d, memo %#x fresh %#x", dp[first_dof].b, (int)b->kind, (int)b->reg, vd[first_dof], dofs[first_dof]); }
             VKLOG("[RED] descriptor set memo: stage %d shader %016llx: a fresh set differs from the memo's (hash %016llx / %016llx, um %#llx / %#llx, im %#llx / %#llx, dynamic offsets %s)%s", st, (unsigned long long)s->key,
                   (unsigned long long)h, (unsigned long long)g_smemo[st]->h, (unsigned long long)g_num_um, (unsigned long long)vum, (unsigned long long)g_num_im, (unsigned long long)vim, dofs_bad ? "differ" : "same", first); } }
-    if (memo) { if (!have_cbs) { if (!have_cbd) { cbd_fill(st, s, cbd); have_cbd = 1; } cbs = cb_sig(s, cbd); } set_memo_t *m = g_smemo[st] = g_tbuf_copies != tc0 ? &g_smemo_own[st] : rmemo_entry(st, s, cbs);   // (set_memo_ok: at most MEMO_CB constant buffers)
-        m->s = s; m->epoch = g_set_epoch; m->bind = g_bind_gen[st]; m->ubo = g_ubo_gen[st]; m->ubd = g_ubd_gen; m->tex = gtex; m->samp = gsamp; m->pool = gpool; m->binst = g_draw_binst;
+    if (memo) { if (!have_cbs) { if (!have_cbd) { cbd_fill(st, s, cbd); have_cbd = 1; } cbs = cb_sig(s, cbd); } set_memo_t *m = g_smemo[st] = g_tbuf_copies != tc0 ? &g_smemo_own[st] : rmemo_entry(st, s, cbs, rel);   // (set_memo_ok: at most MEMO_CB constant buffers)
+        m->s = s; m->epoch = g_set_epoch; m->bind = g_bind_gen[st]; m->rel = rel; m->tcopy = g_tbuf_copies != tc0; m->ubo = g_ubo_gen[st]; m->ubd = g_ubd_gen; m->tex = gtex; m->samp = gsamp; m->pool = gpool; m->binst = g_draw_binst;
         { memo_slots_t *ms = memo_slots(m, g_x_setverify); if (ms) ms->nwh = g_x_setverify ? slot_desc_list(w, nw, ms->wbind, ms->wtype, ms->wh, ms->wa) : 0; }   // (verify only)
         m->h = h; m->h2 = h2; m->um = g_num_um; m->im = g_num_im; m->set = set; memcpy(m->dofs, dofs, sizeof *dofs * (size_t)s->ndyn); m->ncb = ncb; memcpy(m->ci, mci, (size_t)ncb); memcpy(m->cd, mcd, sizeof *mcd * (size_t)ncb);
         for (int c = 0; c < ncb; c++) { m->cpos[c] = 0xff; for (int j = 0; j < nd; j++) if (dp[j].i == mci[c]) m->cpos[c] = (uint8_t)j; } }
