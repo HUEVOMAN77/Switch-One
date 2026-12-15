@@ -8,7 +8,7 @@ on:
       ref:
         description: Commit exacto a compilar
         required: true
-        default: 5d5bcb4629c7a713fb76993adcca2a613942ce6d
+        default: 23bea31efc7fe89ccbd4f781e57b00b80e9668fd
 permissions:
   contents: write
 jobs:
@@ -18,9 +18,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || '5d5bcb4629c7a713fb76993adcca2a613942ce6d' }}
+          ref: ${{ inputs.ref || '23bea31efc7fe89ccbd4f781e57b00b80e9668fd' }}
       - name: Verificar head exacto
-        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref || '5d5bcb4629c7a713fb76993adcca2a613942ce6d' }}"
+        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref || '23bea31efc7fe89ccbd4f781e57b00b80e9668fd' }}"
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
@@ -72,7 +72,7 @@ jobs:
           sha256sum kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip
       - uses: actions/upload-artifact@v7
         with:
-          name: kyvren-5d5bcb46
+          name: kyvren-23bea31e
           path: |
             kyvren-release.apk
             packaging/android-apk/.cache/env-dist/environment-rootfs.pkg
@@ -84,9 +84,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=kyvren-v1.0-beta-5d5bcb46-nube
+          TAG=kyvren-v1.0-beta-23bea31e-nube
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "release ya existe"
           else
-            gh release create "$TAG" kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-rootfs.pkg packaging/android-apk/.cache/env-dist/environment-tool.pkg packaging/android-apk/.cache/env-dist/environment-agent.pkg packaging/android-apk/.cache/profiles/*.zip --repo "${{ github.repository }}" --target 5d5bcb4629c7a713fb76993adcca2a613942ce6d --title "KYVREN 1.0-beta (5d5bcb46 montaje directo)" --notes "Montaje directo desde el archivo original sin doble espacio, con respaldo clasico visible y fallback al contenedor. APK firmado CN=KYVREN; entorno verificado." --latest
+            gh release create "$TAG" kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-rootfs.pkg packaging/android-apk/.cache/env-dist/environment-tool.pkg packaging/android-apk/.cache/env-dist/environment-agent.pkg packaging/android-apk/.cache/profiles/*.zip --repo "${{ github.repository }}" --target 23bea31efc7fe89ccbd4f781e57b00b80e9668fd --title "KYVREN 1.0-beta (23bea31e shaders sin saturar)" --notes "Etapa de shaders acotada: pools secundarios min(2,limite), store max 2 lotes pendientes, puerta de relleno por memoria/calor solo hacia abajo, muerte OOM compartida inmediata (2 muertes: limite 1 y lotes 128), timeout +120s margen pacer, log de etapa con workers/lote/MemAvailable/temp/progreso incluido en el reporte. Lote 256, tope 4 y formatos sin cambio. APK firmado CN=KYVREN; entorno verificado." --latest
           fi
