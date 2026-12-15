@@ -418,6 +418,7 @@ DM_VK_WATCH	str		debug	live	gfx_vk_exec.c	log the next n uses of images at that 
 DM_VK_WINDOW_GAME_RATE	bool	0	profile	live	host/dm_pacing.c	1 = the display rate vote follows the game's rate
 DM_VK_XFB	bool		debug	?	gfx_vk_exec.c	
 DM_VK_XSETCACHE	bool	0	profile	live	gfx_vk_exec.c	1 = descriptor sets and driver segments with identical content are reused across submissions from never-reset pools (capped, fallback to the per-submission path); default 0 = per-submission epoch cache only. KYVREN sets it only for FighterZ
+DM_VK_BAR_NARROW	bool	0	profile	start	gfx_vk_core.c	1 = vk_img_barrier_all with enumerated stage/access masks instead of ALL_COMMANDS/MEMORY_* (same sites, same frequency); default 0 = whole-pipeline barrier. KYVREN sets it only for FighterZ
 DM_VK_X_BC_CPU	bool		debug	start	gfx_vk_core.c	BC textures decoded on the CPU into uncompressed images (`gfx_vk_tex.c` `bc_decode`), as on a driver without `textureCompressionBC`. With `DM_VK_X_FENCES=1` the Y700 stands in for those phones; Wonder's level 1: about 1 more dropped frame in 300, ~100 MiB more memory
 DM_VK_X_COLOR	bool		debug	?	gfx_vk_exec.c	
 DM_VK_X_CUTANY	bool	0	profile	live	gfx_vk_exec.c	1 = command buffers may be cut before any pass (not only passes with a new depth image)

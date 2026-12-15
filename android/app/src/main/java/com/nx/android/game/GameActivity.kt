@@ -1076,7 +1076,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             // <=44, la del main) a los núcleos grandes; el resto queda al
             // scheduler. DM_PIN_GUEST_BIG default 0: ningún otro juego lo
             // prende, y con Modo Turbo apagado el host no pinea nada.
-            fighterzEnv = arrayOf("DM_PIN_GUEST_BIG=1", "DM_VK_XSETCACHE=1", "DM_VK_DIRTY_HOT=1", "DM_VK_PCACHE_PER_DRIVER=1", "DM_VK_PCACHE_PLUS=1", "DM_VK_PCACHE_SHARED_DIR=" + File(filesDir, "shader-cache-shared").path, "DM_VK_SYNC_PIPE_MS=8", "DM_VK_SYNC_PIPE_SPAN_MS=1000", "DM_EMUFLOW=1", "DM_THERMAL_BUDGET=1")
+            fighterzEnv = arrayOf("DM_PIN_GUEST_BIG=1", "DM_VK_XSETCACHE=1", "DM_VK_DIRTY_HOT=1", "DM_VK_PCACHE_PER_DRIVER=1", "DM_VK_PCACHE_PLUS=1", "DM_VK_PCACHE_SHARED_DIR=" + File(filesDir, "shader-cache-shared").path, "DM_VK_SYNC_PIPE_MS=8", "DM_VK_SYNC_PIPE_SPAN_MS=1000", "DM_EMUFLOW=1", "DM_THERMAL_BUDGET=1", "DM_VK_BAR_NARROW=1", "DM_VK_CB_DRAWS=256")
             AppLog.line("[fighterz] handheld forzado (docked=0), pacing fijo 30 (fps_pin=30), hilos críticos a núcleos grandes, descriptor cache persistente, dirty-hot, pipeline cache por driver")
         }
         // Sistema Dual Fase 3: el Modo Turbo de Configuración manda al arrancar:
