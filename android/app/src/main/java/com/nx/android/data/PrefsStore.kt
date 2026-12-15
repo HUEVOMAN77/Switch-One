@@ -123,6 +123,12 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         // juego con xsetcache.off.<title>.
         const val XSETCACHE = "xsetcache.enabled"
         fun xsetcacheOffKey(titleId: String) = "xsetcache.off." + titleId.uppercase()
+        // Rendimiento para todos los juegos: shader cache PLUS por
+        // driver y compartido, dirty-hot, presupuesto de pipelines
+        // sincronos, afinidad a nucleos grandes y presupuesto
+        // termico. Default prendido; vuelta atras por juego.
+        const val PERF_ALL = "perf.all"
+        fun perfAllOffKey(titleId: String) = "perf.off." + titleId.uppercase()
     }
 
     val prefs: SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)

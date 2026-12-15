@@ -3536,6 +3536,32 @@ private fun KyvrenSettings(
             }
         }
 
+        // Rendimiento para todos los juegos: shader cache PLUS,
+        // dirty-hot, presupuesto de pipelines, afinidad y termico.
+        var perfAll by remember {
+            mutableStateOf(prefs.bool(PrefsStore.PERF_ALL, true))
+        }
+        KyvrenSettingCard(
+            icon = Icons.Filled.PlayArrow,
+            title = "Rendimiento para todos los juegos",
+            desc = "Shader cache compartido entre juegos, cero tirones " +
+                "de pipelines, rastreo inteligente, hilos criticos a " +
+                "nucleos grandes y menos calor, misma calidad. Si un " +
+                "juego falla, en su detalle podes apagarlo solo para " +
+                "ese juego.",
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KyvrenChip("Activado", perfAll) {
+                    perfAll = true
+                    prefs.put(PrefsStore.PERF_ALL, true)
+                }
+                KyvrenChip("Desactivado", !perfAll) {
+                    perfAll = false
+                    prefs.put(PrefsStore.PERF_ALL, false)
+                }
+            }
+        }
+
         // Driver universal: el de Configuración manda en todos los
         // juegos, salvo el que tenga driver propio elegido en su
         // detalle. Sin universal elegido, todo como hoy (automático).
@@ -4652,6 +4678,24 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
             xsetOff = true
             vk11Prefs.put(PrefsStore.xsetcacheOffKey(entry.titleId), true)
             onToast("Descriptor cache apagado solo en este juego. Se aplica al próximo arranque")
+        }
+    }
+    var perfOff by remember {
+        mutableStateOf(vk11Prefs.bool(PrefsStore.perfAllOffKey(entry.titleId), false))
+    }
+    Spacer(Modifier.height(10.dp))
+    Text("Rendimiento en este juego", color = KyvWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(6.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        KyvrenChip("Activado", !perfOff) {
+            perfOff = false
+            vk11Prefs.put(PrefsStore.perfAllOffKey(entry.titleId), false)
+            onToast("Rendimiento activado en este juego. Se aplica al próximo arranque")
+        }
+        KyvrenChip("Apagado solo aquí", perfOff) {
+            perfOff = true
+            vk11Prefs.put(PrefsStore.perfAllOffKey(entry.titleId), true)
+            onToast("Rendimiento apagado solo en este juego. Se aplica al próximo arranque")
         }
     }
     if (fallbackReason.isNotBlank()) {
