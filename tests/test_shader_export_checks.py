@@ -371,7 +371,10 @@ void main(){d.smallest=min(d.a.x,d.a.y);d.packed=packHalf2x16(d.a);}
         self.assertEqual(report['failed'], [])
         log = self.log.getvalue()
         self.assertIn('deaths so far: 1', log)
-        self.assertIn('concurrency down to 3', log)
+        # The refill gate reads the host's real MemAvailable, so on a low-memory
+        # host it may already have lowered the limit before the death lands;
+        # either way the death must back concurrency down, never up.
+        self.assertRegex(log, r'concurrency down to [123]')
         self.assertTrue(any(l.startswith('shaders-stage:') and 'workers=' in l
                             and 'batch=64' in l and 'MemAvailable=' in l
                             and 'temp=' in l and 'progress=' in l
