@@ -1,0 +1,79 @@
+name: KYVREN APK
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit exacto a compilar
+        required: true
+        default: ba6af6f9f860c6d85277f7179c0749051a1ae5a9
+permissions:
+  contents: read
+jobs:
+  kyvren:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Verificar head exacto
+        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref }}"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: SDK Android
+        run: |
+          sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "ndk;27.3.13750724"
+          yes | sdkmanager --licenses > /dev/null
+      - uses: actions/cache@v4
+        with:
+          path: |
+            packaging/android-apk/.cache/payload-arm64.tar.gz
+            packaging/android-apk/.cache/toolchain
+            packaging/android-apk/.cache/debs
+            packaging/android-apk/.cache/nuget
+            packaging/android-apk/.cache/pi-respack
+          key: nx2a-android-payload-v1
+      - name: Llave de firma KYVREN
+        env:
+          KYVREN_KEYSTORE_B64: ${{ secrets.KYVREN_KEYSTORE_B64 }}
+        run: |
+          test -n "$KYVREN_KEYSTORE_B64"
+          echo "$KYVREN_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/kyvren.keystore"
+          echo "KYVREN_KEYSTORE=$RUNNER_TEMP/kyvren.keystore" >> "$GITHUB_ENV"
+      - name: Modelo de busqueda
+        run: python devtools/fetch_memory_model.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Compilar KYVREN
+        run: |
+          export DOTNET="$(which dotnet)"
+          bash packaging/android-apk/build_apk.sh release --kyvren
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Verificar APK y entorno
+        run: |
+          ls -lh android/kyvren/build/outputs/apk/release/*.apk
+          cp android/kyvren/build/outputs/apk/release/*.apk kyvren-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs kyvren-release.apk | tee cert.txt
+          grep -qi "89:f6:17:d4:f1:3f:48:24:48:00:7f:56:74:0f:63:9c:e2:a1:4e:0a:e7:96:b5:27:e2:cf:b9:d9:91:8a:e8:b3" cert.txt
+          ls -lh packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip
+          sha256sum kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kyvren-${{ inputs.ref }}
+          path: |
+            kyvren-release.apk
+            packaging/android-apk/.cache/env-dist/environment-rootfs.pkg
+            packaging/android-apk/.cache/env-dist/environment-tool.pkg
+            packaging/android-apk/.cache/env-dist/environment-agent.pkg
+            packaging/android-apk/.cache/profiles/*.zip
+          retention-days: 14
