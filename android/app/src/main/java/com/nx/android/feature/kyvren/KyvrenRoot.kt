@@ -685,11 +685,13 @@ fun KyvrenRoot(
         // Edward pide volver a clásico, ni un montaje debe heredar KVPK.
         val cfg = library.configOf(file).copy(
             universal = true, touch = true,
-            // Camino único: ningún trabajo monta desde el dump. El
-            // montaje quedó dormido; Edward nunca ve ese error otra vez.
-            mountRomfs = "",
-            mountKeepExtracted = false,
-            romfsKvpk = job.romfsKvpk,
+            // Montaje directo (pedido de Edward 2026-12-15): el trabajo
+            // montado lee rom del archivo original, sin doble espacio.
+            // Nunca junto a KVPK/contenedor: un trabajo es montado o
+            // contenedor o clásico, y el montaje manda si vinieran los dos.
+            mountRomfs = job.mountPath ?: "",
+            mountKeepExtracted = job.keepExtracted,
+            romfsKvpk = job.romfsKvpk && job.mountPath == null,
         )
         library.setConfig(file, cfg)
         // Arrancar el servicio con la app en segundo plano puede ser
@@ -903,10 +905,14 @@ fun KyvrenRoot(
                         name = entry.name,
                         titleId = entry.appTitleId ?: entry.key,
                         basePath = base.path,
-                        // Camino único: carpeta -> paquete comprimido
-                        // KVPK -> Jugar. La cola nunca monta desde el dump.
-                        mountPath = null,
-                        romfsKvpk = true,
+                        // Montaje directo primero: rom se lee del
+                        // original. La extracción queda de respaldo
+                        // visible hasta verificar el montaje jugando;
+                        // si el lector falla, el guardián cae a ella y
+                        // el detalle ofrece el contenedor verificado.
+                        mountPath = base.path,
+                        keepExtracted = true,
+                        romfsKvpk = false,
                         tapped = false,
                         autoLaunch = false,
                     )
@@ -1124,12 +1130,10 @@ fun KyvrenRoot(
     // el bundle que ya tiene, como entró hasta ahora.
     fun launchPrepared(entry: GameEntry) {
         val pack = entry.pack ?: return
-        // Ningún paquete del método anterior llega a lanzarse: se
-        // convierte a comprimido o cae al clásico, nunca al lector.
-        if (pack.romfsMount.isNotBlank() && !pack.kvpk.compressed) {
-            convertMounted(entry, pack)
-            return
-        }
+        // Paquete montado: entra directo leyendo del original. La
+        // comprobación previa de :play (mountCheck, el mismo lector del
+        // host) cae a la carpeta extraída si el montaje falla, con el
+        // motivo en pantalla; nunca pantalla negra en silencio.
         failedPrepares = failedPrepares - kyvPrepareKey(entry)
         store.notePlayed(entry.titleId, entry.label)
         actions.onRun(pack.pack, entry.label)
@@ -1227,7 +1231,7 @@ fun KyvrenRoot(
                 return
             }
             if (pack.romfsMount.isNotBlank()) {
-                convertMounted(entry, pack)
+                launchPrepared(entry)
                 return
             }
             // Paquete clásico existente: Jugar entra directo, sin diálogos
@@ -1254,9 +1258,8 @@ fun KyvrenRoot(
                 thermal = failedPrepares.getValue(key).contains("muy caliente"),
             )
         } else if (entry.mount != null) {
-            // Camino único: carpeta -> preparar paquete comprimido KVPK
-            // (extracción clásica verificada como paso interno) -> Jugar.
-            // Sin diálogos de método y sin lector de montaje.
+            // Montaje directo: preparar ligero y leer rom del original,
+            // con la extracción de respaldo hasta verificarlo jugando.
             val mount = entry.mount ?: return
             val base = mount.baseFile?.path?.let { File(it) }
             when {
@@ -1268,8 +1271,9 @@ fun KyvrenRoot(
                         name = entry.label,
                         titleId = entry.titleId,
                         basePath = base.absolutePath,
-                        mountPath = null,
-                        romfsKvpk = true,
+                        mountPath = base.absolutePath,
+                        keepExtracted = true,
+                        romfsKvpk = false,
                         tapped = true,
                         autoLaunch = true,
                     )
@@ -2462,13 +2466,15 @@ fun KyvrenRoot(
                     detail = null
                     val base = baseFileFor(entry)
                     if (base != null) {
-                        // Rehacer: comprimido sigue comprimido; un
-                        // paquete del método anterior se rehace
-                        // comprimido, nunca montado.
+                        // Rehacer conserva el método: montado sigue
+                        // montado, contenedor sigue contenedor.
                         prepare(
                             base, thenPlay = false,
-                            romfsKvpk = entry.pack?.kvpk?.compressed == true ||
-                                entry.pack?.romfsMount?.isNotBlank() == true,
+                            mountPath = if (entry.pack?.romfsMount?.isNotBlank() == true)
+                                base.absolutePath else null,
+                            keepExtracted = entry.pack?.romfsMount?.isNotBlank() == true,
+                            romfsKvpk = entry.pack?.kvpk?.compressed == true &&
+                                entry.pack?.romfsMount?.isNullOrBlank() == true,
                             keyOverride = entry.titleId,
                             nameOverride = entry.label,
                         )
@@ -2493,8 +2499,12 @@ fun KyvrenRoot(
                     detail = null
                     val base = baseFileFor(entry)
                     if (base != null) {
+                        // Convertir a montaje directo sin destruir el
+                        // respaldo: la extracción/contenedor actual queda
+                        // hasta verificar el montaje jugando.
                         prepare(
-                            base, thenPlay = true, romfsKvpk = true,
+                            base, thenPlay = true, mountPath = base.absolutePath,
+                            keepExtracted = true,
                             keyOverride = entry.titleId, nameOverride = entry.label,
                         )
                     } else actions.onToast("No encuentro el archivo base del juego")
@@ -3190,7 +3200,7 @@ private fun KyvrenHome(
                         )
                     } else if (selected.pack?.romfsMount?.isNotBlank() == true) {
                         Text(
-                            "PREPARAR CONTENEDOR",
+                            "MONTADO · ORIGINAL",
                             color = KyvWhite,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Black,
@@ -3423,7 +3433,7 @@ private fun KyvrenGames(
                                             "Archivo no encontrado"
                                         library.statusOf(entry) == GameStatus.DONE &&
                                             entry.pack?.romfsMount?.isNotBlank() == true ->
-                                            "Tocar para preparar el contenedor"
+                                            "Listo · montado desde el original"
                                         library.statusOf(entry) == GameStatus.DONE &&
                                             entry.pack?.romfsMount.isNullOrBlank() &&
                                             entry.mount?.hasBase == true ->
@@ -5205,11 +5215,9 @@ private fun KyvrenMountSpaceSection(
                         "pantalla negra: repará la preparación o compartí el " +
                         "registro. Tus guardados, módulos y shaders quedan intactos."
                 mounted ->
-                    "Este juego quedó en el método anterior, con los fallos ya " +
-                        "conocidos de ese camino. Tocá Jugar o el botón de abajo: " +
-                        "se prepara su contenedor desde tu archivo original, " +
-                        "verificado byte a byte, y entra solo al terminar. Tus " +
-                        "guardados quedan intactos."
+                    "Montado desde tu archivo original: el juego se lee de ahí, " +
+                        "sin una segunda copia ocupando espacio. No borres ni " +
+                        "muevas ese archivo. Tus guardados quedan intactos."
                 info == null -> "Midiendo cuánto ocupa la preparación…"
                 else ->
                     "La preparación actual ocupa " +
@@ -5241,10 +5249,16 @@ private fun KyvrenMountSpaceSection(
                 kvpk.broken -> KyvrenRedButton(
                     "Reparar la preparación y jugar", Icons.Filled.Refresh,
                 ) { onReturnClassic() }
-                mounted && !kvpk.ready -> KyvrenRedButton(
-                    "Preparar contenedor y jugar", Icons.Filled.PlayArrow,
+                mounted && info?.mountVerified == true &&
+                    (info?.classicBytes ?: 0) > 0 -> KyvrenRedButton(
+                    "Borrar la extracción anterior y recuperar " +
+                        PreparedNotice.formatBytes(info!!.classicBytes),
+                    Icons.Filled.Refresh,
+                ) { onDeleteClassic() }
+                !mounted && info?.mountAvailable == true -> KyvrenRedButton(
+                    "Jugar montado desde el original", Icons.Filled.PlayArrow,
                 ) { onPlayMounted() }
-                !kvpk.ready -> KyvrenRedButton(
+                !kvpk.ready && !mounted -> KyvrenRedButton(
                     "Preparar contenedor verificado", Icons.Filled.Refresh,
                 ) { onCompress() }
             }
