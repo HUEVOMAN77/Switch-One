@@ -32,11 +32,18 @@ static pthread_mutex_t g_pcache_io=PTHREAD_MUTEX_INITIALIZER;
 // Each save rewrites the whole file (vkGetPipelineCacheData, SHA-256, write and fsync), so the gap grows with the cache: 15 s for each whole PCACHE_GAP_MB of the
 // last loaded or saved cache, at least once and at most PCACHE_GAP_STEPS times (120 s), so the burst saves write about 2 MB/s at most. Caches seen on an Odin 3: 12 to 138 MB
 enum { PCACHE_BURST=64, PCACHE_GAP_MB=16, PCACHE_GAP_STEPS=8 };
+// DM_VK_PCACHE_PLUS=1 (opt-in, default off; KYVREN sets it only for FighterZ): shader-cache
+// persistence upgrades that never change rendering -- per-driver file implied, a valid legacy
+// cache for this same driver merged in instead of discarded, burst saves four times sooner
+// (16 new pipelines, half the gap) so a force-kill keeps the second launch warm, and load
+// statistics in the log (source, merged bytes, ms) so zero-sync second launches are measured.
+static int pcache_plus(void) { static int on=-1; if (on<0) { const char *e=getenv("DM_VK_PCACHE_PLUS"); on=e && atoi(e)!=0; } return on; }
 static int64_t g_pcache_gap_ns=15000000000ll;   // the gap's step (a variable: the unit test shortens it)
 static _Atomic size_t g_pcache_size;           // the cache's size at the last load or save
 static int64_t pcache_gap(void) {
     int64_t steps=(int64_t)((atomic_load_explicit(&g_pcache_size,memory_order_relaxed)>>20)/PCACHE_GAP_MB);
-    return g_pcache_gap_ns*(steps<1 ? 1 : steps>PCACHE_GAP_STEPS ? PCACHE_GAP_STEPS : steps);
+    int64_t gap=g_pcache_gap_ns*(steps<1 ? 1 : steps>PCACHE_GAP_STEPS ? PCACHE_GAP_STEPS : steps);
+    return pcache_plus() ? gap/2 : gap;   // DM_VK_PCACHE_PLUS: keep the warm cache fresher
 }
 static _Atomic uint64_t g_pcache_kick_gen;      // the generation the last save began at
 static _Atomic int64_t g_pcache_kick_ns;        // and when (CLOCK_MONOTONIC; 0: none yet)
@@ -45,7 +52,7 @@ void vk_pipeline_cache_save(void);
 static void *pcache_save_main(void *unused) { (void)unused; vk_pipeline_cache_save(); return NULL; }
 static void pcache_burst(uint64_t generation) {
     uint64_t base=atomic_load_explicit(&g_pcache_kick_gen,memory_order_relaxed);
-    if (generation<base+PCACHE_BURST || !V.pcache || !g_pcache_path[0]) return;
+    if (generation<base+(pcache_plus()?16:PCACHE_BURST) || !V.pcache || !g_pcache_path[0]) return;
     int64_t now=pcache_now(),last=atomic_load_explicit(&g_pcache_kick_ns,memory_order_relaxed);
     if (last && now-last<pcache_gap()) return;
     if (!atomic_compare_exchange_strong(&g_pcache_kick_gen,&base,generation)) return;   // one builder starts it
@@ -84,7 +91,7 @@ static void pcache_path(void) {
     // recompiles them all; per-driver files keep both. The legacy file is still read once (identity
     // check unchanged) and the next save lands in the per-driver file.
     const char *e=getenv("DM_VK_PCACHE_PER_DRIVER");
-    if (e && atoi(e)!=0) {
+    if ((e && atoi(e)!=0) || pcache_plus()) {   // PLUS implies per-driver: switching driver keeps both caches
         const uint8_t *u=V.props.pipelineCacheUUID;
         n=snprintf(g_pcache_path,sizeof g_pcache_path,"%s/vk_pipeline_cache_%08x_%08x_%08x_%02x%02x%02x%02x.bin",
                    root,V.props.vendorID,V.props.deviceID,V.props.driverVersion,u[0],u[1],u[2],u[3]);
@@ -144,7 +151,47 @@ static size_t pcache_load(void) {
         atomic_store_explicit(&g_pcache_size,bytes,memory_order_relaxed);
     }
     if (bytes) VKLOG("vk: loaded %zu pipeline-cache bytes for this device, driver and shader chain",bytes);
-    free(data);return bytes;
+    free(data);
+    // DM_VK_PCACHE_PLUS: a valid legacy cache for this same driver is merged in instead of
+    // discarded when the per-driver file already exists (vkMergePipelineCaches; identity and
+    // digest checked exactly as the primary load).
+    char shared[1024]={0};
+    { const char *sd=getenv("DM_VK_PCACHE_SHARED_DIR");
+      if (sd && *sd) { const uint8_t *u=V.props.pipelineCacheUUID;
+        snprintf(shared,sizeof shared,"%s/vk_pipeline_cache_%08x_%08x_%08x_%02x%02x%02x%02x.bin",sd,V.props.vendorID,V.props.deviceID,V.props.driverVersion,u[0],u[1],u[2],u[3]); } }
+    const char *merge_paths[2]={g_pcache_legacy,shared};
+    for (int mi=0;mi<2;mi++) {
+    if (pcache_plus() && V.pcache && bytes && merge_paths[mi][0] && strcmp(merge_paths[mi],g_pcache_path) && !getenv("DM_VK_NOPCACHE")) {
+        FILE *lf=fopen(merge_paths[mi],"rb");
+        if (lf) {
+            struct stat st;pcache_header lh;size_t lp=0;uint8_t ld[32];
+            if (!fstat(fileno(lf),&st) && S_ISREG(st.st_mode) && st.st_size>=(off_t)sizeof lh &&
+                (uint64_t)st.st_size<=sizeof lh+PCACHE_MAX_BYTES &&
+                fread(&lh,1,sizeof lh,lf)==sizeof lh &&
+                !memcmp(&lh,&identity,offsetof(pcache_header,bytes)) &&
+                lh.bytes>=32 && lh.bytes<=PCACHE_MAX_BYTES &&
+                (uint64_t)st.st_size==sizeof lh+lh.bytes) lp=lh.bytes;
+            void *ldata=lp?malloc(lp):NULL;
+            if (ldata && fread(ldata,1,lp,lf)==lp && pcache_driver_header(ldata,lp)) {
+                CC_SHA256(ldata,(CC_LONG)lp,ld);
+                if (!memcmp(ld,lh.digest,sizeof ld) && memcmp(ld,g_pcache_digest,sizeof ld)) {
+                    VkPipelineCacheCreateInfo li={VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,NULL,0,lp,ldata};
+                    VkPipelineCache extra=VK_NULL_HANDLE;
+                    if (vkCreatePipelineCache(V.dev,&li,NULL,&extra)==VK_SUCCESS && extra) {
+                        if (vkMergePipelineCaches(V.dev,V.pcache,1,&extra)==VK_SUCCESS) {
+                            VKLOG("vk: pipeline cache PLUS merged %zu %s bytes for this driver (warm second launch)",lp,mi?"shared":"legacy");
+                            g_pcache_migrate=1;   // next save persists the merged cache in the per-driver file
+                        }
+                        vkDestroyPipelineCache(V.dev,extra,NULL);
+                    }
+                }
+            }
+            free(ldata);fclose(lf);
+        }
+    }
+    }
+    if (pcache_plus()) VKLOG("vk: pipeline cache PLUS %s (%zu bytes, per-driver file, burst save at 16)",bytes?"warm":"cold",bytes);
+    return bytes;
 }
 void vk_pipeline_cache_changed(void) { pcache_burst(atomic_fetch_add_explicit(&g_pcache_generation,1,memory_order_relaxed)+1); }
 void vk_pipeline_cache_save(void) {
@@ -177,6 +224,24 @@ void vk_pipeline_cache_save(void) {
     if (ok && !rename(temporary,g_pcache_path)) {
         temporary[0]=0;g_pcache_saved=generation;g_pcache_bytes=bytes;atomic_store_explicit(&g_pcache_size,bytes,memory_order_relaxed);
         memcpy(g_pcache_digest,header.digest,sizeof header.digest);g_pcache_digest_valid=1;g_pcache_migrate=0;
+        // DM_VK_PCACHE_PLUS: publish the same validated blob to the shared per-driver
+        // directory (atomic tmp+rename) so other games with PLUS warm from it. Best effort:
+        // a shared-write failure never fails the game's own save.
+        const char *sd=pcache_plus()?getenv("DM_VK_PCACHE_SHARED_DIR"):NULL;
+        if (sd && *sd) {
+            mkdir(sd,0700);
+            const uint8_t *u=V.props.pipelineCacheUUID;char sp[1024],stmp[1100];
+            int sn=snprintf(sp,sizeof sp,"%s/vk_pipeline_cache_%08x_%08x_%08x_%02x%02x%02x%02x.bin",sd,V.props.vendorID,V.props.deviceID,V.props.driverVersion,u[0],u[1],u[2],u[3]);
+            if (sn>0 && (size_t)sn<sizeof sp && snprintf(stmp,sizeof stmp,"%s.tmp",sp)>0) {
+                int sfd=open(stmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0600);
+                FILE *sf=sfd>=0?fdopen(sfd,"wb"):NULL;
+                if (sf) { int sok=fwrite(&header,1,sizeof header,sf)==sizeof header && fwrite(data,1,bytes,sf)==bytes;
+                          if (sok) sok=fflush(sf)==0 && fsync(fileno(sf))==0;
+                          if (fclose(sf)) sok=0;
+                          if (!sok || rename(stmp,sp)) unlink(stmp); }
+                else if (sfd>=0) close(sfd);
+            }
+        }
     }
     else VKLOG("vk: pipeline-cache write was not published: %s",strerror(errno));
 done:
