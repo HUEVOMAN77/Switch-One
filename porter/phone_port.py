@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from porter import pipeline
-from porter import auto_profile, config, datapack, driver_rules, dumps, fps_auto, fpslocker, install, kvpk_pack, memory, mount_cache, paths, prep_verify, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal, universal_learn
+from porter import auto_profile, config, datapack, driver_rules, dumps, fps_auto, fpslocker, install, kvpk_pack, memory, mount_cache, pack_reuse, paths, prep_verify, product_cache, profiles, profiles_layer, romfs_pack, toolchain, universal, universal_learn
 from porter.pipeline import *   # deliberate: pipeline.py stays identical to upstream, so the fork imports it wholesale; the app mode's own constants shadow theirs below
 from porter.adb import NO_ADB, Adb, AdbError
 from porter.paths import DM, NXNATIVE
@@ -26,6 +26,12 @@ SHARED_CJK = DM / 'tools/shared_cjk.ttf'
 # A progress line of the shader export (shader_vk.py): "progress: <step>: <done>/<total> shaders (<tail>)". The step is the name of the pass (translating, compressing),
 # the tail is what the tool has to add (the batch and the time). The porter turns it into the stage's own count, so the build shows how far the export has come.
 SHADER_PROGRESS_RX = re.compile(r'^progress: (.+): (\d+)/(\d+) shaders(?: \((.*)\))?$')
+
+def kyvren_switch(name):
+    """A KYVREN porter switch from the environment, on unless turned off by name (0/off/no): the rollback for
+    an additive step, without touching a profile. KYVREN_UE_UNIVERSAL (the universal UE decode that needs no
+    game decoder) and KYVREN_CAPTURE_BUNDLE (the captures-only bundle when discovery found nothing)."""
+    return os.environ.get(name, '1').strip().lower() not in ('0', 'off', 'no', 'false')
 
 
 def shader_progress(line):
@@ -513,7 +519,7 @@ class PhonePort(pipeline.Port):
         self.versions, self.have, self.dirs = [], [], {}
         self.game = self.base = self.aoc = self.sysdata = None
         self.gl, self.vk_passthrough = None, False
-        self.oodle_why = self.ue_why = self.uel_why = self.glslc_why = ''
+        self.oodle_why = self.ue_why = self.uel_why = self.glslc_why = ''; self.ue_no_game_decoder = False
         self.fps_env, self.fps_files = [], {}
         self.driver_auto, self.pack_fps_target = None, None
         self.universal_adjustments, self.universal_user = [], []
@@ -1567,7 +1573,7 @@ class PhonePort(pipeline.Port):
             # Fase 5: the graphics verdict of the last mounted preparation (build_sources walked
             # the RomFS then; it is pruned now and the same dump cannot change the answer).
             self.gl = bool(self.mount_light.get('gl'))
-            self.oodle_why = self.ue_why = self.uel_why = self.glslc_why = ''
+            self.oodle_why = self.ue_why = self.uel_why = self.glslc_why = ''; self.ue_no_game_decoder = False
             say(f"Modo Montaje: graphics from the modules-in-cache stamp ({'OpenGL ES' if self.gl else 'NVN'}); the RomFS was not walked again")
             return
         if getattr(getattr(self, 'o', None), 'universal', False):
@@ -1582,13 +1588,24 @@ class PhonePort(pipeline.Port):
             src = profile_guess.build_sources(self.game / 'ExeFS', self.game / 'RomFS', self.g.words('modules'))
             gfx = src['graphics'][0]
             self.gl = gfx == 'gl'
-            self.oodle_why = self.ue_why = self.uel_why = self.glslc_why = ''
+            self.oodle_why = self.ue_why = self.uel_why = self.glslc_why = ''; self.ue_no_game_decoder = False
             if self.gl: say(f"{self.app_name} renders with OpenGL ({src['graphics'][1]}): the Android host hands its GL calls to the device's OpenGL ES driver")
             elif getattr(self, 'vk_passthrough', False): say(f'{self.app_name} renders with native Vulkan: the experimental passthrough hands its calls to the device driver (DM_VK_PASSTHROUGH=1); its SPIR-V needs no translation bundle')
             elif getattr(self, 'universal_graphics', None) == 'nvn': say(f'{self.app_name} renders with NVN: the universal host replays it, and its shaders are discovered in its own files and translated into the pack (no profile table)')
             else: say(f'[RED] {self.app_name}: the graphics API is not proven ({src["graphics"][1]}); the game loads anyway, its shaders are still discovered and translated if the split finds them, and the run log says what it asks for')
             if not self.gl and not getattr(self, 'vk_passthrough', False):
-                for k in ('oodle_packs', 'ue_decode', 'ue_legacy', 'glslc_capture'):
+                # KYVREN (Kimetsu 0100309016E7A000): the UE decode is the one boot-the-game step that often
+                # needs no game at all -- a UE4 IoStore/pak library whose blocks and shaders are stored, zlib
+                # or LZ4 decodes whole in uepak.py. A universal pack now tries that decode with NO game
+                # decoder (device_ue, ue_no_game_decoder): if a stream really is Oodle it stops there, in
+                # Spanish, and the captures path below is exactly what it was. The other steps still boot
+                # the game and stay off. KYVREN_UE_UNIVERSAL=0 restores the old behaviour whole.
+                if src['ue_decode'][0] and kyvren_switch('KYVREN_UE_UNIVERSAL'):
+                    self.ue_why = src['ue_decode'][1]
+                    self.ue_no_game_decoder = True
+                    say(f'[RED] shaders Unreal ({self.ue_why}): se intenta descubrirlos sin arrancar el juego '
+                        f'(solo si están guardados, zlib o LZ4; si piden Oodle del juego, se capturan al usarlos)')
+                for k in ('oodle_packs', 'ue_legacy', 'glslc_capture') + (() if self.ue_why else ('ue_decode',)):
                     if src[k][0]: say(f'[RED] shaders kept as {src[k][1]} are not discovered for a universal pack (that step boots the game with the tested build\'s profile patches): each such shader is captured at its first use and translated into the next universal pack')
             return
         src = profile_guess.build_sources(self.game / 'ExeFS', self.game / 'RomFS', self.g.words('modules'))
@@ -1720,6 +1737,12 @@ class PhonePort(pipeline.Port):
         the streams it has and asks the decoder for the rest only"""
         import hashlib
         import struct
+        # KYVREN universal (Kimetsu): no game decoder may run -- the noting decoder below still records every
+        # stream uepak.job asks for, and the first recorded stream (or a per-shader Oodle job) ends the decode
+        # cleanly instead of booting the game: no ue_shaders is written, the split finds what it finds, and
+        # the run-time captures are translated by _capture_only_bundle. A library that is stored/zlib/LZ4
+        # records nothing and decodes whole, which is the whole point.
+        no_game = getattr(self, 'ue_no_game_decoder', False)
         todo = {v: self.dirs[v] for v in self.versions if not ((self.dirs[v] / 'ue_shaders/stamp').exists() and (self.dirs[v] / 'ue_shaders/stamp').read_text() == nsp.ue_stamp(self.dirs[v]))}
         if not todo: return
         PROG.add(1); PROG.stage('UE shader decode', step='the shader code archives')
@@ -1742,8 +1765,20 @@ class PhonePort(pipeline.Port):
                 nsp.rmtree(jd); PROG.set(step=f'{v}: the shader code archives (round {rnd + 1})')
                 try: listing, n = uepak.job(str(d / 'RomFS'), str(d / 'ExeFS/main'), str(jd), decode=dec)
                 except (ValueError, struct.error, IndexError) as e:
-                    if not want: raise BuildError(f'{v}: the Unreal shader code archives do not read: {e}') from e
+                    if not want:
+                        if no_game:
+                            say(f'[RED] shaders Unreal de {v}: no se pudieron leer sin el juego ({e}); '
+                                f'se capturan al usarlos y se traducen en la próxima preparación')
+                            nsp.rmtree(jd); nsp.rmtree(tmp); PROG.end('none: Unreal archives need the game decoder')
+                            return
+                        raise BuildError(f'{v}: the Unreal shader code archives do not read: {e}') from e
                 if not want: break
+                if no_game:
+                    say(f'[RED] shaders Unreal de {v}: piden el decodificador Oodle del juego '
+                        f'({len(want):,} bloque(s)) y un paquete universal no arranca el juego para eso; '
+                        f'se capturan al usarlos y se traducen en la próxima preparación')
+                    nsp.rmtree(jd); nsp.rmtree(tmp); PROG.end('none: Unreal archives need the game decoder')
+                    return
                 job, out = tmp / 'round.job', tmp / 'round.out'
                 with open(job, 'wb') as f:
                     f.write(b'DMOJ' + struct.pack('<I', len(want)))
@@ -1760,7 +1795,19 @@ class PhonePort(pipeline.Port):
                 say(f'{v}: round {rnd + 1}: {got:,} of {len(want):,} Oodle streams decoded {self.oodle_where}')
                 if not got: raise BuildError(f"{v}: the game's Oodle decoder decoded none of {len(want):,} streams (see {self.logs / 'android_oodle_job.log'})")
             else: raise BuildError(f'{v}: the Unreal shader code archives still need Oodle streams after {self.UE_ROUNDS} rounds')
-            if not listing: raise BuildError(f'the RomFS has Unreal paks, but none under {d / "RomFS"} holds a shader code archive: where the shaders are has to be found first')
+            if not listing:
+                if no_game:
+                    say(f'[RED] shaders Unreal de {v}: ningún contenedor trae una biblioteca de shaders legible '
+                        f'sin el juego; se capturan al usarlos y se traducen en la próxima preparación')
+                    nsp.rmtree(jd); nsp.rmtree(tmp); PROG.end('none: no Unreal shader library read')
+                    return
+                raise BuildError(f'the RomFS has Unreal paks, but none under {d / "RomFS"} holds a shader code archive: where the shaders are has to be found first')
+            if n and no_game:
+                say(f'[RED] shaders Unreal de {v}: {n:,} shader(s) piden el decodificador Oodle del juego '
+                    f'y un paquete universal no arranca el juego para eso; se capturan al usarlos '
+                    f'y se traducen en la próxima preparación')
+                nsp.rmtree(jd); nsp.rmtree(tmp); PROG.end('none: Unreal archives need the game decoder')
+                return
             if n:   # Oodle-compressed shaders in the paks' archives (Octopath Traveler 0): uepak.job's own job file
                 PROG.set(step=f"{v}: {n:,} shaders with the game's decoder {self.oodle_where}")
                 self.oodle_job(jd / 'oodle.job', jd / 'oodle.job.out')   # (finish reads job.json and the output only)
@@ -1769,9 +1816,9 @@ class PhonePort(pipeline.Port):
             nsp.swap_in(out, d / 'ue_shaders'); nsp.rmtree(jd)
             nsp.rmtree(d / 'ue_streams')   # the decode is done: the streams on disk are of no use
             say(f'{v}: ' + '; '.join(f'{x["name"]} {x["shaders"]:,} shaders' + (f' ({x["compression"]})' if x.get('compression') else '') for x in listing))
-            total += n + sum(x['shaders'] for x in listing if x['compression'] == 'IoStore, decoded')
+            total += sum(x['shaders'] for x in listing) if no_game else n + sum(x['shaders'] for x in listing if x['compression'] == 'IoStore, decoded')
         nsp.rmtree(tmp)
-        PROG.end(f'{total:,} shaders decoded {self.oodle_where}')
+        PROG.end(f'{total:,} shaders decoded sin arrancar el juego' if no_game else f'{total:,} shaders decoded {self.oodle_where}')
 
     def device_oodle_end(self):
         adb = getattr(self, 'oodle_adb', None)
@@ -1919,6 +1966,8 @@ class PhonePort(pipeline.Port):
                 # when the shaders were in fact translated.
                 if self._recover_shader_bundle(e):
                     return
+                if self._capture_only_bundle(e):
+                    return
                 self.dmsv = None
                 PROG.end('none: no shader bundle in this pack (see below)')
                 say(f'[RED] shaders: none translated for this universal pack ({type(e).__name__}: {e}); the game still loads, each shader it asks for is captured at its first use, and making the universal pack again translates the captures')
@@ -1969,6 +2018,94 @@ class PhonePort(pipeline.Port):
             PROG.end(f'{count:,} of {expected:,} shaders (recovered whole bundle)')
             return True
         return False
+
+    def _capture_only_bundle(self, cause):
+        """KYVREN (Kimetsu 0100309016E7A000): discovery found no shader (the split skipped the IoStore
+        containers, or the UE archives need the game's Oodle), but the host already captured shaders at
+        run time -- 160+ pending, and re-porting repeated the same discovery failure, so they never
+        translated and every draw stayed skipped (no program). Translate ONLY the captures into the
+        pack's bundle: shader_vk.py with an empty package and --keys naming the captures, so a stale
+        shader_map row can never pull a missing package file in. Incremental by the stable checkpoint:
+        captures already translated are restored, only new ones cost work, and each preparation adds
+        what the last run captured -- no full re-port, no RomFS walk. The bundle is deliberately NOT
+        stamped and NOT published to the shared cache: it is not the game's whole shader set, the next
+        preparation must retry discovery, and a capture-only bundle must never be reused as complete.
+        A capture that fails to translate does not sink the rest: what translated ships, the rest is
+        captured again at its next use. KYVREN_CAPTURE_BUNDLE=0 restores the shaderless pack."""
+        if not kyvren_switch('KYVREN_CAPTURE_BUNDLE'):
+            return False
+        aw = getattr(self, 'aw', None)
+        if aw is None:
+            return False
+        cap = aw / 'captured_shaders'
+        keys = []
+        try:
+            names = sorted(p.name for p in cap.glob('*.bin')) if cap.is_dir() else []
+        except OSError:
+            return False
+        for nm in names:
+            if not re.fullmatch(r'[0-9a-f]{16}\.bin', nm):
+                continue
+            try:
+                b = (cap / nm).read_bytes()
+            except OSError:
+                continue
+            if len(b) < 12 or b[:4] != b'DMSC':
+                continue
+            nctl, ncode = struct.unpack_from('<2I', b, 4)
+            body = b[12:12 + nctl + ncode]
+            if len(body) == nctl + ncode and hashlib.sha256(body).hexdigest()[:16] == nm[:16]:
+                keys.append(nm[:16])
+        if not keys:
+            return False
+        try:
+            import shader_products
+            xlate, xkey = self.translator()
+            workers, _avail = self.translation_workers()
+            start, cap_workers, batch = memory.plan(_avail, os.cpu_count() or 8, forced=self.o.low_mem)
+            if self.o.jobs > 0:
+                cap_workers = min(cap_workers, self.o.jobs); start = min(start, cap_workers)
+            pkg = self.work / 'shader' / 'pkg-capture'
+            pkg.mkdir(parents=True, exist_ok=True)
+            dest = aw / 'shaders.dmsv'
+            tmp = dest.with_name('shaders.dmsv.capture-partial'); nsp.rmtree(tmp)
+            report = Path(str(tmp) + '.report.json'); nsp.rmtree(report)
+            checkpoint = shader_checkpoint(self.work / 'shader')
+            cmd = [PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(cap_workers),
+                   '--initial-jobs', str(start), '--batch', str(batch),
+                   '--reserve-mb', str(memory.RESERVE_MB), '--dotnet', self.tools['dotnet'],
+                   '--xlate', xlate, '--capture', cap, '--keys', ','.join(keys),
+                   '--report', report, '--checkpoint', checkpoint,
+                   '--checkpoint-salt', shader_checkpoint_salt(checkpoint, xkey)]
+            if getattr(self, 'work_root', None) is not None:
+                cmd += ['--shared-checkpoint',
+                        universal.shared_cache_dir(self.work_root) / 'shaders' / xkey[:16]]
+            def line(s):
+                if p := shader_progress(s):
+                    PROG.set(step=p[0], done=p[1], total=p[2], note=p[3])
+                elif s.startswith('[RED] '):
+                    say(s)
+            say(f'[RED] shaders: el descubrimiento no encontró ninguno ({type(cause).__name__}: {cause}), '
+                f'pero hay {len(keys):,} capturado(s) jugando: se traducen solo esos, sin re-portear entero')
+            nsp.run(cmd, self.logs / 'android_shaders_capture.log', env=self.env, on_line=line)
+            count, expected, complete = shader_products.check_bundle(
+                tmp, json.loads(report.read_text(encoding='utf-8')))
+            if count == 0:
+                raise ValueError('no captured shader translated')
+            nsp.swap_in(tmp, dest)
+            report.replace(Path(str(dest) + '.report.json'))
+            nsp.rmtree(aw / 'shaders.dmsv.key')   # not stamped: discovery retries next preparation
+            self.dmsv = dest
+            note = (f'{count:,} de {expected:,} shader(s) capturado(s) traducido(s)'
+                    + ('' if complete else f'; {expected - count:,} no se pudieron traducir y se capturan de nuevo al usarlos')
+                    + '. Los que falten se capturan jugando y entran en la próxima preparación, sin re-portear entero')
+            say('[RED] shaders: ' + note)
+            PROG.end(f'{count:,} of {expected:,} captured shaders (captures-only bundle)')
+            return True
+        except Exception as e:
+            say(f'[RED] shaders: tampoco se pudieron traducir los capturados ({type(e).__name__}: {e}); '
+                f'el juego carga igual y sigue capturando')
+            return False
 
     def _shaders_translated(self):
         if getattr(self, 'gl', False) or getattr(self, 'vk_passthrough', False):   # OpenGL ES: the driver compiles its shaders; native Vulkan: the game's SPIR-V goes to the driver as it is
@@ -2182,6 +2319,7 @@ class PhonePort(pipeline.Port):
         if not self.so.is_file(): raise BuildError(f'build.py made no {self.so}')
         ph = out / 'gen' / self.g.id / 'game_profile.h'   # the profile the host was built from, for the data pack (porter host compares it with its checkout's)
         self.profile_h = hashlib.sha256(ph.read_bytes()).hexdigest() if ph.is_file() else None
+        self.host_key = self.profile_h or ''
         PROG.end(f'{self.so.stat().st_size / 2**20:.1f} MB')
 
     def universal_host(self):
@@ -2201,6 +2339,7 @@ class PhonePort(pipeline.Port):
         if host_objs.is_dir():
             for m in sorted(host_objs.glob('*/host-objs.json')): key.update(m.read_bytes())
         key = key.hexdigest()
+        self.host_key = key   # persistencia: viaja en el sello del paquete
         if self.so.is_file() and stamp.is_file() and stamp.read_text().strip() == key:
             PROG.stage('host', step='the universal host, reused')
             PROG.end(f'{self.so.stat().st_size / 2**20:.1f} MB (one host for every game)')
@@ -2262,6 +2401,21 @@ class PhonePort(pipeline.Port):
         shared_env, shared_files = self.shared_font()
         font_env, font_files = font_env + shared_env, {**font_files, **shared_files}
         dst = self.data_dir()
+        # Persistencia: datapack.build regenera env.txt entero y borra el
+        # paquete anterior (salvo saves). Las filas del jugador (idioma,
+        # driver manual, interruptores) y su settings.txt se guardan acá y
+        # vuelven al paquete nuevo: repreparar no le borra sus elecciones.
+        old_env_text = ''
+        old_settings_text = None
+        try:
+            if (dst / 'env.txt').is_file():
+                old_env_text = (dst / 'env.txt').read_text(
+                    encoding='utf-8', errors='replace')
+            if (dst / 'settings.txt').is_file():
+                old_settings_text = (dst / 'settings.txt').read_text(
+                    encoding='utf-8', errors='replace')
+        except OSError:
+            pass
         files = {**self.fps_files, **font_files}
         host = icon = None; drivers = []
         romfs, romfs_at, zenv = self.game / 'RomFS', None, []
@@ -2559,6 +2713,33 @@ class PhonePort(pipeline.Port):
                 '(meta ~5 min en juegos que no son enormes; no es una promesa)')
         if problems:
             raise BuildError('verificación final: el juego no quedó listo: ' + '; '.join(problems))
+        # Persistencia: vuelven las elecciones del jugador y el paquete
+        # guarda su sello de integridad (preparacion.json). Con el sello, la
+        # app retoma este paquete tal cual tras instalar otra versión
+        # encima, sin re-portear; solo un problema estructural reprepara y
+        # solo el host se reconstruye si el entorno cambió. Best-effort: un
+        # sello que no se pudo escribir no tumba un port bueno (el paquete
+        # viejo sin sello se juzga por estructura).
+        try:
+            if old_env_text:
+                env_path = dst / 'env.txt'
+                merged = pack_reuse.preserve_player_env(
+                    old_env_text,
+                    env_path.read_text(encoding='utf-8', errors='replace'))
+                env_path.write_text(merged, encoding='utf-8', newline='\n')
+            if old_settings_text is not None:
+                (dst / 'settings.txt').write_text(
+                    old_settings_text, encoding='utf-8', newline='\n')
+            pack_reuse.stamp_pack(
+                dst, self.g.id,
+                host_key=getattr(self, 'host_key', ''),
+                shader_key=getattr(self, '_shader_input_key', ''),
+                env_stamp=os.environ.get('NX2A_ENV_STAMP', ''))
+            say('persistencia: paquete sellado (preparacion.json); se retoma '
+                'sin re-portear tras actualizar la app')
+        except OSError as e:
+            say(f'[RED] no pude sellar el paquete ni restaurar las filas del '
+                f'jugador ({e}); el paquete sigue y se juzga por estructura')
         PROG.end(f'{man["files"]:,} files, {man["bytes"] / 2**30:.1f} GB')
 
     def button_font(self):

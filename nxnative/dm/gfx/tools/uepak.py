@@ -9,6 +9,11 @@
 # Unreal Engine 5.6 (FINAL FANTASY RESONANCE) has no shader code archive in its pak (FFRS-Switch.pak holds configs only): the cooker converted both libraries into its IoStore container
 #   (FFRS-Switch.utoc / .ucas, Oodle in 64 KB blocks, not encrypted) as one ShaderCodeLibrary chunk each (the tables) and one ShaderCode chunk per group of shaders, every group Oodle-compressed
 #   on its own (Toc, io_archive). Both layers need the game's decoder, which runs in the Mac host's tool mode (OodleHost); the libraries come out as version 2 archives with every shader decoded.
+# KYVREN (Kimetsu 0100309016E7A000, UE4 IoStore pakchunk0/1 + global): a TOC older than version 4 numbers its chunk types otherwise, so of_type(8) finds no library there and the
+#   split skipped every .ucas/.utoc (shaders: 0, no bundle). Toc.shader_library_chunks therefore also accepts a pre-v4 chunk whose bytes parse whole as a version 1 shader
+#   library table (counts exact, every group chunk present in the same container, indices in range) -- validated by structure, never by a guessed type number. A library
+#   chunk that is itself Oodle-compressed cannot be validated without the game's decoder and stays undiscovered, as before. KYVREN_UE4_IOSTORE=0 turns this probe off.
+#   A shader group compressed as a whole may be an LZ4 block (the engine default since 4.26), not only Oodle: io_archive tries LZ4 first and only then the given decoder.
 # The AES key is in main (Unreal embeds it): the 32-byte window of main's read-only or data segment that decrypts the index start to its mount point ("../../../"; Octopath Traveler 0: one window of
 #   116,287 tried). It is only kept in memory, never printed or written.
 # Pak footer (version 11, the last 0xdd bytes): encryption key GUID (16), encrypted index flag (u8), magic 0x5A6F12E1, version (u32), index offset (u64), index size (u64), index SHA-1 (20),
@@ -413,6 +418,46 @@ class Toc:
     def of_type(self, t):
         """Indices of the chunks of one EIoChunkType (Unreal Engine 5 numbering: TOC version 4 and later)"""
         return [i for i, c in enumerate(self.ids) if c[11] == t] if self.version >= 4 else []
+    def shader_library_chunks(self):
+        """Indices of this container's shader library chunks: type 8 on a TOC version 4+, and on an older TOC (UE4:
+        Kimetsu's pakchunk0/1 + global) every chunk that parses whole as a version 1 library table
+        (io_library_table_ok). The probe reads only chunks of a plausible table size and never needs a decoder:
+        a chunk whose blocks are Oodle-compressed does not read here and is not claimed."""
+        found = self.of_type(IO_SHADER_LIBRARY)
+        if found or self.version >= 4 or os.environ.get('KYVREN_UE4_IOSTORE', '1') in ('0', 'off', 'no'):
+            return found
+        if getattr(self, '_library_chunks', None) is None:
+            # Prefilter on the table's first word (version 1) from the first block only: a container holds
+            # tens of thousands of chunks and reading each whole on a phone would cost minutes; the full
+            # structural parse runs only on the rare chunk that starts like a library table.
+            self._library_chunks = [i for i in range(len(self.ids))
+                                    if 64 <= self.ranges[i][1] <= 64 * 2**20
+                                    and self._chunk_prefix(i) == struct.pack('<I', 1)
+                                    and io_library_table_ok(self, i)]
+        return self._library_chunks
+    def _chunk_prefix(self, i, n=4):
+        """Chunk i's first n bytes, reading only the block they sit in; b'' when that block needs a decoder
+        this probe does not have (Oodle) or does not read -- such a chunk is not claimed either way"""
+        off, ln = self.ranges[i]
+        if ln < n:
+            return b''
+        try:
+            at, size, raw, m = self.blocks[off // self.block_size]
+            f = self.ucas(at // self.part_size); f.seek(at % self.part_size)
+            d = f.read((size + 15) & ~15 if self.encrypted else size)
+            if self.encrypted:
+                if not self.key: return b''
+                d = aes_decrypt(self.key, d)[:size]
+            meth = self.methods[m - 1] if m else ''
+            if not meth: out = d[:raw]
+            elif meth == 'Zlib': out = zlib.decompress(d)
+            elif meth == 'LZ4':
+                import lz4.block; out = lz4.block.decompress(d, uncompressed_size=raw)
+            else: return b''
+        except Exception:
+            return b''
+        s = off % self.block_size
+        return out[s:s + n]
     def ucas(self, part):
         if part not in self.files: self.files[part] = open(self.path[:-5] + ('.ucas' if not part else f'_s{part}.ucas'), 'rb')
         return self.files[part]
@@ -442,6 +487,63 @@ def io_library_name(toc, i, names):
         if city64(n[len('ShaderArchive-'):].lower().encode('utf-16-le')).to_bytes(8, 'little') == h: return n
     return f'ShaderArchive-IoStore-{h.hex()}'
 
+def io_library_table_ok(toc, i):
+    """Whether chunk i of a pre-v4 TOC is a version 1 shader library table, by structure alone (the table
+    io_archive parses): version 1, every count's bytes exactly filling the chunk, as many group IDs as group
+    entries, every group chunk present in this container, shader entries naming a real group and an offset
+    inside it, and every shader index in range. Anything else -- a cooked package, a name table, a chunk that
+    needs the game's decoder to read at all -- is not claimed, so a false positive would have to forge all of
+    that at once. Bounded: a library table is hashes and entries, never hundreds of megabytes."""
+    ln = toc.ranges[i][1]
+    if not 64 <= ln <= 64 * 2**20:
+        return False
+    try:
+        r = R(toc.read(i))
+        if r.take('<I') != 1:
+            return False
+        r.raw(20 * r.take('<I')); nsh = r.take('<I'); r.raw(20 * nsh)
+        gids = [r.raw(12) for _ in range(r.take('<I'))]
+        maps = [r.take('<II') for _ in range(r.take('<I'))]
+        n = r.take('<I'); ents = struct.unpack_from(f'<{n}Q', r.b, r.o); r.o += 8 * n
+        groups = [r.take('<IIII') for _ in range(r.take('<I'))]
+        k = r.take('<I'); idx = struct.unpack_from(f'<{k}I', r.b, r.o); r.o += 4 * k
+    except Exception:
+        return False   # unreadable without a decoder, truncated, or counts that run past the chunk
+    if r.o != len(r.b) or n != nsh or not n or len(gids) != len(groups) or not groups:
+        return False
+    if any(gid not in toc.index for gid in gids):
+        return False
+    if any(first + cnt > k for first, cnt in maps):
+        return False
+    if any(s >= n for s in idx) or sorted(idx) != list(range(n)):
+        return False
+    for first, cnt, raw, stored in groups:
+        if first + cnt > k or not raw or not stored or stored > raw:
+            return False
+    return all((e & 0xF) <= 5 and (g := (e >> 4) & 0x3FFFFFFF) < len(groups) and (e >> 34) < groups[g][2]
+               for e in ents)
+
+def io_group_bytes(toc, gid, raw, stored, decode):
+    """One shader group's decoded bytes: stored as it is, an LZ4 block (the engine's default shader
+    compression since 4.26 -- a UE4 IoStore library needs no game decoder then), or whatever the given
+    decoder undoes (Oodle, through the game's own). LZ4 is only believed when it lands exactly on the raw
+    size and starts with a shader record (LSLG); otherwise the decoder decides, as before."""
+    d = toc.read(toc.index[gid], decode)
+    if len(d) != stored:
+        raise ValueError(f'{toc.path}: shader group is {len(d)} bytes, its entry says {stored}')
+    if stored >= raw:
+        return d
+    try:
+        import lz4.block
+        out = lz4.block.decompress(d, uncompressed_size=raw)
+        if len(out) == raw and out[:4] == b'LSLG':
+            return out
+    except Exception:
+        pass
+    if not decode:
+        raise ValueError(f'{toc.path}: a shader group is compressed and no decoder was given')
+    return decode(d, raw)
+
 def io_archive(toc, i, decode):
     """An IoStore shader library (Unreal Engine 5: FIoStoreShaderCodeArchive) as a version 2 shader code archive with every shader decoded, the form the shader tools read.
     The library chunk: u32 version (1), shader map hashes (20 bytes each), shader hashes (20 each), the shader groups' chunk IDs (12 each), shader map entries {u32 first index, u32 shader count},
@@ -460,9 +562,8 @@ def io_archive(toc, i, decode):
     code = [None] * n
     for g, (gid, (first, cnt, raw, stored)) in enumerate(zip(gids, groups)):
         if gid not in toc.index: raise ValueError(f'{toc.path}: shader group {g} has no chunk')
-        d = toc.read(toc.index[gid], decode)
-        if len(d) != stored: raise ValueError(f'{toc.path}: shader group {g} is {len(d)} bytes, its entry says {stored}')
-        if stored < raw: d = decode(d, raw)
+        d = io_group_bytes(toc, gid, raw, stored, decode)
+        if len(d) != raw: raise ValueError(f'{toc.path}: shader group {g} decoded to {len(d)} bytes, its entry says {raw}')
         mine = sorted(((ents[s] >> 34, s) for s in idx[first:first + cnt]))
         for (at, s), (nxt, _) in zip(mine, mine[1:] + [(raw, None)]):
             if (ents[s] >> 4) & 0x3FFFFFFF != g: raise ValueError(f'{toc.path}: shader {s} is listed in group {g} but names another')
@@ -476,13 +577,14 @@ def io_archive(toc, i, decode):
     return bytes(out) + b''.join(code)
 
 def io_shader_tocs(romfs):
-    """The IoStore containers under the RomFS that hold Unreal Engine 5 shader libraries"""
+    """The IoStore containers under the RomFS that hold shader libraries: Unreal Engine 5's type 8 chunks, and
+    UE4's older-TOC libraries found by their table structure (Toc.shader_library_chunks)"""
     out = []
     for dp, _, fs in os.walk(romfs):
         for f in fs:
             if not f.endswith('.utoc'): continue
             try:
-                if Toc(os.path.join(dp, f), b'\0' * 32).of_type(IO_SHADER_LIBRARY): out.append(os.path.join(dp, f))
+                if Toc(os.path.join(dp, f), b'\0' * 32).shader_library_chunks(): out.append(os.path.join(dp, f))
             except (OSError, ValueError, struct.error, IndexError): pass   # truncated headers or chunk/block records
     return sorted(out)
 
@@ -544,11 +646,13 @@ def job(romfs, main_nso, work, decode=None):
     os.makedirs(os.path.join(work, 'archives'), exist_ok=True)
     img, lo, hi = nso_image(main_nso); key = None; listing, recs = [], []
     tocs = io_shader_tocs(romfs)
-    if tocs and not decode: raise ValueError(f'{tocs[0]}: IoStore shader libraries need the game\'s decoder (decode)')
+    # No decoder is not refused up front any more: a library whose container blocks and shader groups are
+    # stored, zlib or LZ4 (a UE4 IoStore game, Kimetsu) decodes whole here. Only a stream that really is
+    # Oodle asks for decode, and Toc.read / io_group_bytes say so by name when it is missing.
     names = archive_names(romfs)
     for tp in tocs:
         t = Toc(tp)
-        for i in t.of_type(IO_SHADER_LIBRARY):
+        for i in t.shader_library_chunks():
             name = io_library_name(t, i, names) + '.ushaderbytecode'; b = io_archive(t, i, decode)
             open(os.path.join(work, 'archives', name), 'wb').write(b)
             listing.append(dict(name=name, pak=os.path.relpath(tp, romfs), path=f'chunk {t.ids[i].hex()}', shaders=len(archive(b)['shaders']), compressed=0, compression='IoStore, decoded'))

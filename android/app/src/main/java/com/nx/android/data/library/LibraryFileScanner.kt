@@ -141,6 +141,7 @@ object LibraryFileScanner {
         RuntimeBuildMarker(
             profileH = o.optString("profile_h"),
             romfs = o.optString("romfs"),
+            envStamp = o.optString("env_stamp"),
         )
     } catch (e: Exception) {
         null

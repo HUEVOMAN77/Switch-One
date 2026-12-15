@@ -141,6 +141,8 @@ class Env @Inject constructor(@ApplicationContext private val ctx: Context, priv
             // the runtimes folder: the runtime a port builds goes here (one folder per title ID, with its
             // build marker), not into the pack — the launch loads it in place, no per-launch copy
             "NX2A_RUNTIMES" to paths.runtimes.absolutePath,
+            // Persistencia (KYVREN): sello del entorno instalado para el marcador del runtime.
+            "NX2A_ENV_STAMP" to storedPayloadStamp(),
             "PYTHONUNBUFFERED" to "1",
             "PYTHONIOENCODING" to "utf-8",
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT" to "1",

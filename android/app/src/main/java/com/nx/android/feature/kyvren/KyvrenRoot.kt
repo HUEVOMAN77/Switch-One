@@ -135,6 +135,7 @@ import com.nx.android.domain.MountLaunchGuard
 import com.nx.android.domain.MountLibrary
 import com.nx.android.domain.Ported
 import com.nx.android.domain.PreparedNotice
+import com.nx.android.domain.PreparedPackReuse
 import com.nx.android.domain.AppliedRecovery
 import com.nx.android.domain.FirmwareAssistant
 import com.nx.android.domain.TurboMode
@@ -561,6 +562,27 @@ fun KyvrenRoot(
     /** Arranca el siguiente de la cola si no hay nada en curso y no toca pausar. */
     fun startNextPrepare() {
         if (currentPrepare != null || port.running) return
+        // Última defensa de persistencia: un trabajo de fondo encolado con
+        // una lista vieja (o antes del escaneo) no re-portea un paquete que
+        // ya está listo y verificado; se retoma tal cual. Lo que Edward
+        // tocó (comprimir, volver a clásico, reparar) nunca se salta.
+        val stale = prepareQueue.filter { job ->
+            !job.tapped && library.games.any { entry ->
+                (entry.titleId.equals(job.titleId, ignoreCase = true) ||
+                    entry.titleId.equals(job.key, ignoreCase = true)) &&
+                    alreadyPrepared(entry)
+            }
+        }
+        if (stale.isNotEmpty()) {
+            prepareQueue = prepareQueue - stale.toSet()
+            actions.onToast(
+                if (stale.size == 1) {
+                    "${stale.first().name} ya estaba preparado: lo retomo sin volver a portear"
+                } else {
+                    "${stale.size} juegos ya estaban preparados: los retomo sin volver a portear"
+                }
+            )
+        }
         val next = prepareQueue.firstOrNull() ?: run {
             queuePausedReason = null
             queuePauseOverride = false
@@ -578,6 +600,10 @@ fun KyvrenRoot(
             queuePauseCanOverride = false
             return
         }
+        // Un trabajo de fondo tampoco arranca a ciegas mientras la
+        // biblioteca todavía no publicó su escaneo: podría ser un paquete
+        // ya listo que la lista aún no muestra.
+        if (!next.tapped && (library.scanning || !library.scannedOnce)) return
         if (!next.tapped && !queuePauseOverride) {
             queuePauseCheck()?.let { pause ->
                 queuePausedReason = pause
@@ -640,6 +666,26 @@ fun KyvrenRoot(
     }
 
     /**
+     * ¿Este juego ya está preparado y se retoma tal cual? El paquete entero
+     * (o entero salvo el runtime, que el lanzamiento reconstruye solo) no se
+     * re-portea por instalar otra versión encima. Un paquete del método
+     * anterior (montado) cuenta como preparado acá: su conversión nunca se
+     * hace en segundo plano sin el toque de Edward (play() la decide).
+     */
+    fun alreadyPrepared(entry: GameEntry): Boolean {
+        val pack = entry.pack ?: return false
+        if (library.statusOf(entry) != GameStatus.DONE) return false
+        // Un importado es carpeta del jugador: nunca se re-portea solo.
+        if (entry.isImported) return true
+        if (pack.romfsMount.isNotBlank()) return true
+        val verdict = PreparedPackReuse.verify(
+            pack.pack, entry.titleId,
+            File(context.filesDir, "runtimes/${entry.titleId.lowercase()}"),
+        ).verdict
+        return verdict != PreparedPackReuse.Verdict.REPREPARE
+    }
+
+    /**
      * Encola de fondo las entradas de carpeta visibles con base presente y
      * sin paquete listo. Sin entorno, claves o acceso no encola ni avisa:
      * cuando eso se resuelva, el próximo escaneo o apertura encola. Un
@@ -649,8 +695,13 @@ fun KyvrenRoot(
      */
     fun enqueueAutoPrepares(retryFailed: Boolean = false) {
         if (prepareBlockedReason() != null) return
+        // Persistencia: sin el escaneo de la biblioteca publicado, la lista
+        // vacía parece «sin preparar» y la cola re-porteaba todo lo ya
+        // preparado al abrir tras instalar otra versión. Se espera al
+        // escaneo; el LaunchedEffect de scannedOnce/scanning reintenta.
+        if (library.scanning || !library.scannedOnce) return
         val prepared = library.games
-            .filter { library.statusOf(it) == GameStatus.DONE }
+            .filter { alreadyPrepared(it) }
             .map { it.titleId.uppercase() }.toSet()
         // Un comprimido roto no figura DONE y su entrada de carpeta
         // reaparece: no se auto-convierte a montado en segundo plano sin
@@ -1772,9 +1823,13 @@ fun KyvrenRoot(
         }
     }
 
-    // Con entorno y claves listos, lo guardado se encola aunque el
-    // reescaneo todavía esté leyendo la carpeta (encolar es idempotente).
-    LaunchedEffect(setupDone, environmentSetup.ready, prefs.keys) {
+    // Con entorno y claves listos se encola lo que falte, pero solo con el
+    // escaneo de la biblioteca publicado: antes, la lista vacía parecía
+    // «sin preparar» y se re-porteaba lo ya listo (persistencia).
+    LaunchedEffect(
+        setupDone, environmentSetup.ready, prefs.keys,
+        library.scannedOnce, library.scanning,
+    ) {
         if (setupDone && environmentSetup.ready && prefs.keys.isNotBlank()) {
             enqueueAutoPrepares()
         }

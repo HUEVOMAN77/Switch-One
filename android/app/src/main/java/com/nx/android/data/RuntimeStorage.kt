@@ -42,6 +42,7 @@ class RuntimeStorage @Inject constructor(private val paths: AppPaths) {
         RuntimeBuildMarker(
             profileH = o.optString("profile_h"),
             romfs = o.optString("romfs"),
+            envStamp = o.optString("env_stamp"),
         )
     } catch (_: Exception) {
         null
@@ -91,6 +92,7 @@ class RuntimeStorage @Inject constructor(private val paths: AppPaths) {
         pending.writeText(JSONObject().let { o ->
             o.put("profile_h", marker.profileH)
             o.put("romfs", marker.romfs)
+            o.put("env_stamp", marker.envStamp)
             o.toString()
         })
         if (!pending.renameTo(File(dir, MARKER_FILE))) {

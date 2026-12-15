@@ -661,6 +661,19 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private data class PrepareOutcome(val ok: Boolean = false, val hostPath: String = "", val reason: String = "")
 
+    /**
+     * El sello del entorno instalado (.nx2a-payload, lo escribe Env al
+     * reconstruir el entorno): si el marcador del runtime trae otro, el host
+     * se compiló con el entorno anterior y solo el host se reconstruye al
+     * jugar, sin re-portear el juego. Marcador viejo sin sello = comodín:
+     * nunca se fuerza la reconstrucción de un juego que ya anda.
+     */
+    private fun currentEnvStamp(): String = try {
+        File(paths.files, ".nx2a-payload").readText().trim()
+    } catch (_: Exception) {
+        ""
+    }
+
     private suspend fun prepareRuntime(pack: File): PrepareOutcome {
         applyAutoDriver(pack)
         val ported = LibraryFileScanner.portFromPack(pack)
@@ -681,7 +694,8 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                         RuntimeLibraries.copyForLaunch(ported, dir)
                     }
                     // 拷完由 App 写入构建标记（标记最后落盘：它在就说明运行库完整，下次启动直接加载）。
-                    runtimeStorage.writeMarker(dir, RuntimeBuildMarker(profileH = ported.profileH))
+                    runtimeStorage.writeMarker(dir, RuntimeBuildMarker(
+                        profileH = ported.profileH, envStamp = currentEnvStamp()))
                 } catch (e: Exception) {
                     return PrepareOutcome(reason = e.message.orEmpty().ifBlank { e.javaClass.simpleName })
                 }
@@ -694,10 +708,30 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         } else {
             // 新格式：运行库是统一目录里的正本，标记在就零拷贝加载——App 更新不动它（不按版本重建）；
             // 只有标记没了或文件不完整（无法加载）才就地重建，重建把运行库写回目录，启动判断只读目录侧。
-            if (!forceRebuild && runtimeStorage.complete(dir) && runtimeStorage.matches(ported, runtimeStorage.readMarker(dir))) {
+            // Persistencia (KYVREN): si el entorno cambió desde que se compiló
+            // este host (sello del marcador != sello instalado, ambos con
+            // valor), solo el host se reconstruye acá; el paquete, los
+            // shaders y el contenedor quedan como estaban, sin re-portear.
+            // Si esa reconstrucción falla y el host anterior está entero, se
+            // juega con el anterior: actualizar nunca deja sin jugar.
+            val marker = runtimeStorage.readMarker(dir)
+            val envStale = !forceRebuild && marker != null &&
+                marker.envStamp.isNotEmpty() && currentEnvStamp().isNotEmpty() &&
+                marker.envStamp != currentEnvStamp() &&
+                runtimeStorage.complete(dir) && runtimeStorage.matches(ported, marker)
+            if (!forceRebuild && !envStale && runtimeStorage.complete(dir) && runtimeStorage.matches(ported, marker)) {
                 return PrepareOutcome(ok = true, hostPath = runtimeStorage.hostOf(dir).absolutePath)
             }
-            rebuild(pack)?.let { return it }
+            val rebuildFailure = rebuild(pack)
+            if (rebuildFailure != null) {
+                if (envStale && runtimeStorage.complete(dir) &&
+                    runtimeStorage.matches(ported, runtimeStorage.readMarker(dir))
+                ) {
+                    return PrepareOutcome(ok = true,
+                        hostPath = runtimeStorage.hostOf(dir).absolutePath)
+                }
+                return rebuildFailure
+            }
         }
         // 重建之后（或目录里已就位的那份）：清单与标记都核对过了，这里只认目录
         val fresh = LibraryFileScanner.portFromPack(pack) ?: ported

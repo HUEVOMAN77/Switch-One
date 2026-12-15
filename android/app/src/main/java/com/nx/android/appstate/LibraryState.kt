@@ -57,6 +57,9 @@ class LibraryState @Inject constructor(private val port: PortState,
 
     var scanning by mutableStateOf(false); private set
 
+    /** El primer escaneo ya publicó: antes de eso la lista vacía no dice «sin preparar». La cola automática de KYVREN espera este flag. */
+    var scannedOnce by mutableStateOf(false); private set
+
     /** 行视图里选中的游戏（hero），随列表伸缩 */
     var heroIndex by mutableStateOf(0); private set
 
@@ -78,7 +81,7 @@ class LibraryState @Inject constructor(private val port: PortState,
                     .onFailure { AppLog.line("Library snapshot failed: ${it.message}") }
             }
         },
-        publish = { games = it },
+        publish = { games = it; scannedOnce = true },
         setScanning = { scanning = it },
         onFailure = { AppLog.line("Library scan failed: ${it.message}") },
     )

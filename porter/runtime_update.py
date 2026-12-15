@@ -48,13 +48,16 @@ def runtimes_root():
     return Path(given) if given else None
 
 
-def build_marker(profile_h, romfs=''):
+def build_marker(profile_h, romfs='', env_stamp=None):
     """The build fingerprint the runtime was made with: the profile it was built from (the game_profile.h's
     hash — the alias headroom is in there) and where the game's files live (the RomFS is not in the pack: the
     host reads it from there). The marker goes in last, so its presence says the runtime is whole; the app
     loads a runtime that has one and never rebuilds it for a version difference (an app update leaves every
     pack's runtime alone: a rebuild happens only when the runtime is missing or the player asks for it)."""
-    return {'profile_h': profile_h or '', 'romfs': romfs or ''}
+    if env_stamp is None:
+        env_stamp = os.environ.get('NX2A_ENV_STAMP', '')
+    return {'profile_h': profile_h or '', 'romfs': romfs or '',
+            'env_stamp': env_stamp or ''}
 
 
 def embed_profile(pack: Path, title_id: str, profile_dir: Path) -> bool:

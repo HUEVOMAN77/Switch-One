@@ -109,7 +109,7 @@ static int ctl_index(const char *name) {   // theme.tsv's name of a control (ove
 static int dbz_game(void) {
     const char *id = getenv("DM_GAME_ID");
 #ifdef DM_GAME_ID
-    if (!id || !*id) id = DM_GAME_ID;
+    if (!id) id = DM_GAME_ID;   // only a per-game build whose shell gave no id at all: an empty DM_GAME_ID is the shell saying "no game", never FighterZ
 #endif
     if (!id) return 0;
     const char *want = "0100A250097F0000";
@@ -207,9 +207,12 @@ const ov_theme *dm_overlay_theme(int layout) {
             } else if (sscanf(line, "sprite\t%15s\t%15s\t%15s\t%15s\t%f\t%f\t%f\t%f\t%f\t%f", lay, ctl, dir, st, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5]) == 10) {
                 if (strcmp(lay, LAYOUT[layout])) continue;
                 int c = ctl_index(ctl), s = !strcmp(st, "idle") ? OVT_IDLE : !strcmp(st, "held") ? OVT_HELD : !strcmp(st, "knob") ? OVT_KNOB : !strcmp(st, "decor") ? OVT_DECOR : -1;
-                int d = !strcmp(dir, "right") ? 0 : !strcmp(dir, "left") ? 1 : !strcmp(dir, "down") ? 2 : !strcmp(dir, "up") ? 3 : -1;
+                // theme.tsv's part is "-" for every control but the d-pad (ov_tsprite's dir is -1, none, and the drawing
+                // only reads it for the d-pad): rejecting it left every game with only the d-pad's 8 sprites drawn
+                // (the touches still worked, the layout is separate). Only a part that is neither "-" nor a direction goes.
+                int d = !strcmp(dir, "-") ? -1 : !strcmp(dir, "right") ? 0 : !strcmp(dir, "left") ? 1 : !strcmp(dir, "down") ? 2 : !strcmp(dir, "up") ? 3 : -2;
                 int finite = 1; for (int j = 0; j < 6; j++) finite &= isfinite(f[j]) != 0;
-                if (c < 0 || s < 0 || d < 0 || !finite || f[2] <= 0 || f[3] <= 0 || f[2] > 8192 || f[3] > 8192 || f[0] < -8192 || f[0] > 16384 || f[1] < -8192 || f[1] > 16384 || f[4] < -8192 || f[4] > 8192 || f[5] < -8192 || f[5] > 8192) { LOG("[RED] [overlay] gamepad theme: a sprite of an unknown control, direction or state, or with bad geometry (%s %s %s): left out", ctl, dir, st); continue; }
+                if (c < 0 || s < 0 || d < -1 || !finite || f[2] <= 0 || f[3] <= 0 || f[2] > 8192 || f[3] > 8192 || f[0] < -8192 || f[0] > 16384 || f[1] < -8192 || f[1] > 16384 || f[4] < -8192 || f[4] > 8192 || f[5] < -8192 || f[5] > 8192) { LOG("[RED] [overlay] gamepad theme: a sprite of an unknown control, direction or state, or with bad geometry (%s %s %s): left out", ctl, dir, st); continue; }
                 if (t->n == cap) { cap = cap ? 2 * cap : 64; t->sp = realloc(t->sp, (size_t)cap * sizeof *t->sp); if (!t->sp) { LOG("[RED] [overlay] gamepad theme sprite table allocation failed: drawn without a theme"); bad = 1; break; } }
                 t->sp[t->n++] = (ov_tsprite){c, d, s, f[0], f[1], f[2], f[3], f[4], f[5]};
             }
@@ -218,8 +221,9 @@ const ov_theme *dm_overlay_theme(int layout) {
         if (bad || !t->px || !t->n || t->dh <= 0 || t->scale <= 0) {
             if (!bad) LOG("[RED] [overlay] the gamepad theme has no %s layout: the gamepad is drawn without a theme", LAYOUT[layout]);
             free(t->px); free(t->sp); memset(t, 0, sizeof *t);
-        } else { t->layout = layout; if (dbz_game()) dbz_recolour(t);
-                 LOG("[overlay] gamepad theme, %s layout: %d sprites, atlas %dx%d", LAYOUT[layout], t->n, t->w, t->h); }
+        } else { t->layout = layout; int dbz = dbz_game(); if (dbz) dbz_recolour(t);
+                 const char *gid = getenv("DM_GAME_ID");
+                 LOG("[overlay] gamepad theme, %s layout: %d sprites, atlas %dx%d, game %s, dbz %s", LAYOUT[layout], t->n, t->w, t->h, gid && *gid ? gid : "(none)", dbz ? "on" : "off"); }
     }
     pthread_mutex_unlock(&g_mu);
     return t->n ? t : NULL;

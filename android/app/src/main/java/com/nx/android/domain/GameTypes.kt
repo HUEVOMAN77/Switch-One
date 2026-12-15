@@ -233,5 +233,10 @@ data class Ported(
  */
 data class RuntimeBuildMarker(
     val profileH: String,
-    val romfs: String = "",   // where the game's files live (the RomFS is not in the pack: the host reads it from there)
+    val romfs: String = "",
+
+    // Persistencia (KYVREN): sello del entorno con el que se compiló este host.
+    // Si el entorno instalado trae otro, solo el host se reconstruye al jugar.
+    // Vacío (marcador viejo) = comodín.
+    val envStamp: String = "",   // where the game's files live (the RomFS is not in the pack: the host reads it from there)
 )
