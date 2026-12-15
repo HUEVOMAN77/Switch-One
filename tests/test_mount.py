@@ -508,6 +508,7 @@ class MountReader(unittest.TestCase):
                '-I', str(REPO / 'nxnative/dm/third_party/zstd'),
                str(REPO / 'nxnative/dm/mount/tests/t_mount.c'),
                str(REPO / 'nxnative/dm/mount/dm_mount.c'),
+               str(REPO / 'nxnative/dm/mount/dm_kvpk.c'),
                str(REPO / 'nxnative/dm/mount/dm_rom_provider.c'),
                str(REPO / 'nxnative/dm/third_party/zstd/zstddeclib.c'),
                '-lpthread', '-o', str(cls.harness)]
