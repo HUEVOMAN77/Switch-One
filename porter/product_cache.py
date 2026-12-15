@@ -65,6 +65,12 @@ def write_json(path, record):
         with tmp.open('w', encoding='utf-8') as f:
             json.dump(record, f, sort_keys=True); f.write('\n'); f.flush(); os.fsync(f.fileno())
         os.replace(tmp, path)
+    try:   # the rename itself durable, not only the file's bytes
+        fd = os.open(path.parent, os.O_RDONLY)
+        try: os.fsync(fd)
+        finally: os.close(fd)
+    except OSError:
+        pass
 
 
 def stamp(path, key, product, note='', complete=True, companions=()):

@@ -12,7 +12,7 @@ port's options, and a universal pack's runtime rebuild builds the universal host
 The host side itself (the accessors, the safe service answers, the missing-shader log) is C: build.py --universal
 --only-compile covers its compilation, and the Nova 10 run is the phase's proof.
 """
-import json, os, re, tempfile, unittest
+import hashlib, json, os, re, struct, tempfile, unittest
 from unittest import mock
 from pathlib import Path
 
@@ -132,19 +132,38 @@ class UniversalShaders(unittest.TestCase):
             root = Path(t)
             pack, build = root / 'pack' / 'captured_shaders', root / 'build' / 'captured_shaders'
             pack.mkdir(parents=True); build.mkdir(parents=True)
-            (pack / '0123456789abcdef.bin').write_bytes(b'DMSC-new')
-            (pack / 'fedcba9876543210.bin').write_bytes(b'DMSC-pack-copy')
-            (build / 'fedcba9876543210.bin').write_bytes(b'DMSC-build-copy')
+
+            def capture(body):
+                # Una captura real: DMSC + largos + control/código, y el
+                # nombre es el hash de ese cuerpo (shader_vk.py captured()).
+                name = hashlib.sha256(body).hexdigest()[:16] + '.bin'
+                data = b'DMSC' + struct.pack('<2I', len(body), 0) + body
+                return name, data
+
+            new_name, new_data = capture(b'control-new')
+            kept_name, kept_data = capture(b'control-kept')
+            (pack / new_name).write_bytes(new_data)
+            (pack / kept_name).write_bytes(kept_data)
+            (build / kept_name).write_bytes(kept_data)
             (pack / 'notes.txt').write_bytes(b'not a capture')
-            (pack / '0123456789abcdef.bin.part').write_bytes(b'half a capture')
+            (pack / (new_name + '.part')).write_bytes(b'half a capture')
             got = universal.merge_captures(pack, build)
-            self.assertEqual(got, ['0123456789abcdef.bin'])
-            self.assertEqual((build / '0123456789abcdef.bin').read_bytes(), b'DMSC-new')
-            self.assertEqual((build / 'fedcba9876543210.bin').read_bytes(), b'DMSC-build-copy',
+            self.assertEqual(got, [new_name])
+            self.assertEqual((build / new_name).read_bytes(), new_data)
+            self.assertEqual((build / kept_name).read_bytes(), kept_data,
                              'a capture already in the build folder stays as it is')
             self.assertFalse((build / 'notes.txt').exists())
             self.assertEqual(universal.merge_captures(root / 'missing', build), [], 'no pack captures is not an error')
             self.assertEqual(universal.merge_captures(pack, build), [], 'merging again brings nothing new')
+            # Una copia corrupta en destino no se queda para siempre por
+            # tener el nombre: la entera la reemplaza. Y una captura que no
+            # hashea a su nombre no entra al pool.
+            (build / new_name).write_bytes(b'DMSC-corrupt')
+            self.assertEqual(universal.merge_captures(pack, build), [new_name])
+            self.assertEqual((build / new_name).read_bytes(), new_data)
+            (pack / '0123456789abcdef.bin').write_bytes(b'DMSC-not-its-hash')
+            self.assertEqual(universal.merge_captures(pack, build), [])
+            self.assertFalse((build / '0123456789abcdef.bin').exists())
 
     def _port(self):
         from porter.phone_port import Options, PhonePort
@@ -176,13 +195,16 @@ class UniversalShaders(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
             pack = root / 'pack'; (pack / 'captured_shaders').mkdir(parents=True)
-            (pack / 'captured_shaders' / '0123456789abcdef.bin').write_bytes(b'DMSC')
+            body = b'control-captured'
+            name = hashlib.sha256(body).hexdigest()[:16] + '.bin'
+            data = b'DMSC' + struct.pack('<2I', len(body), 0) + body
+            (pack / 'captured_shaders' / name).write_bytes(data)
             port = self._port()
             port.aw = root / 'build' / 'android'; port.aw.mkdir(parents=True)
             port.data_dir = lambda: pack
             with mock.patch.object(pipeline.Port, 'pull_captures', lambda self: None):
                 PhonePort.pull_captures(port)
-            self.assertEqual((port.aw / 'captured_shaders' / '0123456789abcdef.bin').read_bytes(), b'DMSC')
+            self.assertEqual((port.aw / 'captured_shaders' / name).read_bytes(), data)
 
 
 class UniversalSoundVideo(unittest.TestCase):
@@ -307,10 +329,17 @@ class UniversalRobustness(unittest.TestCase):
             self.assertIsNone(universal.fetch_bundle(cache, 'b' * 64, other, oreport))
             self.assertIsNone(universal.fetch_bundle(cache, 'not-a-key', other, oreport))
             self.assertFalse(universal.publish_bundle(cache, '../escape', dmsv, report, 'x'))
+            # Un slot incompleto no bloquea la clave para siempre: publicar
+            # de nuevo lo reemplaza entero.
+            slot = cache / 'bundles' / 'bb' / ('b' * 64)
+            slot.mkdir(parents=True)
+            (slot / 'shaders.dmsv').write_bytes(b'half')
+            self.assertTrue(universal.publish_bundle(cache, 'b' * 64, dmsv, report, 'whole again'))
+            self.assertEqual(universal.fetch_bundle(cache, 'b' * 64, other, oreport), 'whole again')
 
     def test_compat_list_is_checked_evidence(self):
         self.assertEqual(universal.compat_rows(), [], 'no game run without a profile yet: the list starts empty')
-        row = ('01002B30028F6000\tCeleste\t1.4.1.1\tHuawei Nova 10\tsystem\tplayable\t60\tyes\tnone\t-\t'
+        row = ('01002B30028F6000\tCeleste\t1.4.1.1\tHuawei Nova 10\tsystem\tpackage\tplayable\t60\tyes\tnone\t-\t'
                '2026-12-12\tprologue played, save kept')
         rows = universal.compat_rows(row + '\n')
         self.assertEqual(rows[0]['status'], 'playable')
@@ -328,7 +357,7 @@ class UniversalRobustness(unittest.TestCase):
         gen = importlib.util.module_from_spec(spec); spec.loader.exec_module(gen)
         self.assertIn('lista está vacía', gen.universal_compat_table())
         row = universal.compat_rows(
-            '01002B30028F6000\tCeleste\t1.4.1.1\tHuawei Nova 10\tsystem\tplayable\t60\tyes\tnone\t-\t'
+            '01002B30028F6000\tCeleste\t1.4.1.1\tHuawei Nova 10\tsystem\tpackage\tplayable\t60\tyes\tnone\t-\t'
             '2026-12-12\tprologue played, save kept\n')
         table = gen.universal_compat_table(row)
         for cell in ('Celeste', 'Huawei Nova 10', 'sistema', 'jugable', '60', 'no trae'):

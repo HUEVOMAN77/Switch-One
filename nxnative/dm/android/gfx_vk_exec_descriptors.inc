@@ -257,7 +257,7 @@ uint64_t g_set_hits, g_set_new, g_ns_set_build, g_ns_set_hash, g_ns_set_new;
 // Bounded and leak-only: PSETC entries, an append-only key arena, capped pools/arena in gfx_vk_core.c; when any cap
 // fills, new sets simply stop being cached. With the flag off none of this runs and Wonder's path is byte-identical.
 enum { PSETC = 8192 };
-static struct { uint64_t h; VkDescriptorSetLayout l; VkDescriptorSet set; size_t off, n; } g_psetc[PSETC];
+static struct { uint64_t h; VkDescriptorSetLayout l; VkDescriptorSet set; size_t off, n; uint64_t tex, samp; uint32_t pool; } g_psetc[PSETC];   // tex/samp/pool generations at creation: a hit after a view, sampler or pool buffer was destroyed (and its handle reused) would bind a stale descriptor
 static uint64_t g_pset_keys[SET_KEY_ARENA_WORDS]; static size_t g_pset_key_used;
 uint64_t g_pset_hit, g_pset_new, g_pset_poisoned, g_persist_poison;   // persistent hits/new, collects refused for scratch, poison events   // descriptor sets: reused, new; time collecting their descriptors, hashing them, allocating and writing new ones
 // Content hash only indexes a cache: set_key/drv_shared still compare every byte before reuse.
@@ -765,10 +765,11 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     if (g_set_key_epoch != g_set_epoch) { g_set_key_used = 0; g_set_key_epoch = g_set_epoch; }
     unsigned k = (unsigned)(h % SETC); uint64_t tb2 = tick(); g_ns_set_hash += tb2 - tb1;
     int cacheable = nk && !g_tracing && !g_x_nosetc;
-    int persistable = cacheable && g_x_setcache && !indirect_c0 && g_persist_poison == poison0 &&
-                      g_cbpath[1] + g_cbpath[2] == cbpath0 && g_tbuf_copies == tc0;
+    int persistable = cacheable && g_x_setcache && !g_x_nodrvc && !indirect_c0 && g_persist_poison == poison0 &&
+                      g_cbpath[1] + g_cbpath[2] == cbpath0 && g_tbuf_copies == tc0;   // !g_x_nodrvc: with it drv_shared falls back to per-submission scratch, which must not persist
     unsigned pk = (unsigned)(h % PSETC);
     if (persistable && g_psetc[pk].set && g_psetc[pk].h == h && g_psetc[pk].l == s->dsl && g_psetc[pk].n == nk &&
+        g_psetc[pk].tex == gtex && g_psetc[pk].samp == gsamp && g_psetc[pk].pool == gpool &&
         !memcmp(g_pset_keys + g_psetc[pk].off, key, nk * sizeof *key)) { g_set_hits++; g_pset_hit++; set = g_psetc[pk].set; }
     else if (cacheable && g_setc[k].epoch == g_set_epoch && g_setc[k].h == h && g_setc[k].l == s->dsl && g_setc[k].n == nk &&
         !memcmp(g_set_keys + g_setc[k].off, key, nk * sizeof *key)) { g_set_hits++; set = g_setc[k].set; }
@@ -778,7 +779,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             for (uint32_t i = 0; i < nw; i++) w[i].dstSet = set;
             vkUpdateDescriptorSets(V.dev, nw, w, 0, NULL); g_set_new++; g_pset_new++;
             memcpy(g_pset_keys + g_pset_key_used, key, nk * sizeof *key);
-            g_psetc[pk].h = h; g_psetc[pk].l = s->dsl; g_psetc[pk].set = set; g_psetc[pk].off = g_pset_key_used; g_psetc[pk].n = nk;
+            g_psetc[pk].h = h; g_psetc[pk].l = s->dsl; g_psetc[pk].set = set; g_psetc[pk].off = g_pset_key_used; g_psetc[pk].n = nk; g_psetc[pk].tex = gtex; g_psetc[pk].samp = gsamp; g_psetc[pk].pool = gpool;
             g_pset_key_used += nk; g_ns_set_new += tick() - tb2;
         } else { set = vk_alloc_set(s->dsl); g_set_new++;
         for (uint32_t i = 0; i < nw; i++) w[i].dstSet = set;

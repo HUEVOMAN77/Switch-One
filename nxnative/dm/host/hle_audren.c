@@ -122,6 +122,7 @@ static void *g_ev;          // the game's renderer event object (SDK 4: rebound 
 static int g_sdk4_direct;   // SDK 4: render directly and signal g_ev from the host, never the SDK's public exec
 static _Atomic(uint8_t *) g_sdk4_sys;   // SDK 4: the real AudioRenderSystem from the Update/impl hooks (g_handle[0] is not the impl there: mode/device read off it never read 1/1, so every thread render returned early and only catch-up frames produced sound)
 static Result render_once(uint8_t *sys, int16_t *dst, int *nout);
+static _Atomic int g_rs_reset;   // a reopened renderer must not resample through the last one's tail (up_3_2)
 static void ev_check(void) {
     void **slot = (void **)g_handle[1]; if (!g_ev_layout || !slot || !*slot) return;
     uint8_t st = ((const uint8_t *)*slot)[0x28]; if (st == 1 || st == 2) return;
@@ -217,11 +218,12 @@ static Result ar_open(void **handle, void *ev, const uint8_t *param, void *work,
     if (atomic_load(&g_open)) { LOG("[RED] audren: a second renderer (the host drives only one)"); return r; }
     g_handle[0] = handle[0]; g_handle[1] = handle[1];
     { void **slot = (void **)handle[1]; uint8_t st = slot && *slot ? ((const uint8_t *)*slot)[0x28] : 0; g_ev_layout = (st == 1 || st == 2) && ev && *slot == ev && !DM_SDK_OLD(dm_sdk_major()); }
-    g_ev = ev; g_sdk4_direct = dm_sdk_major() == 4;
+    g_ev = ev; g_sdk4_direct = dm_sdk_major() == 4; atomic_store(&g_sdk4_sys, NULL); atomic_store(&g_rs_reset, 1);
     if (g_sdk4_direct && ev) { hle_rebind_system_event(ev, 1);   // auto-clear kernel event in the game's object, before the game can wait on it
         LOG("audren: SDK 4 renderer: the host renders directly and signals its own event (the SDK's ExecuteAudioRendererRendering aborts after the first frame in DRAGON BALL FighterZ)"); }
     atomic_store(&g_open, 1);
     g_render_tt = dm_guest_thread_spawn(render_main, NULL, 9, 0x10000);
+    if (!g_render_tt) { LOG("[RED] audren: the render thread could not start: only catch-up frames will render"); atomic_store(&g_open, 0); g_handle[0] = g_handle[1] = NULL; g_ev = NULL; g_sdk4_direct = 0; }
     return r;
 }
 HLE_FORCE("_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEventERKNS0_22AudioRendererParameterEPvm", "open the renderer (with event): CPU rendering + manual execution, the host starts a render thread",
@@ -232,7 +234,7 @@ HLE_FORCE("_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE", "close 
     static void (*orig)(void *, void *); if (!orig) orig = gsym("_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE");
     // Join the render thread first (it checks g_open every round and at most every 10 ms while waiting for the output): it may be inside exec(), which uses the renderer the SDK is about to free.
     // A fixed 20 ms sleep used to stand in for this, and a renderer reopened inside that window ran a second thread over the first one's static buffers
-    if (obj == g_handle[0] && g_render_tt) { atomic_store(&g_open, 0); dm_guest_thread_join(g_render_tt); g_render_tt = NULL; g_ev = NULL; g_sdk4_direct = 0; atomic_store(&g_sdk4_sys, NULL); }
+    if (obj == g_handle[0]) { atomic_store(&g_open, 0); if (g_render_tt) dm_guest_thread_join(g_render_tt); g_render_tt = NULL; g_handle[0] = g_handle[1] = NULL; g_ev = NULL; g_sdk4_direct = 0; atomic_store(&g_sdk4_sys, NULL); }
     void *owned = objmap_del(obj);
     orig(obj, state);
     free(owned);   // the host-backed CPU work buffer (ar_open), after the render thread has joined and the SDK is done
@@ -254,7 +256,7 @@ static int g_sink_id = 0x13, g_hdr6, g_hdr21, g_sink4;
 static int cmd_size(const uint8_t *q) { return g_hdr21 ? *(const int16_t *)(q + 2) : g_hdr6 ? *(const int16_t *)(q + 4) : *(const int16_t *)(q + 6); }
 static int cmd_id(const uint8_t *q) { return g_hdr21 ? q[1] : g_hdr6 ? *(const int16_t *)(q + 6) : q[5]; }
 static int cmd_on(const uint8_t *q) { return g_hdr21 ? q[0] & 1 : g_hdr6 ? q[0x10] : q[4]; }
-static int cmd_ok(const uint8_t *q, const uint8_t *end) { int n = cmd_size(q); return g_hdr21 ? n >= 0x10 && q + n <= end : *(const uint32_t *)q == 0xcafebabeu && n > 0; }
+static int cmd_ok(const uint8_t *q, const uint8_t *end) { if (q + 0x10 > end) return 0; int n = cmd_size(q); return n >= 0x10 && q + n <= end && (g_hdr21 || *(const uint32_t *)q == 0xcafebabeu); }   // every layout: the walk stays inside the generated list
 static int sink_body(void) { return g_hdr21 ? -8 : 0; }   // where DeviceSink's fields sit relative to SDK 8–20
 static int cmd_walks(const uint8_t *cl, uint32_t ncmd, const uint8_t *end) {
     const uint8_t *q = cl + 0x20;
@@ -274,6 +276,7 @@ HLE_FORCE("_ZN2nn5audio6server16UpsamplerManager8AllocateEv", "upsampler for a D
 enum { RS_T = 16 };
 static uint32_t up_3_2(const int32_t *in, uint32_t n, int32_t *out) {
     static float h[3][RS_T]; static int32_t buf[2 * (RS_T - 1 + FRAME_MAX)]; static uint32_t pos;   // pos: the next output's position in thirds of an input sample, from the frame start
+    if (atomic_exchange(&g_rs_reset, 0)) { memset(buf, 0, sizeof buf); pos = 0; }
     if (!h[0][RS_T / 2 - 1]) {
         for (int p = 0; p < 3; p++) {
             double sum = 0, w[RS_T];
@@ -297,6 +300,7 @@ static uint32_t up_3_2(const int32_t *in, uint32_t n, int32_t *out) {
     return m;
 }
 static int capture(const uint8_t *cl, size_t len, int16_t *dst) {
+    if (!cl || len < 0x20) return 0;
     uint32_t ncmd = *(const uint32_t *)(cl + 4), samples = *(const uint32_t *)(cl + 0x14), rate = *(const uint32_t *)(cl + 0x18);
     const int32_t *mix = *(const int32_t *const *)(cl + 8); const uint8_t *cend = cl + len;
     static int logged, hist_logged, layout_done;
@@ -325,24 +329,26 @@ static int capture(const uint8_t *cl, size_t len, int16_t *dst) {
         int size = cmd_size(c);
         if (!cmd_ok(c, cend)) { if (!logged++) LOG("[RED] audren: command %u in the command list is malformed (first word %#x size %d)", i, *(const uint32_t *)c, size); return 0; }
         if (cmd_id(c) == g_sink_id && cmd_on(c)) {
+            if (size < (g_sink4 ? 0x130 : 0x148 + sink_body())) { if (!logged++) LOG("[RED] audren: DeviceSink command of %d bytes is too short for its fields", size); return 0; }
             const uint8_t *b = c + sink_body();
             uint32_t nin = *(const uint32_t *)(b + (g_sink4 ? 0x120 : 0x130)); int16_t in[6];
             for (uint32_t j = 0; j < 6; j++) in[j] = g_sink4 ? ((const int8_t *)(b + 0x124))[j] : ((const int16_t *)(b + 0x134))[j];
             const int32_t *up = *(const int32_t *const *)(b + (g_sink4 ? 0x118 : 0x128));
             if (!logged++) LOG("audren: DeviceSink inputs %u (%d %d …) rate %u samples per frame %u mix buffer %p upsample buffer %p%s", nin, nin ? in[0] : -1, nin > 1 ? in[1] : -1, rate, samples, (void *)mix, (void *)up,
                                rate == 32000 ? " (32 kHz: resampled to 48 kHz on the host)" : "");
-            if (!nin || samples > (rate == 48000 ? FRAME_MAX : FRAME_MAX * 2 / 3 - 1)) return 0;
+            if (!nin || !samples || !mix || samples > (rate == 48000 ? FRAME_MAX : FRAME_MAX * 2 / 3 - 1)) return 0;
             if (rate != 48000 && rate != 32000) { static int once; if (!once++) LOG("[RED] audren: renderer sample rate %u (the SDK takes 32000 or 48000): no sound", rate); return 0; }
             // Input buffers: the mix buffers the DeviceSink inputs name, at the renderer's rate (with CPU rendering the SDK makes no upsampler, below)
-            const int32_t *ch[6]; uint32_t k = nin > 6 ? 6 : nin;
-            for (uint32_t j = 0; j < k; j++) ch[j] = mix + (size_t)in[j] * samples;
+            const int32_t *ch[6]; uint32_t k = nin > 6 ? 6 : nin, nbuf = *(const uint32_t *)(cl + 0x10);
+            for (uint32_t j = 0; j < k; j++) { if (in[j] < 0 || (nbuf && (uint32_t)in[j] >= nbuf)) return 0; ch[j] = mix + (size_t)in[j] * samples; }   // an index outside the mix buffers would read host memory as audio
             // Channel order front-left front-right center LFE back-left back-right; 6 → 2 with the system default downmix coefficients (front 1.0, center 0.707, LFE 0.251, back 0.707, Q15)
             enum { CF = 32768, CC = 23167, CL = 8224, CB = 23167 };
             static int32_t st[FRAME_MAX * 2];   // the stereo downmix before clamping (capture runs under g_render_mu)
             for (uint32_t s = 0; s < samples; s++) {
                 int32_t l, r;
                 if (k >= 6) { int64_t c = (int64_t)ch[2][s] * CC + (int64_t)ch[3][s] * CL;
-                              l = (int32_t)(((int64_t)ch[0][s] * CF + c + (int64_t)ch[4][s] * CB) >> 15); r = (int32_t)(((int64_t)ch[1][s] * CF + c + (int64_t)ch[5][s] * CB) >> 15); }
+                              int64_t ll = ((int64_t)ch[0][s] * CF + c + (int64_t)ch[4][s] * CB) >> 15, rr = ((int64_t)ch[1][s] * CF + c + (int64_t)ch[5][s] * CB) >> 15;
+                              l = ll > INT32_MAX ? INT32_MAX : ll < INT32_MIN ? INT32_MIN : (int32_t)ll; r = rr > INT32_MAX ? INT32_MAX : rr < INT32_MIN ? INT32_MIN : (int32_t)rr; }
                 else { l = ch[0][s]; r = k > 1 ? ch[1][s] : l; }
                 st[2 * s] = l; st[2 * s + 1] = r;
             }
@@ -417,6 +423,7 @@ static Result render_once(uint8_t *sys, int16_t *dst, int *nout) {
     static int (*mode)(void *), (*device)(void *); static uint8_t *(*cbuf)(void *); static size_t (*cbsz)(void *), (*gen)(void *, void *, size_t);
     static span_t (*gen20)(void *, void *, size_t); static size_t mu_off;
     static void (*tmax)(void *, uint32_t), (*setup)(void *, const void *, size_t), (*process)(void *), (*lock)(void *), (*unlock)(void *);
+    pthread_mutex_lock(&g_render_mu);   // the first renders (render thread and a catch-up at once) must not race the statics below
     if (!process) {
         gen20 = guest_sym("_ZN2nn5audio6server17AudioRenderSystem15GenerateCommandENS_4SpanISt4byteEE");
         if (!gen20) {
@@ -434,8 +441,7 @@ static Result render_once(uint8_t *sys, int16_t *dst, int *nout) {
         process = gsym("_ZN2nn5audio3dsp20CommandListProcessor7ProcessEv");
     }
     int md = gen20 ? *(int32_t *)(sys + 0x4c) : mode(sys), dv = gen20 ? *(int32_t *)(sys + 0x48) : device(sys);
-    if (md != 1 || dv != 1) return 0x40299;   // same as the original: manual rendering needs CPU + manual mode
-    pthread_mutex_lock(&g_render_mu);
+    if (md != 1 || dv != 1) { pthread_mutex_unlock(&g_render_mu); return 0x40299; }   // same as the original: manual rendering needs CPU + manual mode
     uint64_t t0 = now_ns();
     // Command generation must exclude the game thread's RequestUpdate (AudioRenderSystem::Update, which holds the mutex at mu_off): the original system thread (SendCommandToDsp) generates under the same lock.
     // Processing stays under the same lock too, unlike the original: on the Switch the DSP reads the command list in its own memory, but here CommandListProcessor

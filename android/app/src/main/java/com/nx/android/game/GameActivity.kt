@@ -1109,7 +1109,7 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         // arrancar; el interruptor en vivo del menu del juego manda en
         // la sesion. Quality (2) apaga EmuFlow en el host.
         val emuflowEnv = arrayOf(
-            "DM_GFX_MODE=" + (prefs.str(PrefsStore.GFX_MODE, "0").toIntOrNull() ?: 0),
+            "DM_GFX_MODE=" + (prefs.str(PrefsStore.GFX_MODE, "0").toIntOrNull() ?: 0).coerceIn(0, 2),
         ) + if (prefs.bool(PrefsStore.EMUFLOW, false)) {
             arrayOf("DM_EMUFLOW=1", "DM_THERMAL_BUDGET=1")
         } else {
@@ -1162,8 +1162,12 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
             AppLog.line("[perf] rendimiento apagado para este juego")
             emptyArray()
         }
-        val env = motion.envLines() + emuflowEnv + vk11Env + xsetEnv + perfEnv + fighterzEnv +
-            (overlay?.romfs?.let { arrayOf("DM_ROMFS_OVERLAY=${it.absolutePath}") } ?: emptyArray())
+        // Sin filas duplicadas: EmuFlow/rendimiento/FighterZ pueden pedir la
+        // misma (DM_EMUFLOW, DM_THERMAL_BUDGET); gana la última, como en la
+        // lectura secuencial del host, y el registro no repite claves.
+        val env = (motion.envLines() + emuflowEnv + vk11Env + xsetEnv + perfEnv + fighterzEnv +
+            (overlay?.romfs?.let { arrayOf("DM_ROMFS_OVERLAY=${it.absolutePath}") } ?: emptyArray()))
+            .associateBy { it.substringBefore('=') }.values.toTypedArray()
             // A6: el controlador por defecto se escribe ANTES de arrancar el host (el host lee
             // env.txt al arrancar: escrito después, no vale para este arranque).
             applyDefaultDriver(File(pack))
@@ -1598,6 +1602,19 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
                 AppLog.line("[driver-global] uso $label para este juego (DM_VK_DRIVER=$globalRow)")
                 return@runCatching
             }
+            // La fila que la app escribió (universal o automático) con un
+            // driver que ya cerró este juego no puede quedar en env.txt si
+            // la decisión de abajo no la reemplaza (sin GPU leída, sin
+            // release, descarga fallida): el juego reentraría con el
+            // driver fallado en bucle. Se retira y manda el del sistema
+            // o el automático seguro que decida abajo.
+            val appliedRow = PackEnvStore.current(pack).second
+            if ((globalApplied || autoApplied) && !appliedRow.isNullOrBlank() &&
+                appliedRow in failedPaths
+            ) {
+                PackEnvStore.set(pack, PackEnvStore.current(pack).first, null)
+                AppLog.line("[driver-fallback] retiro la fila del driver fallado de este juego")
+            }
             if (globalRow == null && globalApplied) {
                 // El universal se quitó: su fila se retira y manda el
                 // automático de siempre.
@@ -1656,6 +1673,11 @@ class GameActivity : ComponentActivity(), SurfaceHolder.Callback {
         // fuera): un controlador por defecto que no se puede escribir no es motivo para
         // matar el arranque; el host arranca con lo que el paquete ya trae.
         val builtIn = runCatching { Drivers.list(this) }.getOrNull()?.firstOrNull { it.shipped } ?: return
+        // El incluido tampoco se reescribe si ya cerró este juego al
+        // arrancar (respaldo): queda el driver del sistema.
+        if (builtIn.library.absolutePath in
+            runCatching { DriverFallbackStore.readRecord(pack).failedPaths }.getOrDefault(emptySet())
+        ) return
         runCatching { PackEnvStore.ensureDriverDefault(pack, builtIn.library.absolutePath) }
             .onFailure { AppLog.line("[RED] default driver could not be written: ${it.message}") }
     }

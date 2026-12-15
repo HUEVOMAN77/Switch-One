@@ -47,6 +47,16 @@ class ParseUserExceptions(unittest.TestCase):
         self.assertEqual(len(adjustments), 1)
         self.assertEqual(len(errors), 1)
         self.assertIn('already has 3 exception lines', errors[0])
+        # Reemplazar un switch que la tabla ya gasta no gasta una cuarta
+        # línea: con el tope lleno (FighterZ), el jugador igual puede pisar
+        # una de las tres suyas.
+        text = line('cfg', 'tex_flush_upload=off')
+        adjustments, errors = universal.parse_user_exceptions(
+            text, TID, already=3,
+            already_keys=[('cfg', 'tex_flush_upload'), ('cfg', 'tex_dirty_upload'),
+                          ('cfg', 'tex_cpu_uncached')])
+        self.assertEqual(errors, [])
+        self.assertEqual([a.value for a in adjustments], ['tex_flush_upload=off'])
 
     def test_bad_duplicate_and_foreign_lines_drop_with_the_reason(self):
         text = '\n'.join([

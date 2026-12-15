@@ -118,6 +118,7 @@ def check_bundle(path, report):
             if key in emitted or expected.get(key) != stage or key in failed: raise ValueError('unexpected shader bundle entry')
             emitted[key] = stage
     if set(emitted) | failed != set(expected): raise ValueError('shader export inventory is incomplete')
+    if not expected: raise ValueError('shader export inventory is empty: no shader was expected or translated')
     return len(emitted), len(expected), not failed
 
 
@@ -186,13 +187,17 @@ def job_fingerprint(job, code):
     return h.hexdigest()[:24]
 
 
-def checkpoint_stem(key, job, code):
+def checkpoint_stem(key, job, code, salt=''):
     """A checkpoint entry's file stem for one translation job: the shader key plus a hash of everything the
     translation depends on that the job itself carries (its stage, facts, attributes, masks -- the 'code' path
     is a temp folder's, so the code bytes hash instead). A later pass that retranslates the same key with a
     changed job (integer inputs, fetch1d, the geometry mask) therefore never reuses the earlier pass's output,
-    and neither does a changed code area under the same key"""
+    and neither does a changed code area under the same key. `salt` names what the job does not carry --
+    the translator build (the porter passes its fingerprint): the checkpoint folder is stable per game, so
+    without it an updated translator would silently reuse the old one's outputs for every shader"""
     h = hashlib.sha256(json.dumps({k: v for k, v in job.items() if k != 'code'}, sort_keys=True).encode())
+    if salt:   # no salt keeps the pre-salt stems: entries already paid for stay reusable
+        h.update(b'\0'); h.update(str(salt).encode())
     h.update(b'\0'); h.update(code)
     return f'{key}.{h.hexdigest()[:16]}'
 

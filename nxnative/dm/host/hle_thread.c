@@ -278,7 +278,7 @@ static void qos_map_init(void) {
     const char *e = getenv("DM_QOS_MAP"), *d = getenv("DM_QOS_EDGES"); g_qos_map = e && atoi(e);
     const char *pb = getenv("DM_PIN_GUEST_BIG"); g_pin_guest_big = pb && atoi(pb);
     if (g_pin_guest_big) LOG("DM_PIN_GUEST_BIG=1: guest threads of priority <=44 go to the big cores");
-    if (d) sscanf(d, "%d,%d", &g_qos_e1, &g_qos_e2);
+    if (d) { int e1, e2; if (sscanf(d, "%d,%d", &e1, &e2) == 2 && e1 >= 0 && e1 < e2 && e2 <= 63) { g_qos_e1 = e1; g_qos_e2 = e2; } }
     if (g_qos_map) LOG("DM_QOS_MAP=1: guest threads get QoS by priority (≤%d interactive, ≤%d user-initiated, the rest utility)", g_qos_e1, g_qos_e2);
 }
 int dm_qos_map_on(void) { return g_qos_map; }
@@ -292,7 +292,7 @@ static qos_class_t prio_qos(int prio) {
 // crowding them with every worker. The guest core mask stays bookkeeping, as before: this is host placement only, invisible to the game.
 __attribute__((weak)) int dm_perf_pin_self_big(const char *who, int prio);
 static void pin_guest_big(thr_t *t, const char *who) {   // on the thread itself
-    if (!g_pin_guest_big || t->pinned_big || t->prio > 44 || !dm_perf_pin_self_big) return;
+    if (!g_pin_guest_big || t->pinned_big || t->prio < 0 || t->prio > 44 || !dm_perf_pin_self_big) return;
     t->pinned_big = dm_perf_pin_self_big(who, t->prio);   // only a held pin is remembered: a refusal retries at the next priority change
 }
 static void qos_apply(thr_t *t) {   // on the thread itself
@@ -791,7 +791,7 @@ static int svc_thread_impl(int num, uint64_t *regs) {
         t->entry = regs[1]; t->arg = regs[2]; t->stack_top = regs[3] & ~0xFull;
         // Core -2 (IdealCoreUseProcessValue) = the process's default ideal core (0 for this game), with an affinity mask of just that core - as in the Horizon kernel. It used to be recorded as -2 and GetCurrentProcessorNumber answered -2;
         //   SMBW's font engine picks its per-core engine slot by the current core number and crashed indexing with -2 (main +0x107dbc0, SequenceBackgroundWorker thread)
-        t->prio = (int)regs[4]; t->core = (int)regs[5] >= 0 ? (int)regs[5] : 0; t->mask = 1ull << t->core;
+        t->prio = (int)regs[4]; t->core = (int)regs[5] >= 0 && (int)regs[5] <= 2 ? (int)regs[5] : 0; t->mask = 1ull << t->core;   // a core past 2 (or past 63: 1ull << core was UB) is not a Switch core
         t->born_ns = now_ns(); t->born_tick = dm_thread_tick_fn ? dm_thread_tick_fn() : 0;
         G_lock(); t->handle = h_new(O_THREAD, t); t->id = g_next_id++; t->all = g_all; g_all = t; pthread_mutex_unlock(&G);
         pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, 1 << 20);
@@ -821,13 +821,13 @@ static int svc_thread_impl(int num, uint64_t *regs) {
     }
     case 0x0C: { thr_t *t = h_get((uint32_t)regs[1], O_THREAD); regs[0] = t ? 0 : R_BAD_HANDLE; regs[1] = t ? (uint64_t)t->prio : 0; return 1; }
     case 0x0D: { thr_t *t = h_get((uint32_t)regs[0], O_THREAD);   // SetThreadPriority; under DM_QOS_MAP the class follows (now on the calling thread, else at the target's next SVC)
-        if (t) { t->prio = (int)regs[1]; if (g_qos_map) { if (t == cur()) qos_apply(t); else atomic_store(&t->qos_pending, 1); } }
+        if (t) { t->prio = (int)regs[1]; if (g_qos_map || g_pin_guest_big) { if (t == cur()) qos_apply(t); else atomic_store(&t->qos_pending, 1); } }   // a rise into the pin band pins even without DM_QOS_MAP
         regs[0] = t ? 0 : R_BAD_HANDLE; return 1; }
     case 0x0E: { thr_t *t = h_get((uint32_t)regs[2], O_THREAD);
                  regs[0] = t ? 0 : R_BAD_HANDLE; regs[1] = t ? (uint64_t)(uint32_t)t->core : 0; regs[2] = t ? t->mask : 0; return 1; }
     case 0x0F: {  // SetThreadCoreMask(w0, w1 ideal core, x2 mask): -2 = use the process default (ideal core 0, mask of just that core), -1 = don't care, -3 = leave the ideal core unchanged (as in the Horizon kernel); the host only keeps the bookkeeping
         thr_t *t = h_get((uint32_t)regs[0], O_THREAD);
-        if (t) { int c = (int)regs[1]; if (c >= 0) t->core = c; if (c == -2) { t->core = 0; t->mask = 1; } else if (regs[2]) t->mask = regs[2];
+        if (t) { int c = (int)regs[1]; if (c >= 0 && c <= 2) t->core = c; if (c == -2) { t->core = 0; t->mask = 1; } else if (regs[2]) t->mask = regs[2] & 7ull ? regs[2] & 7ull : 1ull;   // only cores 0..2 are the game's
             // The ideal core is not in the new mask (-2/-3 keep the ideal core but pin the thread to other cores): as in Horizon, move the ideal core to the lowest core in the mask.
             // Otherwise GetCurrentProcessorNumber reports core 0 even for threads pinned to cores 1 / 2, and a job system with per-core queues (SMBW's BaseProcExecutor) takes core 0's work while nobody drains the queues of cores 1 / 2
             if (t->mask && (t->core < 0 || !(t->mask >> t->core & 1))) t->core = __builtin_ctzll(t->mask); }

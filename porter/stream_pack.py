@@ -101,25 +101,60 @@ def _index_sha(files, dirs):
     return hashlib.sha256(canonical).hexdigest()
 
 
+def _check_rel(rel, where):
+    """A relative path inside the tree, or StreamPackError. Manifest/journal
+    paths are joined onto dst (and, in delete_raw mode, onto src): a '..' or
+    absolute entry would write or delete outside the tree."""
+    if not isinstance(rel, str) or not rel or rel.startswith('/') \
+            or any(part in ('', '.', '..') for part in rel.split('/')):
+        raise StreamPackError(f'{where}: {rel!r} is not a path inside the packed tree')
+    return rel
+
+
+def _check_entry(rel, entry, where):
+    if not isinstance(entry, dict) \
+            or not all(isinstance(entry.get(k), int) and entry[k] >= 0
+                       for k in ('raw_size', 'stored_size')) \
+            or not isinstance(entry.get('packed'), bool) \
+            or not isinstance(entry.get('sha256'), str) or len(entry['sha256']) != 64 \
+            or not isinstance(entry.get('blocks'), list) \
+            or not all(isinstance(b, str) and len(b) == 64 for b in entry['blocks']):
+        raise StreamPackError(f'{where}: the entry for {rel} is damaged')
+    return entry
+
+
 def _load_state(dst):
-    """(files dict, dirs list, complete bool) from manifest + journal. A manifest whose index
-    sha256 does not match is rejected, not believed; a torn last journal line (kill mid-append)
-    is dropped, because that file's raw source was not yet deleted (journal precedes deletion),
-    so resume simply redoes it."""
-    files, dirs, complete = {}, [], False
+    """(files dict, dirs list, complete bool, inventory dict|None) from manifest + journal.
+    A manifest whose index sha256 does not match is rejected, not believed; a torn last
+    journal line (kill mid-append) is dropped, because that file's raw source was not yet
+    deleted (journal precedes deletion), so resume simply redoes it. The inventory is the
+    {rel: raw size} list journaled before the first file was packed: what the finished
+    tree must hold, so a source file that vanishes mid-pack is an error, never a smaller
+    tree marked complete. None for a journal written before inventories existed."""
+    files, dirs, complete, inventory = {}, [], False, None
     mp = manifest_path(dst)
     if mp.is_file():
         try:
             man = json.loads(mp.read_text(encoding='utf-8'))
         except (OSError, ValueError) as e:
             raise StreamPackError(f'stream manifest {mp} is unreadable: {e}') from None
-        if man.get('version') != MANIFEST_VERSION:
-            raise StreamPackError(f'stream manifest version {man.get("version")}, '
+        if not isinstance(man, dict) or man.get('version') != MANIFEST_VERSION:
+            raise StreamPackError(f'stream manifest version '
+                                  f'{man.get("version") if isinstance(man, dict) else None}, '
                                   f'this reader knows version {MANIFEST_VERSION}')
         files, dirs = man.get('files', {}), man.get('dirs', [])
+        if not isinstance(files, dict) or not isinstance(dirs, list):
+            raise StreamPackError(f'stream manifest {mp} is damaged: files/dirs have the wrong shape')
         if man.get('index_sha256') != _index_sha(files, dirs):
             raise StreamPackError(f'stream manifest {mp} is damaged: its index sha256 does not match')
+        for rel, entry in files.items():
+            _check_rel(rel, f'stream manifest {mp}')
+            _check_entry(rel, entry, f'stream manifest {mp}')
+        for rel in dirs:
+            _check_rel(rel, f'stream manifest {mp}')
         complete = man.get('state') == 'complete'
+        if complete:
+            inventory = {rel: entry['raw_size'] for rel, entry in files.items()}
     jp = journal_path(dst)
     if jp.is_file():
         lines = jp.read_bytes().split(b'\n')
@@ -132,22 +167,37 @@ def _load_state(dst):
                 if i == len(lines) - 1 or all(not rest.strip() for rest in lines[i + 1:]):
                     break       # torn tail from a kill mid-append: that file is redone
                 raise StreamPackError(f'stream journal {jp} line {i + 1} is damaged') from None
-            if 'file' in rec:
-                files[rec['file']] = rec['entry']
+            if not isinstance(rec, dict):
+                raise StreamPackError(f'stream journal {jp} line {i + 1} is damaged')
+            if 'inventory' in rec:
+                inv = rec['inventory']
+                if not isinstance(inv, dict) or not all(
+                        isinstance(v, int) and v >= 0 for v in inv.values()):
+                    raise StreamPackError(f'stream journal {jp} line {i + 1} is damaged')
+                for rel in inv:
+                    _check_rel(rel, f'stream journal {jp}')
+                inventory = inv
                 complete = False
-            elif 'dirs' in rec:
-                dirs = rec['dirs']
-    return files, dirs, complete
+            if 'file' in rec:
+                rel = _check_rel(rec['file'], f'stream journal {jp}')
+                files[rel] = _check_entry(rel, rec.get('entry'), f'stream journal {jp}')
+                complete = False
+            if 'dirs' in rec:
+                if not isinstance(rec['dirs'], list):
+                    raise StreamPackError(f'stream journal {jp} line {i + 1} is damaged')
+                dirs = [_check_rel(rel, f'stream journal {jp}') for rel in rec['dirs']]
+    return files, dirs, complete, inventory
 
 
 def load_manifest(dst):
     """The manifest dict for a packed tree (index + state), merging any live journal.
     Raises StreamPackError when there is none or it is damaged."""
-    files, dirs, complete = _load_state(dst)
+    files, dirs, complete, inventory = _load_state(dst)
     if not files and not dirs and not manifest_path(dst).is_file():
         raise StreamPackError(f'no stream manifest beside {dst}')
     return {'version': MANIFEST_VERSION, 'state': 'complete' if complete else 'in_progress',
-            'files': files, 'dirs': dirs, 'index_sha256': _index_sha(files, dirs)}
+            'files': files, 'dirs': dirs, 'inventory': inventory,
+            'index_sha256': _index_sha(files, dirs)}
 
 
 class _HashingReader:
@@ -258,9 +308,18 @@ def verify_tree(dst, zstd=None):
     .partial is reported, not ignored)."""
     dst = Path(dst)
     zstd = zstd if zstd is not None else zstd_mod()
-    files, dirs, _complete = _load_state(dst)
+    files, dirs, complete, inventory = _load_state(dst)
     if not files and not manifest_path(dst).is_file() and not journal_path(dst).is_file():
         raise StreamPackError(f'no stream manifest beside {dst}: nothing to verify against')
+    if not complete:
+        # Every committed file may verify and the tree still be a subset of
+        # the game: an interrupted pack is resumable, never verified-ready.
+        missing = sorted(set(inventory or ()) - set(files))
+        raise StreamPackError(
+            f'packed tree {dst} is incomplete (interrupted pack'
+            + (f'; {len(missing)} of {len(inventory)} files not packed yet, first {missing[0]}'
+               if missing else '')
+            + '): resume the pack, do not play from it')
     for rel in sorted(files):
         _verify_stored(dst / rel, dict(files[rel], _rel=rel), zstd)
     known = set(files)
@@ -366,16 +425,38 @@ def pack_stream_tree(src, dst, *, delete_raw=False, progress=None, level=LEVEL, 
         raise RuntimeError(f'Python {os.sys.version_info[0]}.{os.sys.version_info[1]} has no '
                            'compression.zstd (3.14+): pip install backports.zstd')
     src, dst = Path(src), Path(dst)
-    if src.resolve() == dst.resolve():
-        raise StreamPackError('source and packed tree are the same folder')
-    done_files, done_dirs, _complete = _load_state(dst)
+    src_r, dst_r = src.resolve(), dst.resolve()
+    if src_r == dst_r or src_r.is_relative_to(dst_r) or dst_r.is_relative_to(src_r):
+        raise StreamPackError('source and packed tree are the same folder or one inside the other')
+    done_files, done_dirs, complete, inventory = _load_state(dst)
     src_files, src_dirs = _scan_src(src)
-    if not src_files and not done_files and not src.is_dir():
-        raise StreamPackError(f'not a folder to pack: {src}')
+    if not src.is_dir() and not complete:
+        # A partial journal with no source left cannot be finished: marking
+        # the committed subset complete would ship half a game as ready.
+        raise StreamPackError(f'not a folder to pack: {src} (the packed tree beside it is '
+                              'incomplete and cannot be finished without its source)')
+    if inventory is not None and src.is_dir():
+        missing = sorted(rel for rel in inventory
+                         if rel not in done_files and rel not in src_files)
+        if missing:
+            raise StreamPackError(
+                f'{missing[0]}: in the pack inventory but its raw source is gone '
+                f'({len(missing)} file(s) missing); re-extract this game or restore them: '
+                'the tree is never marked complete without them')
+        extra = {rel: size for rel, (size, _p) in src_files.items() if rel not in inventory}
+        extra.update({rel: e['raw_size'] for rel, e in done_files.items() if rel not in inventory})
+        if extra:
+            inventory = {**inventory, **extra}   # the source grew: the new files join the inventory
+    if inventory is None:
+        # First pack, or a legacy journal from before inventories: what is
+        # here now is the inventory, journaled before the first file below.
+        inventory = {rel: done_files[rel]['raw_size'] if rel in done_files else src_files[rel][0]
+                     for rel in set(done_files) | set(src_files)}
+    if not inventory:
+        raise StreamPackError(f'not a folder to pack: {src} (no files: an empty RomFS is not a game)')
     dirs = sorted(set(done_dirs) | set(src_dirs))
-    all_rels = sorted(set(done_files) | set(src_files))
-    total_raw = sum(done_files[r]['raw_size'] if r in done_files else src_files[r][0]
-                    for r in all_rels)
+    all_rels = sorted(inventory)
+    total_raw = sum(src_files[r][0] if r in src_files else inventory[r] for r in all_rels)
     dst.mkdir(parents=True, exist_ok=True)
     for rel in dirs:
         (dst / rel).mkdir(parents=True, exist_ok=True)
@@ -391,7 +472,7 @@ def pack_stream_tree(src, dst, *, delete_raw=False, progress=None, level=LEVEL, 
     done_count = 0
     done_raw = 0
     try:
-        journal_rec({'dirs': dirs})
+        journal_rec({'inventory': inventory, 'dirs': dirs})
         for rel in all_rels:
             entry = done_files.get(rel)
             if entry is not None and rel in src_files and src_files[rel][0] != entry['raw_size']:

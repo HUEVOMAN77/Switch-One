@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   // cpu_set_t / CPU_SET / sched_setaffinity (sched.h, bionic)
+#endif
 // Android port: display rate and CPU performance hints for the presents (gfx_vk_present.c calls dm_perf_frame before each present).
 // - Display rate: Android's FIFO swapchain follows the display, which on many devices runs at 90, 120 or 144 Hz; the NVN layer paces
 //   presents to the game's period (hle_nvn.c acquire), and the window asks the display for a rate that period divides (dm_perf_window).
@@ -54,11 +57,14 @@ static int turbo_on(void) { return dm_turbo_on(getenv("DM_TURBO")); }
 // Cached for a second: the prewarm threads and the mount prefetch ask per block/pipeline, and
 // the status moves on a scale of seconds. At SEVERE+ only background work stops
 // (dm_background_allowed); the game's frames are never cut by heat here.
-int dm_thermal_status(void) {
+int dm_thermal_status(void) {   // called from the present, prewarm and EmuFlow paths at once: the slow path is serialized
     static void *mgr; static int (*get_status)(void *); static int tried;
     static _Atomic int cached = -1; static _Atomic int64_t cached_at;
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     int64_t now = perf_now();
     if (now - atomic_load(&cached_at) < 1000000000ll) return atomic_load(&cached);
+    pthread_mutex_lock(&mu);
+    if (perf_now() - atomic_load(&cached_at) < 1000000000ll) { int c = atomic_load(&cached); pthread_mutex_unlock(&mu); return c; }
     if (!tried) {
         tried = 1;
         void *lib = dlopen("libandroid.so", RTLD_NOW);
@@ -72,6 +78,7 @@ int dm_thermal_status(void) {
     static int last = -2;
     if (st != last) { last = st; if (st >= DM_THERMAL_SEVERE) LOG("[perf] thermal status %d (SEVERE+): background work pauses (prewarm, prefetch, cache fills), the game's frames do not", st); }
     atomic_store(&cached, st); atomic_store(&cached_at, now);
+    pthread_mutex_unlock(&mu);
     return st;
 }
 
@@ -231,17 +238,26 @@ static void hint_threads_scan(int32_t self) {
 // every 120 presents for up to 60 tries, and the log says which try held
 // The cores of the highest maximum clock (which 1), every core above the lowest maximum clock (2), or every core (0) for the calling thread: 0, or -1 with
 // errno from sched_setaffinity, or -2 when the cores' clocks are unknown or all alike. l: the cores, for logs; *hi: the highest maximum clock in MHz
-static int pin_set(int which, char *l, size_t ln, long *hi) {
-    long n = sysconf(_SC_NPROCESSORS_CONF); if (n > 32) n = 32;
-    long mhz[32] = {0}, top = 0;
+static long g_pin_n, g_pin_mhz[32], g_pin_top;
+static void pin_clocks(void) {   // once: guest threads pinning at once must not each re-read sysfs (and race the cache)
+    long n = sysconf(_SC_NPROCESSORS_CONF); if (n > 32) n = 32; if (n < 0) n = 0;
+    g_pin_n = n;
     for (long c = 0; c < n; c++) { char p[96]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", c); FILE *f = fopen(p, "r");
-        if (f) { if (fscanf(f, "%ld", &mhz[c]) != 1) mhz[c] = 0; fclose(f); } mhz[c] /= 1000; if (mhz[c] > top) top = mhz[c]; }
-    *hi = top; l[0] = 0;
+        if (f) { if (fscanf(f, "%ld", &g_pin_mhz[c]) != 1) g_pin_mhz[c] = 0; fclose(f); } g_pin_mhz[c] /= 1000; if (g_pin_mhz[c] > g_pin_top) g_pin_top = g_pin_mhz[c]; }
+}
+static int pin_set(int which, char *l, size_t ln, long *hi) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, pin_clocks);
+    long n = g_pin_n;
+    *hi = g_pin_top; l[0] = 0;
+    if (!n) return which ? -2 : -1;
     // which: 1 prime tier, 2 every big core (dm_perf_policy.h masks), 0 every core
-    uint32_t mask = which == 1 ? dm_prime_core_mask(mhz, (int)n) : which == 2 ? dm_big_core_mask(mhz, (int)n) : 0;
+    uint32_t mask = which == 1 ? dm_prime_core_mask(g_pin_mhz, (int)n) : which == 2 ? dm_big_core_mask(g_pin_mhz, (int)n) : 0;
     if (which && !mask) return -2;
-    cpu_set_t set; CPU_ZERO(&set); size_t o = 0;
-    for (long c = 0; c < n; c++) if (!which || (mask & (1u << c))) { CPU_SET(c, &set); if (o < ln) o += (size_t)snprintf(l + o, ln - o, " %ld", c); }
+    cpu_set_t allowed; CPU_ZERO(&allowed);
+    int have_allowed = sched_getaffinity(0, sizeof allowed, &allowed) == 0;   // the app's cpuset: pinning only to cores outside it is EINVAL, and the log must name the cores really asked for
+    cpu_set_t set; CPU_ZERO(&set); size_t o = 0; int any = 0;
+    for (long c = 0; c < n; c++) if ((!which || (mask & (1u << c))) && (!have_allowed || CPU_ISSET(c, &allowed))) { CPU_SET(c, &set); any = 1; if (o < ln) o += (size_t)snprintf(l + o, ln - o, " %ld", c); }
+    if (!any) { errno = EINVAL; return -1; }
     return sched_setaffinity(0, sizeof set, &set) ? -1 : 0;
 }
 // DM_PIN_REPLAY=need: the replay thread starts on every core and goes to the prime cores only while its mean time a frame (dm_perf_frame_cost) is over
@@ -315,9 +331,9 @@ int dm_perf_pin_self_big(const char *who, int prio) {   // 1 = pinned, 0 = left 
     if (!turbo_on()) return 0;
     char l[160]; long hi;
     int r = pin_set(2, l, sizeof l, &hi);
-    if (r == -2) { static int said; if (!said++) LOG("[perf] DM_PIN_GUEST_BIG: the cores' clocks are unknown or all alike, guest threads not pinned"); return 0; }
-    if (r) { static int said; if (!said++) LOG("[perf] DM_PIN_GUEST_BIG: sched_setaffinity refused CPUs%s (%s); the thread stays with the scheduler", l, strerror(errno)); return 0; }
-    LOG("[perf] DM_PIN_GUEST_BIG: %s (priority %d) on CPUs%s (big cores, up to %ld MHz)", who, prio, l, hi);
+    if (r == -2) { static _Atomic int said; if (!atomic_fetch_add(&said, 1)) LOG("[perf] DM_PIN_GUEST_BIG: the cores' clocks are unknown or all alike, guest threads not pinned"); return 0; }
+    if (r) { static _Atomic int said; if (!atomic_fetch_add(&said, 1)) LOG("[perf] DM_PIN_GUEST_BIG: sched_setaffinity refused CPUs%s (%s); the thread stays with the scheduler", l, strerror(errno)); return 0; }
+    { static _Atomic int logged; if (atomic_fetch_add(&logged, 1) < 8) LOG("[perf] DM_PIN_GUEST_BIG: %s (priority %d) on CPUs%s (big cores, up to %ld MHz)", who, prio, l, hi); }
     return 1;
 }
 

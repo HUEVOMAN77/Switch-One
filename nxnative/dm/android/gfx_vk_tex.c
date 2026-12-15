@@ -103,7 +103,7 @@ static const fent FT[0x9D] = {
     [0x37] = FX(VK_FORMAT_R8G8B8A8_SRGB), F(VK_FORMAT_R8G8B8A8_SRGB),
     // NVN packed names run from low bits to high bits; Vulkan PACK16 names
     // run from high bits to low bits. RGB565 has R in bits 0..4, B in 11..15.
-    [0x39] = F(VK_FORMAT_A4B4G4R4_UNORM_PACK16), FX(VK_FORMAT_A1B5G5R5_UNORM_PACK16_KHR), F(VK_FORMAT_A1B5G5R5_UNORM_PACK16_KHR), F(VK_FORMAT_B5G6R5_UNORM_PACK16),
+    [0x39] = F((uint16_t)VK_FORMAT_A4B4G4R4_UNORM_PACK16), FX((uint16_t)VK_FORMAT_A1B5G5R5_UNORM_PACK16_KHR), F((uint16_t)VK_FORMAT_A1B5G5R5_UNORM_PACK16_KHR), F(VK_FORMAT_B5G6R5_UNORM_PACK16),   // (truncated on purpose: vk_fmt restores the full values)
     [0x3D] = F(VK_FORMAT_A2B10G10R10_UNORM_PACK32), U(VK_FORMAT_A2B10G10R10_UINT_PACK32), F(VK_FORMAT_B10G11R11_UFLOAT_PACK32), F(VK_FORMAT_E5B9G9R9_UFLOAT_PACK32),
     [0x41] = F(VK_FORMAT_BC1_RGB_UNORM_BLOCK), F(VK_FORMAT_BC1_RGBA_UNORM_BLOCK), F(VK_FORMAT_BC2_UNORM_BLOCK), F(VK_FORMAT_BC3_UNORM_BLOCK),
              F(VK_FORMAT_BC1_RGB_SRGB_BLOCK), F(VK_FORMAT_BC1_RGBA_SRGB_BLOCK), F(VK_FORMAT_BC2_SRGB_BLOCK), F(VK_FORMAT_BC3_SRGB_BLOCK),
@@ -548,6 +548,7 @@ static vkimg_t *vk_tex_(const tex_t *t) {
         else {
             uint64_t now = nvn_dirty_now();
             if (im->pkg_sparse) { if (nvn_sparse_since(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size, im->pkg_vgen, im->pkg_stamp)) pkg_upload(im, t, f, 1); }   // mapped or written since
+            else if (im->pkg_mem != t->mem || im->pkg_len != t->L.size) pkg_upload(im, t, f, 1);   // a key hit over other memory: the hash/span below describe the old texture, not this one
             else if (im->pkg_hot) {   // DM_VK_DIRTY_HOT: no protection to fault on; the bytes decide, once a present
                 if (im->pkg_hot_frame != g_tex_frame) { im->pkg_hot_frame = g_tex_frame;
                     if (pkg_hash(t->mem, t->L.size) != im->pkg_hash) { im->pkg_hot_quiet = 0; pkg_upload(im, t, f, 1); }

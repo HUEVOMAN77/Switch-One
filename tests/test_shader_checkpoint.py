@@ -114,6 +114,11 @@ class Checkpoint(unittest.TestCase):
         changed = shader_products.checkpoint_stem(KEY, {**self.job, 'attr': {'5': 'uint'}}, b'code area')
         self.assertNotEqual(changed, self.stem)
         self.assertNotEqual(shader_products.checkpoint_stem(KEY, self.job, b'other code'), self.stem)
+        # La sal nombra el traductor: otro traductor, otro stem (no reusa las
+        # salidas del viejo); sin sal, el stem de siempre (lo ya pagado vale).
+        self.assertNotEqual(shader_products.checkpoint_stem(KEY, self.job, b'code area', salt='traductor2'),
+                            self.stem)
+        self.assertEqual(shader_products.checkpoint_stem(KEY, self.job, b'code area', salt=''), self.stem)
 
 
 class PorterSide(unittest.TestCase):

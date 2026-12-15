@@ -158,10 +158,11 @@ static size_t pcache_load(void) {
     char shared[1024]={0};
     { const char *sd=getenv("DM_VK_PCACHE_SHARED_DIR");
       if (sd && *sd) { const uint8_t *u=V.props.pipelineCacheUUID;
-        snprintf(shared,sizeof shared,"%s/vk_pipeline_cache_%08x_%08x_%08x_%02x%02x%02x%02x.bin",sd,V.props.vendorID,V.props.deviceID,V.props.driverVersion,u[0],u[1],u[2],u[3]); } }
+        int sn=snprintf(shared,sizeof shared,"%s/vk_pipeline_cache_%08x_%08x_%08x_%02x%02x%02x%02x.bin",sd,V.props.vendorID,V.props.deviceID,V.props.driverVersion,u[0],u[1],u[2],u[3]);
+        if (sn<0 || (size_t)sn>=sizeof shared) shared[0]=0; } }   // a truncated path could name another game's file
     const char *merge_paths[2]={g_pcache_legacy,shared};
     for (int mi=0;mi<2;mi++) {
-    if (pcache_plus() && V.pcache && bytes && merge_paths[mi][0] && strcmp(merge_paths[mi],g_pcache_path) && !getenv("DM_VK_NOPCACHE")) {
+    if (pcache_plus() && V.pcache && merge_paths[mi][0] && strcmp(merge_paths[mi],g_pcache_path) && !getenv("DM_VK_NOPCACHE")) {   // also when the per-driver file was cold or corrupt: the legacy/shared cache is then the only warm one
         FILE *lf=fopen(merge_paths[mi],"rb");
         if (lf) {
             struct stat st;pcache_header lh;size_t lp=0;uint8_t ld[32];
@@ -174,7 +175,7 @@ static size_t pcache_load(void) {
             void *ldata=lp?malloc(lp):NULL;
             if (ldata && fread(ldata,1,lp,lf)==lp && pcache_driver_header(ldata,lp)) {
                 CC_SHA256(ldata,(CC_LONG)lp,ld);
-                if (!memcmp(ld,lh.digest,sizeof ld) && memcmp(ld,g_pcache_digest,sizeof ld)) {
+                if (!memcmp(ld,lh.digest,sizeof ld) && (!g_pcache_digest_valid || memcmp(ld,g_pcache_digest,sizeof ld))) {
                     VkPipelineCacheCreateInfo li={VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,NULL,0,lp,ldata};
                     VkPipelineCache extra=VK_NULL_HANDLE;
                     if (vkCreatePipelineCache(V.dev,&li,NULL,&extra)==VK_SUCCESS && extra) {
@@ -232,7 +233,7 @@ void vk_pipeline_cache_save(void) {
             mkdir(sd,0700);
             const uint8_t *u=V.props.pipelineCacheUUID;char sp[1024],stmp[1100];
             int sn=snprintf(sp,sizeof sp,"%s/vk_pipeline_cache_%08x_%08x_%08x_%02x%02x%02x%02x.bin",sd,V.props.vendorID,V.props.deviceID,V.props.driverVersion,u[0],u[1],u[2],u[3]);
-            if (sn>0 && (size_t)sn<sizeof sp && snprintf(stmp,sizeof stmp,"%s.tmp",sp)>0) {
+            if (sn>0 && (size_t)sn<sizeof sp && snprintf(stmp,sizeof stmp,"%s.tmp%ld",sp,(long)getpid())>0   /* per process: two games sharing the directory must not write one tmp file */) {
                 int sfd=open(stmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0600);
                 FILE *sf=sfd>=0?fdopen(sfd,"wb"):NULL;
                 if (sf) { int sok=fwrite(&header,1,sizeof header,sf)==sizeof header && fwrite(data,1,bytes,sf)==bytes;

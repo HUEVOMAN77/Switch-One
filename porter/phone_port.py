@@ -80,6 +80,37 @@ def shader_checkpoint(shader_dir, key=None):
     return stable
 
 
+def shader_checkpoint_salt(checkpoint, translator_key):
+    """La sal de los stems del checkpoint local: el traductor que hizo las
+    entradas guardadas. La carpeta es estable por juego y el stem hashea el
+    job y el código, pero no el traductor: sin esto, actualizar el traductor
+    reusaría en silencio las salidas del viejo. El marcador guarda
+    {translator, salt}: sin marcador (checkpoint anterior a la sal) se asume
+    el traductor de hoy y la sal queda vacía, para no tirar lo ya pagado;
+    si el traductor cambia, la sal pasa a ser su huella y las entradas
+    viejas dejan de calzar (quedan en la carpeta, no se borran)."""
+    checkpoint = Path(checkpoint)
+    marker = checkpoint / 'translator.json'
+    current = str(translator_key)[:16]
+    try:
+        recorded = json.loads(marker.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        recorded = {}
+    if not isinstance(recorded, dict):
+        recorded = {}
+    if recorded.get('translator') == current:
+        return str(recorded.get('salt') or '')
+    salt = current if recorded.get('translator') else ''
+    try:
+        checkpoint.mkdir(parents=True, exist_ok=True)
+        tmp = marker.with_name(marker.name + f'.part{os.getpid()}')
+        tmp.write_text(json.dumps({'translator': current, 'salt': salt}) + '\n', encoding='utf-8')
+        tmp.replace(marker)
+    except OSError:
+        pass   # sin marcador, la próxima preparación decide igual; no frena esta
+    return salt
+
+
 def _trash_checkpoint(folder):
     """Move a checkpoint folder aside and delete it in a detached process: deleting ~146,000
     small files is minutes of flash work that must never sit in the preparation's path or freeze
@@ -1253,6 +1284,7 @@ class PhonePort(pipeline.Port):
         except (OSError, ValueError) as e:
             raise BuildError(f'the universal exceptions table is broken: {e}') from e
         shipped_count = len(adjustments)
+        shipped_keys = [(a.kind, a.key) for a in adjustments]
         self.universal_recovery_file = self.work / 'universal-recovery.tsv'
         self.universal_recovery_seen = set()
         try:
@@ -1280,7 +1312,7 @@ class PhonePort(pipeline.Port):
             self.pack_dir_root() if self.o.app else self.o.out, tid)
         if user_text:
             user_lines, user_errors = universal.parse_user_exceptions(
-                user_text, tid, already=shipped_count)
+                user_text, tid, already=shipped_count, already_keys=shipped_keys)
             for error in user_errors:
                 say(f'[RED] línea aprobada por el jugador no aplicada: {error}')
             for adj in user_lines:
@@ -1852,6 +1884,13 @@ class PhonePort(pipeline.Port):
         except OSError as e:
             say(f'[RED] recovery lines not recorded ({e}): they apply to this pack only')
         self.universal_adjustments += new
+        if any(a.kind == 'driver' for a in new):
+            # fps_unlock() ya corrió y pudo dejar la fila del auto-driver
+            # (Turnip): con el driver seguro aprendido ahora, env.txt
+            # llevaría las dos filas contradictorias y la verificación
+            # final tumbaría esta repreparación en vez de aplicar lo
+            # aprendido. La fila aprendida manda desde esta misma vez.
+            self.driver_auto = None
         for line in meta:
             _, _, sign, log_hash = line.split()
             self.universal_recovery_seen.add((sign, log_hash))
@@ -1900,6 +1939,15 @@ class PhonePort(pipeline.Port):
         for bundle in (aw / 'shaders.dmsv.partial', aw / 'shaders.dmsv'):
             report = Path(str(bundle) + '.report.json')
             if not bundle.is_file() or not report.is_file(): continue
+            if bundle.name == 'shaders.dmsv':
+                # El bundle de una preparación anterior solo se recupera si
+                # su recibo dice que es de las entradas de hoy: uno viejo
+                # (otra versión, otras capturas, otro traductor) enlazado
+                # como listo es el error que la clave de caché evita.
+                key = getattr(self, '_shader_input_key', None)
+                if not key or product_cache.reused(
+                        aw / 'shaders.dmsv.key', key, bundle, companions=(report,)) is None:
+                    continue
             try:
                 count, expected, complete = shader_products.check_bundle(
                     bundle, json.loads(report.read_text(encoding='utf-8')))
@@ -1960,10 +2008,16 @@ class PhonePort(pipeline.Port):
             # tree that holds only them by name (the tests') must follow their changes as well.
             helpers = [DM / 'android/tools' / name for name in ('shader_vk.py', 'dmsv.py', 'shader_products.py',
                                                                  'spv_module.py', 'spv_builder.py', 'spv_half.py', 'spv_precise.py', 'spv_texture_offsets.py')]
+            # patches.py queda fuera de profile_files (es del rewriter), pero
+            # su tabla SPIRV la aplica shader_vk.py al bundle: cambiar un
+            # parche SPIRV sin cambiar la clave reusaría el bundle viejo.
+            profile_patches = self.g.dir / 'patches.py'
+            extra = [profile_patches] if profile_patches.is_file() else []
             return nsp.fingerprint(nsp.package_key(pkg), ('files', sorted(set(nsp.vulkan_files(NXNATIVE) + helpers))),
-                                   ('files', nsp.profile_files(self.g)), xkey, product_cache.inventory(Path(xlate).parent),
+                                   ('files', nsp.profile_files(self.g) + extra), xkey, product_cache.inventory(Path(xlate).parent),
                                    ('files', sorted(cap.glob('*.bin'))))
         key = input_key()
+        self._shader_input_key = key   # _recover_shader_bundle: solo un bundle de ESTAS entradas se recupera
         published_report = Path(str(self.dmsv) + '.report.json')
         if (note := product_cache.reused(kf, key, self.dmsv, companions=(published_report,))) is not None:
             prune_shader_checkpoints(self.work / 'shader')
@@ -1975,18 +2029,25 @@ class PhonePort(pipeline.Port):
             # mismo bundle sirve a cualquier ruta que pida lo mismo). The same input key in another build folder already translated this
             # bundle: fetch it and run the same bundle check a fresh translation passes before trusting it. A
             # bundle that fails the check is discarded and translated here, never shipped on the cache's word.
-            note = universal.fetch_bundle(universal.shared_cache_dir(self.work_root), key, self.dmsv, published_report)
+            # A un paso, no encima: si el bundle compartido no verifica, el
+            # bundle bueno que ya había en esta carpeta queda intacto en vez
+            # de borrarse con el malo.
+            staged = self.dmsv.with_name('shaders.dmsv.shared-partial')
+            staged_report = Path(str(staged) + '.report.json')
+            note = universal.fetch_bundle(universal.shared_cache_dir(self.work_root), key, staged, staged_report)
             if note is not None:
                 import shader_products
                 try:
                     count, expected, complete = shader_products.check_bundle(
-                        self.dmsv, json.loads(published_report.read_text(encoding='utf-8')))
+                        staged, json.loads(staged_report.read_text(encoding='utf-8')))
                     if count == 0: raise ValueError('no shader in the cached bundle')
                     if not complete: raise ValueError(f'cached bundle is incomplete ({count:,} of {expected:,} shaders)')
                 except (OSError, ValueError, TypeError, KeyError) as e:
                     say(f'[RED] shared shader cache bundle for this key is not whole ({e}): translating here')
-                    nsp.rmtree(self.dmsv); nsp.rmtree(published_report)
+                    nsp.rmtree(staged); nsp.rmtree(staged_report)
                 else:
+                    nsp.swap_in(staged, self.dmsv)
+                    staged_report.replace(published_report)
                     product_cache.stamp(kf, key, self.dmsv, note, complete=complete, companions=(published_report,))
                     prune_shader_checkpoints(self.work / 'shader')
                     self.note_reused(f'bundle de shaders completo de la caché compartida ({note})')
@@ -2027,7 +2088,8 @@ class PhonePort(pipeline.Port):
             cmd = [PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(cap), '--initial-jobs', str(start),
                    '--batch', str(batch), '--reserve-mb', str(memory.RESERVE_MB),
                    '--dotnet', self.tools['dotnet'], '--xlate', xlate, '--capture', cap, '--report', report,
-                   '--checkpoint', checkpoint]
+                   '--checkpoint', checkpoint,
+                   '--checkpoint-salt', shader_checkpoint_salt(checkpoint, xkey)]
             if shared_ckpt is not None: cmd += ['--shared-checkpoint', shared_ckpt]
             nsp.run(cmd,
                     self.logs / 'android_shaders.log', env=self.env, on_line=line)
@@ -2472,7 +2534,9 @@ class PhonePort(pipeline.Port):
         report = Path(str(self.dmsv) + '.report.json') if getattr(self, 'dmsv', None) else None
         problems, notes = prep_verify.verify_pack(
             dst, adjustments=getattr(self, 'universal_adjustments', []),
-            bundle_report=report if report is not None and report.is_file() else None,
+            # Con bundle pero sin reporte, la verificación tiene que fallar,
+            # no saltarse el bundle: pasar la ruta aunque no exista.
+            bundle_report=report,
             prev_verdict=getattr(self, 'prev_log_verdict', None))
         elapsed = time.time() - self._prep_t0 if getattr(self, '_prep_t0', None) else None
         record = prep_verify.record_text(self.g.id, problems, notes, elapsed_s=elapsed,

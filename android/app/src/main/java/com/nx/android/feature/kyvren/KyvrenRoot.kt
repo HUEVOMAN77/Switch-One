@@ -3445,7 +3445,7 @@ private fun KyvrenSettings(
             mutableStateOf(prefs.bool(PrefsStore.EMUFLOW, false))
         }
         var gfxMode by remember {
-            mutableStateOf(prefs.str(PrefsStore.GFX_MODE, "0").toIntOrNull() ?: 0)
+            mutableStateOf((prefs.str(PrefsStore.GFX_MODE, "0").toIntOrNull() ?: 0).coerceIn(0, 2))
         }
         KyvrenSettingCard(
             icon = Icons.Filled.PlayArrow,
@@ -3519,10 +3519,10 @@ private fun KyvrenSettings(
         KyvrenSettingCard(
             icon = Icons.Filled.PlayArrow,
             title = "Descriptor cache para todos",
-            desc = "Reusa descriptor sets identicos entre frames en " +
-                "todos los juegos: menos CPU, FPS mas estables y " +
+            desc = "Reusa descriptor sets idénticos entre frames en " +
+                "todos los juegos: menos CPU, FPS más estables y " +
                 "menos calor, misma calidad. Si un juego falla, en " +
-                "su detalle podes apagarlo solo para ese juego.",
+                "su detalle podés apagarlo solo para ese juego.",
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 KyvrenChip("Activado", xset) {
@@ -3546,8 +3546,8 @@ private fun KyvrenSettings(
             title = "Rendimiento para todos los juegos",
             desc = "Shader cache compartido entre juegos, cero tirones " +
                 "de pipelines, rastreo inteligente, hilos criticos a " +
-                "nucleos grandes y menos calor, misma calidad. Si un " +
-                "juego falla, en su detalle podes apagarlo solo para " +
+                "núcleos grandes y menos calor, misma calidad. Si un " +
+                "juego falla, en su detalle podés apagarlo solo para " +
                 "ese juego.",
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -4644,7 +4644,7 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
         color = KyvMuted, fontSize = 12.5.sp,
     )
     val vk11Prefs = PrefsStore(LocalContext.current)
-    var vk11Off by remember {
+    var vk11Off by remember(entry.titleId) {
         mutableStateOf(vk11Prefs.bool(PrefsStore.vk11OffKey(entry.titleId), false))
     }
     Spacer(Modifier.height(10.dp))
@@ -4662,7 +4662,7 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
             onToast("Vulkan 1.1 rápido apagado solo en este juego. Se aplica al próximo arranque")
         }
     }
-    var xsetOff by remember {
+    var xsetOff by remember(entry.titleId) {
         mutableStateOf(vk11Prefs.bool(PrefsStore.xsetcacheOffKey(entry.titleId), false))
     }
     Spacer(Modifier.height(10.dp))
@@ -4680,7 +4680,7 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
             onToast("Descriptor cache apagado solo en este juego. Se aplica al próximo arranque")
         }
     }
-    var perfOff by remember {
+    var perfOff by remember(entry.titleId) {
         mutableStateOf(vk11Prefs.bool(PrefsStore.perfAllOffKey(entry.titleId), false))
     }
     Spacer(Modifier.height(10.dp))

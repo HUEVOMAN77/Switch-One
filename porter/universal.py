@@ -158,20 +158,41 @@ def merge_captures(src, dst):
     own name travels (<16 hex>.bin, the key its content hashes to; shader_vk.py checks the hash), a capture already
     in dst stays as it is, and each copy lands by rename so a killed merge leaves no half capture. Returns the
     names brought over. A missing src is no captures, not an error."""
-    import os, re, shutil
+    import hashlib, os, re, shutil
     from pathlib import Path
     src, dst = Path(src), Path(dst)
     if not src.is_dir():
         return []
+
+    def hashes_to_name(path):
+        # The name is the content's key (shader_vk.py captured()): a capture
+        # whose bytes do not hash to its name is not that shader, wherever
+        # it sits. The DMSC header carries control+code after 12 bytes.
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return False
+        if len(data) < 12 or data[:4] != b'DMSC':
+            return False
+        nctl, ncode = int.from_bytes(data[4:8], 'little'), int.from_bytes(data[8:12], 'little')
+        body = data[12:12 + nctl + ncode]
+        return len(body) == nctl + ncode and \
+            hashlib.sha256(body).hexdigest()[:16] == path.name[:16]
+
     got = []
     for f in sorted(src.iterdir()):
         if not f.is_file() or not re.fullmatch(r'[0-9a-f]{16}\.bin', f.name):
             continue
         out = dst / f.name
-        if out.is_file():
+        if out.is_file() and hashes_to_name(out):
             continue
+        if not hashes_to_name(f):
+            continue   # a corrupt capture never enters (or poisons) the pool
+        # A corrupt copy already in dst is replaced by the whole one: keeping
+        # it because the name exists would lose that shader for good, since
+        # every later merge would skip it the same way.
         dst.mkdir(parents=True, exist_ok=True)
-        tmp = dst / (f.name + '.part')
+        tmp = dst / (f.name + f'.part{os.getpid()}')
         shutil.copyfile(f, tmp)
         os.replace(tmp, out)
         got.append(f.name)
@@ -293,14 +314,19 @@ def exceptions_for(title_id, text=None):
 USER_EXCEPTIONS_FILE = 'universal-user.tsv'
 
 
-def parse_user_exceptions(text, title_id, already=0):
+def parse_user_exceptions(text, title_id, already=0, already_keys=()):
     """The player's approved lines for one game, checked line by line: (adjustments, errors).
 
     Local state must not block a pack (like the recovery file), so a bad, duplicate or over-cap line
     is dropped with its error named and the rest still apply; the shipped table, by contrast, is a
     porter bug and stops the pack whole. `already` is how many exception lines the game already has
-    from the shipped table: the MAX_EXCEPTION_LINES cap is shared."""
+    from the shipped table: the MAX_EXCEPTION_LINES cap is shared.
+    `already_keys` names those lines' (kind, key) pairs: a player line that
+    replaces a shipped switch (usuario > excepción) does not grow the count,
+    so it is not dropped by a cap it does not spend."""
     out, errors, seen = [], [], set()
+    shipped_keys = set(already_keys or ())
+    spent = already
     for n, raw in enumerate((text or '').splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith('#'):
@@ -317,11 +343,14 @@ def parse_user_exceptions(text, title_id, already=0):
         if (adj.kind, adj.key) in seen:
             errors.append(f'user line {n}: {title_id} already has a {adj.kind} line for {adj.key}: dropped')
             continue
-        if already + len(out) >= MAX_EXCEPTION_LINES:
+        replaces = (adj.kind, adj.key) in shipped_keys
+        if not replaces and spent >= MAX_EXCEPTION_LINES:
             errors.append(f'user line {n}: {title_id} already has {MAX_EXCEPTION_LINES} exception lines '
                           f'(shipped table plus the player\'s): dropped, fix the layer instead')
             continue
         seen.add((adj.kind, adj.key))
+        if not replaces:
+            spent += 1
         out.append(adj)
     return out, errors
 
@@ -451,7 +480,11 @@ def recovery_from_log(title_id, log_text, recorded, seen, existing=()):
     log_hash = hashlib.sha256(log_text.encode('utf-8', 'replace')).hexdigest()[:16]
     new, meta, notes = [], [], []
     heap_gb = max((int(a.value) for a in recorded if a.kind == 'heap'), default=0)
-    sdk = any(a.kind == 'sdk' for a in recorded)
+    # El SDK ya puede venir de la tabla, del perfil o del jugador: ganarlo
+    # otra vez dejaría una línea sdk duplicada en universal-recovery.tsv y
+    # parse_recovery rechazaría el archivo entero en la próxima preparación,
+    # perdiendo toda la recuperación aprendida.
+    sdk = any(a.kind == 'sdk' for a in list(recorded) + list(existing or ()))
     have = {(a.kind, a.key) for a in list(recorded) + list(existing or ())}
     for sign, signature in RECOVERY_SIGNS:
         if not all(s in log_text for s in signature) or (sign, log_hash) in seen:
@@ -548,20 +581,30 @@ def publish_bundle(cache_dir, key, dmsv, report, note):
     translation read: split package, translator, captures), so the next universal pack of the same game reuses it
     from any folder. The copy lands whole or not at all (a temp folder renamed into place; a slot already there
     stays), and a failure to publish is not a failure to pack: False, and the pack keeps its own bundle."""
-    import os, shutil
+    import os, shutil, tempfile
     from pathlib import Path
     slot = _bundle_slot(cache_dir, key)
-    if slot is None or slot.is_dir():
+    if slot is None:
         return False
+    if slot.is_dir() and all((slot / name).is_file() and (slot / name).stat().st_size > 0
+                             for name in ('shaders.dmsv', 'shaders.dmsv.report.json', 'note.txt')):
+        return False   # a whole slot already there stays
     try:
         slot.parent.mkdir(parents=True, exist_ok=True)
-        tmp = slot.parent / (slot.name + '.part')
-        shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir(parents=True)
-        shutil.copyfile(dmsv, tmp / 'shaders.dmsv')
-        shutil.copyfile(report, tmp / 'shaders.dmsv.report.json')
-        (tmp / 'note.txt').write_text(note + '\n', encoding='utf-8')
-        os.replace(tmp, slot)
+        # A unique staging folder: two preparations publishing the same key
+        # must not delete each other's half-copied bundle. An incomplete
+        # slot (an older publish killed outside the rename, a pruned file)
+        # is replaced whole instead of blocking this key for good.
+        tmp = Path(tempfile.mkdtemp(prefix=slot.name + '.part-', dir=slot.parent))
+        try:
+            shutil.copyfile(dmsv, tmp / 'shaders.dmsv')
+            shutil.copyfile(report, tmp / 'shaders.dmsv.report.json')
+            (tmp / 'note.txt').write_text(note + '\n', encoding='utf-8')
+            if slot.is_dir():
+                shutil.rmtree(slot)
+            os.replace(tmp, slot)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
         return True
     except OSError:
         return False
@@ -580,14 +623,15 @@ def fetch_bundle(cache_dir, key, dmsv, report):
     if not (src.is_file() and src.stat().st_size > 0 and srep.is_file() and snote.is_file()):
         return None
     try:
+        note = snote.read_text(encoding='utf-8').strip()   # read before swapping: a note that cannot be read must not leave a swapped-in bundle reported as no bundle
         staged = []
         for s, d in ((src, Path(dmsv)), (srep, Path(report))):   # both copied whole first: a failure on the report must not leave a new bundle beside the old report
             d.parent.mkdir(parents=True, exist_ok=True)
-            tmp = d.with_name(d.name + '.part')
+            tmp = d.with_name(d.name + f'.part{os.getpid()}')
             shutil.copyfile(s, tmp)
             staged.append((tmp, d))
         for tmp, d in staged: os.replace(tmp, d)
-        return snote.read_text(encoding='utf-8').strip()
+        return note
     except OSError:
         return None
 

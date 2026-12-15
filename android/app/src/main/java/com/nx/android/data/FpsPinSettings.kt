@@ -25,11 +25,13 @@ private object SettingsTxt {
 
     /** 键的值；没有该行 = null */
     fun value(pack: File, key: String): String? {
+        // Gana la última fila, como en la lectura secuencial del host.
+        var found: String? = null
         for (l in lines(File(pack, "settings.txt"))) {
             val (k, v) = splitRow(l)
-            if (k == key) return v.trim()
+            if (k == key) found = v.trim()
         }
-        return null
+        return found
     }
 
     /** 写键（0 也写：显式的值覆盖档案 env 里的同名开关）；其他行保留，原子替换 */
@@ -47,11 +49,12 @@ private object SettingsTxt {
 
     /** env.txt 里某个 DM_ 开关的值；没有 = null */
     fun envValue(pack: File, key: String): String? {
+        var found: String? = null
         for (l in lines(File(pack, "env.txt"))) {
             val (k, v) = splitRow(l)
-            if (k == key) return v.trim()
+            if (k == key) found = v.trim()
         }
-        return null
+        return found
     }
 
     private fun lines(f: File): List<String> =

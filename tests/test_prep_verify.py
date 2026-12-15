@@ -42,6 +42,11 @@ class EtaHonesto(unittest.TestCase):
         self.assertIn('~5 min', prep_verify.eta_text(500, 1000, 270))  # quedan 270 s
         self.assertIn('quedan', prep_verify.eta_text(900, 1000, 600))
 
+    def test_eta_con_numeros_no_finitos_no_explota_ni_inventa(self):
+        for bad in (float('nan'), float('inf')):
+            self.assertEqual(prep_verify.eta_text(500, 1000, bad), '')
+            self.assertEqual(prep_verify.eta_text(bad, 1000, 60), '')
+
 
 class VeredictoDeCorrida(unittest.TestCase):
     def test_escena_negra_con_draws_es_problema_y_audio_ok(self):
@@ -110,7 +115,7 @@ class Aprendizaje(unittest.TestCase):
 class VerificacionFinal(unittest.TestCase):
     def pack(self, root, env='DM_MOVIE_FAST=1\n', cfg='universal=on\ntex_flush_upload=on\n'):
         pack = Path(root)
-        (pack / 'nx2a-data.json').write_text('{}', encoding='utf-8')
+        (pack / 'nx2a-data.json').write_text(json.dumps({'title_id': TID}), encoding='utf-8')
         (pack / 'env.txt').write_text(env, encoding='utf-8')
         (pack / 'game.cfg').write_text(cfg, encoding='utf-8')
         return pack
@@ -139,6 +144,40 @@ class VerificacionFinal(unittest.TestCase):
             adj = universal.Adjustment(TID, 'cfg', 'tex_dirty_upload=on', 'evidencia', 'recovery')
             problems, _ = prep_verify.verify_pack(self.pack(t), adjustments=[adj])
             self.assertTrue(any('tex_dirty_upload' in p for p in problems))
+
+    def test_manifiesto_corrupto_no_lista(self):
+        with tempfile.TemporaryDirectory() as t:
+            pack = self.pack(t)
+            (pack / 'nx2a-data.json').write_text('{"title_id": ', encoding='utf-8')
+            problems, _ = prep_verify.verify_pack(pack)
+            self.assertTrue(any('manifiesto' in p for p in problems))
+
+    def test_bundle_vacio_o_con_fallados_ajenos_no_lista(self):
+        with tempfile.TemporaryDirectory() as t:
+            for report in ({'expected': [], 'failed': []},
+                           {'expected': [['a' * 16, 0]], 'failed': [['b' * 16, 'boom']]},
+                           {'expected': [['a' * 16, 0], ['a' * 16, 1]], 'failed': []}):
+                problems, _ = prep_verify.verify_pack(self.pack(t), bundle_report=report)
+                self.assertTrue(problems, report)
+
+    def test_cfg_se_compara_por_linea_entera_no_substring(self):
+        with tempfile.TemporaryDirectory() as t:
+            pack = self.pack(t, cfg='# tex_flush_upload=on\nfps_target=300\n')
+            adj = [universal.Adjustment(TID, 'cfg', 'tex_flush_upload=on', 'evidencia', 'recovery'),
+                   universal.Adjustment(TID, 'cfg', 'fps_target=30', 'evidencia', 'user')]
+            problems, _ = prep_verify.verify_pack(pack, adjustments=adj)
+            self.assertEqual(len(problems), 2, problems)
+
+    def test_sdk_ya_presente_no_se_gana_de_nuevo(self):
+        # TMNT ya trae sdk en la tabla: ganarlo otra vez duplicaba la línea
+        # en universal-recovery.tsv y parse_recovery perdía todo lo aprendido.
+        tid = '0100BB8017F24000'
+        existing = universal.exceptions_for(tid)
+        new, meta, _ = universal.recovery_from_log(
+            tid, 'an online SDK (Epic Online Services), not loaded\n', [], set(), existing=existing)
+        self.assertEqual(new, [])
+        recorded, _ = universal.parse_recovery('\n'.join(meta + [a.line() for a in new]))
+        self.assertEqual(recorded, [])
 
     def test_registro_dice_meta_medida_no_promesa(self):
         text = prep_verify.record_text(TID, [], ['imagen: sin verificar'], elapsed_s=240,

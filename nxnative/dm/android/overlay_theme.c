@@ -6,6 +6,7 @@
 #include "overlay_layout.h"
 #include "pixel_font_latin1.h"
 #include <android/asset_manager.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +30,8 @@ static uint8_t *asset(const char *name, size_t *n) {   // the whole asset, NUL-t
     *n = 0;
     AAssetManager *am = dm_front_assets(); AAsset *a = am ? AAssetManager_open(am, name, AASSET_MODE_BUFFER) : NULL;
     if (a) {
-        off_t len = AAsset_getLength(a); uint8_t *b = malloc((size_t)len + 1);
+        off_t len = AAsset_getLength(a); if (len < 0 || len > 32 << 20) { AAsset_close(a); return NULL; }
+        uint8_t *b = malloc((size_t)len + 1);
         if (b && AAsset_read(a, b, (size_t)len) != len) { free(b); b = NULL; }
         AAsset_close(a); if (b) { b[len] = 0; *n = (size_t)len; }
         return b;
@@ -59,7 +61,7 @@ static uint8_t *png_rgba(const uint8_t *f, size_t n, int *pw, int *ph) {   // RG
         if (i + 12 + len > n) break;
         if (!memcmp(t, "IHDR", 4) && len >= 13) {
             w = be32(d); h = be32(d + 4); type = d[9];
-            if (d[8] != 8 || (type != 6 && type != 3) || d[12] || w > 8192 || h > 8192) { free(z); return NULL; }   // 8 bits, RGBA or palette, not interlaced
+            if (d[8] != 8 || (type != 6 && type != 3) || d[12] || !w || !h || w > 8192 || h > 8192 || (uint64_t)w * h > 16u << 20) { free(z); return NULL; }   // 8 bits, RGBA or palette, not interlaced, at most 16 Mpx (a theme atlas, not a zip bomb)
         } else if (!memcmp(t, "PLTE", 4)) { for (uint32_t k = 0; k < len / 3 && k < 256; k++) { pal[k][0] = d[3 * k]; pal[k][1] = d[3 * k + 1]; pal[k][2] = d[3 * k + 2]; } }
         else if (!memcmp(t, "tRNS", 4)) { for (uint32_t k = 0; k < len && k < 256; k++) pal[k][3] = d[k]; }
         else if (!memcmp(t, "IDAT", 4)) { uint8_t *nz = realloc(z, zn + len); if (!nz) { free(z); return NULL; } z = nz; memcpy(z + zn, d, len); zn += len; }
@@ -73,6 +75,7 @@ static uint8_t *png_rgba(const uint8_t *f, size_t n, int *pw, int *ph) {   // RG
     free(z);
     for (uint32_t y = 0; y < h; y++) {   // the filters (PNG 9.2), in place, each row against the one above it
         uint8_t *r = raw + y * (stride + 1) + 1, *u = y ? r - (stride + 1) : NULL; int ft = r[-1];
+        if (ft > 4) { free(raw); free(out); return NULL; }
         for (size_t x = 0; x < stride; x++) {
             int a = x >= bpp ? r[x - bpp] : 0, b = u ? u[x] : 0, c = u && x >= bpp ? u[x - bpp] : 0;
             int p = a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c);
@@ -193,9 +196,10 @@ const ov_theme *dm_overlay_theme(int layout) {
         for (char *line = strtok(tsv, "\n"); line; line = strtok(NULL, "\n")) {
             char lay[16], ctl[16], dir[16], st[16]; float f[6]; int dw, dh;
             if (line[0] == '#') continue;
-            if (sscanf(line, "alpha\t%f", &f[0]) == 1) t->alpha = f[0];
+            if (sscanf(line, "alpha\t%f", &f[0]) == 1) { if (isfinite(f[0]) && f[0] >= 0 && f[0] <= 1) t->alpha = f[0]; }
             else if (sscanf(line, "layout\t%15s\t%d\t%d\t%63s\t%f\t%f", lay, &dw, &dh, png, &f[0], &f[1]) == 6) {
                 if (strcmp(lay, LAYOUT[layout])) { png[0] = 0; continue; }
+                if (dh <= 0 || dw <= 0 || !isfinite(f[0]) || !isfinite(f[1]) || f[0] <= 0 || f[1] < 0) { bad = 1; break; }
                 t->dh = (float)dh; t->scale = f[0]; t->travel = f[1];
                 char nm[80]; snprintf(nm, sizeof nm, "overlay/%s", png); size_t pn;
                 uint8_t *pf = asset(nm, &pn); t->px = pf ? png_rgba(pf, pn, &t->w, &t->h) : NULL; free(pf);
@@ -204,7 +208,8 @@ const ov_theme *dm_overlay_theme(int layout) {
                 if (strcmp(lay, LAYOUT[layout])) continue;
                 int c = ctl_index(ctl), s = !strcmp(st, "idle") ? OVT_IDLE : !strcmp(st, "held") ? OVT_HELD : !strcmp(st, "knob") ? OVT_KNOB : !strcmp(st, "decor") ? OVT_DECOR : -1;
                 int d = !strcmp(dir, "right") ? 0 : !strcmp(dir, "left") ? 1 : !strcmp(dir, "down") ? 2 : !strcmp(dir, "up") ? 3 : -1;
-                if (c < 0 || s < 0) { LOG("[RED] [overlay] gamepad theme: a sprite of an unknown control or state (%s %s): left out", ctl, st); continue; }
+                int finite = 1; for (int j = 0; j < 6; j++) finite &= isfinite(f[j]) != 0;
+                if (c < 0 || s < 0 || d < 0 || !finite || f[2] <= 0 || f[3] <= 0 || f[2] > 8192 || f[3] > 8192 || f[0] < -8192 || f[0] > 16384 || f[1] < -8192 || f[1] > 16384 || f[4] < -8192 || f[4] > 8192 || f[5] < -8192 || f[5] > 8192) { LOG("[RED] [overlay] gamepad theme: a sprite of an unknown control, direction or state, or with bad geometry (%s %s %s): left out", ctl, dir, st); continue; }
                 if (t->n == cap) { cap = cap ? 2 * cap : 64; t->sp = realloc(t->sp, (size_t)cap * sizeof *t->sp); if (!t->sp) { LOG("[RED] [overlay] gamepad theme sprite table allocation failed: drawn without a theme"); bad = 1; break; } }
                 t->sp[t->n++] = (ov_tsprite){c, d, s, f[0], f[1], f[2], f[3], f[4], f[5]};
             }

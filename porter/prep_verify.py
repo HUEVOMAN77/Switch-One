@@ -21,6 +21,7 @@ falta de corrida previa no, porque bloquearla haría imposible la primera
 preparación de cualquier juego.
 """
 import json
+import math
 import re
 from pathlib import Path
 
@@ -45,6 +46,8 @@ def eta_seconds(done, total, elapsed):
     try:
         done, total, elapsed = float(done), float(total), float(elapsed)
     except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(v) for v in (done, total, elapsed)):
         return None
     if total <= 0 or done <= 0 or done >= total or elapsed < 10 or done / total < 0.05:
         return None
@@ -125,8 +128,20 @@ def verify_pack(pack, adjustments=(), bundle_report=None, prev_verdict=None):
     anterior lo probó; si no, «sin verificar en el teléfono»."""
     pack = Path(pack)
     problems, notes = [], []
-    if not (pack / 'nx2a-data.json').is_file():   # datapack.MANIFEST
+    manifest_file = pack / 'nx2a-data.json'   # datapack.MANIFEST
+    if not manifest_file.is_file():
         problems.append('el paquete no tiene su manifiesto (nx2a-data.json): no quedó armado entero')
+    else:
+        # Existir no alcanza: un manifiesto truncado o de otro juego no
+        # prueba un paquete entero (la app lo lee para saber qué es).
+        try:
+            manifest = json.loads(manifest_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            manifest = None
+        if not isinstance(manifest, dict) \
+                or not re.fullmatch(r'[0-9A-Fa-f]{16}', str(manifest.get('title_id', ''))):
+            problems.append('el manifiesto del paquete (nx2a-data.json) no se puede leer o no '
+                            'nombra el juego: no quedó armado entero')
     env_rows = []
     env_file = pack / 'env.txt'
     if env_file.is_file():
@@ -136,24 +151,33 @@ def verify_pack(pack, adjustments=(), bundle_report=None, prev_verdict=None):
     if len({r.split('=', 1)[1] for r in auto}) > 1:
         problems.append(f'env.txt pide drivers automáticos contradictorios ({", ".join(auto)}): '
                         'una sola fila manda')
+    # Manda la última fila de cada clave, como en apply_adjustments: una
+    # fila vieja pisada por otra no silencia nada.
+    last_env = {}
     for row in env_rows:
         key, _, value = row.partition('=')
-        if key in ('DM_AUDIO_MUTE',) and value not in ('', '0'):
-            problems.append(f'env.txt silencia el audio ({row}): un juego listo no sale mudo')
-        if key == 'DM_AUDIO' and value == '0':
-            problems.append('env.txt apaga la salida de audio (DM_AUDIO=0): un juego listo no sale mudo')
-    cfg = ''
+        last_env[key] = value
+    if last_env.get('DM_AUDIO_MUTE') not in (None, '', '0'):
+        problems.append(f'env.txt silencia el audio (DM_AUDIO_MUTE={last_env["DM_AUDIO_MUTE"]}): '
+                        'un juego listo no sale mudo')
+    if last_env.get('DM_AUDIO') == '0':
+        problems.append('env.txt apaga la salida de audio (DM_AUDIO=0): un juego listo no sale mudo')
+    cfg_rows = []
     cfg_file = pack / 'game.cfg'
     if cfg_file.is_file():
-        cfg = cfg_file.read_text(encoding='utf-8', errors='replace')
+        cfg_rows = [line.strip() for line in
+                    cfg_file.read_text(encoding='utf-8', errors='replace').splitlines()
+                    if line.strip() and not line.strip().startswith('#')]
     # Solo manda el último ajuste de cada clave (usuario > excepción >
-    # perfil): verificar uno pisado por otro bloquearía en falso.
+    # perfil): verificar uno pisado por otro bloquearía en falso. Y la
+    # comparación es por línea entera: «fps_target=30» no está en
+    # «fps_target=300» ni en un comentario que lo nombre.
     last_cfg = {}
     for adj in adjustments or ():
         if getattr(adj, 'kind', None) == 'cfg':
             last_cfg[adj.value.split('=', 1)[0]] = adj
     for adj in last_cfg.values():
-        if adj.value not in cfg:
+        if adj.value not in cfg_rows:
             problems.append(f'la excepción {adj.value} no llegó a game.cfg: aplicarla o no marcar listo')
     if any(getattr(a, 'kind', None) == 'driver' for a in adjustments or ()) \
             and 'NX2A_DRIVER_AUTO=system' not in env_rows:
@@ -168,19 +192,39 @@ def verify_pack(pack, adjustments=(), bundle_report=None, prev_verdict=None):
         if report is not None:
             # El reporte real (shader_products.check_bundle): expected y failed
             # son listas de [clave, etapa/motivo]; completo = sin failed.
-            expected_rows = report.get('expected')
-            failed_rows = report.get('failed')
-            if isinstance(expected_rows, list) and isinstance(failed_rows, list):
-                expected, failed = len(expected_rows), len(failed_rows)
-                count = expected - failed
-                if failed:
-                    problems.append(f'bundle de shaders incompleto ({count} de {expected}): '
-                                    'preparación incompleta reanudable, no listo')
-                elif expected:
-                    notes.append(f'shaders: bundle completo verificado ({count} de {expected})')
-            else:
+            expected_rows = report.get('expected') if isinstance(report, dict) else None
+            failed_rows = report.get('failed') if isinstance(report, dict) else None
+            def _keys(rows):
+                # [[clave, etapa/motivo], ...] -> [clave, ...], o None si una
+                # fila no tiene esa forma: un inventario ilegible no verifica.
+                if not isinstance(rows, list):
+                    return None
+                keys = []
+                for row in rows:
+                    if not isinstance(row, list) or len(row) != 2 \
+                            or not isinstance(row[0], str) or len(row[0]) != 16:
+                        return None
+                    keys.append(row[0].lower())
+                return keys
+            expected_keys, failed_keys = _keys(expected_rows), _keys(failed_rows)
+            if expected_keys is None or failed_keys is None \
+                    or len(set(expected_keys)) != len(expected_keys) \
+                    or len(set(failed_keys)) != len(failed_keys) \
+                    or not set(failed_keys) <= set(expected_keys):
                 problems.append('el reporte del bundle no tiene el inventario esperado: '
                                 'no se marca listo a ciegas')
+            elif not expected_keys:
+                # Un bundle de cero shaders no es un bundle completo: es la
+                # preparación que no encontró/tradujo nada (Ori a medias).
+                problems.append('bundle de shaders vacío (0 de 0): preparación incompleta '
+                                'reanudable, no listo')
+            elif failed_keys:
+                problems.append(f'bundle de shaders incompleto '
+                                f'({len(expected_keys) - len(failed_keys)} de {len(expected_keys)}): '
+                                'preparación incompleta reanudable, no listo')
+            else:
+                notes.append(f'shaders: bundle completo verificado '
+                             f'({len(expected_keys)} de {len(expected_keys)})')
     verdict = prev_verdict or {}
     if verdict.get('image') == 'ok':
         notes.append(f'imagen: verificada en la corrida anterior ({verdict.get("image_why", "")})')

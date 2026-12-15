@@ -63,15 +63,18 @@ internal object PackEnvStore {
      * reads as "follow" so the panel never invents a choice the host would not understand.
      */
     private fun switch(pack: File, key: String): EnvSwitchChoice {
+        // Gana la última fila, como en la lectura secuencial del host y en
+        // current(): con filas duplicadas, la primera es la pisada.
+        var found: String? = null
         for (l in lines(pack)) {
             val (k, v) = splitRow(l)
-            if (k == key) return when (v.trim()) {
-                "1" -> EnvSwitchChoice.ON
-                "0" -> EnvSwitchChoice.OFF
-                else -> EnvSwitchChoice.FOLLOW
-            }
+            if (k == key) found = v
         }
-        return EnvSwitchChoice.FOLLOW
+        return when (found?.trim()) {
+            "1" -> EnvSwitchChoice.ON
+            "0" -> EnvSwitchChoice.OFF
+            else -> EnvSwitchChoice.FOLLOW
+        }
     }
 
     fun mtReplay(pack: File): EnvSwitchChoice = switch(pack, "DM_VK_MT_REPLAY")
@@ -94,11 +97,12 @@ internal object PackEnvStore {
      * DM_VK_DRIVER row always wins over it. Absent = no rule.
      */
     fun driverAuto(pack: File): String? {
+        var found: String? = null
         for (l in lines(pack)) {
             val (k, v) = splitRow(l)
-            if (k == "NX2A_DRIVER_AUTO") return v.trim()
+            if (k == "NX2A_DRIVER_AUTO") found = v.trim()
         }
-        return null
+        return found
     }
 
     /**
@@ -109,11 +113,12 @@ internal object PackEnvStore {
      * próximo arranque. Cualquier escritura manual o automática la quita.
      */
     fun driverGlobalApplied(pack: File): Boolean {
+        var found: String? = null
         for (l in lines(pack)) {
             val (k, v) = splitRow(l)
-            if (k == "NX2A_DRIVER_GLOBAL") return v.trim() == "1"
+            if (k == "NX2A_DRIVER_GLOBAL") found = v.trim()
         }
-        return false
+        return found == "1"
     }
 
     /** Escribe el driver universal en este paquete, con su marcador. */
@@ -131,11 +136,12 @@ internal object PackEnvStore {
      * Cualquier escritura manual o universal la quita.
      */
     fun driverAutoApplied(pack: File): Boolean {
+        var found: String? = null
         for (l in lines(pack)) {
             val (k, v) = splitRow(l)
-            if (k == "NX2A_DRIVER_AUTO_APPLIED") return v.trim() == "1"
+            if (k == "NX2A_DRIVER_AUTO_APPLIED") found = v.trim()
         }
-        return false
+        return found == "1"
     }
 
     /** Escribe el driver automático en este paquete, con su marcador. */
@@ -144,11 +150,12 @@ internal object PackEnvStore {
             movieFast(pack), externalDisplay(pack), autoMarker = true)
 
     fun externalDisplay(pack: File): Boolean {
+        var found: String? = null
         for (l in lines(pack)) {
             val (k, v) = splitRow(l)
-            if (k == "NX2A_EXTERNAL_DISPLAY") return v.trim() == "1"
+            if (k == "NX2A_EXTERNAL_DISPLAY") found = v.trim()
         }
-        return false
+        return found == "1"
     }
 
     /**

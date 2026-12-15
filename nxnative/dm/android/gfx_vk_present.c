@@ -1811,6 +1811,7 @@ static int emu_thermal_skip(void) {
 static struct { VkImage prev, mid; VkDeviceMemory prev_mem, mid_mem; VkImageView prev_view, mid_view;
                 VkPipeline pipe; VkFormat fmt; uint32_t w, h; int has_prev, dead; uint64_t idle; } g_emu;
 static void emu_drop(void) {   // duerme sin uso: sin imagenes retenidas
+    if (g_emu.prev || g_emu.mid || g_emu.pipe) { pthread_mutex_lock(&g_vk_queue_mu); vkQueueWaitIdle(V.q); pthread_mutex_unlock(&g_vk_queue_mu); }   // presents anteriores (otros slots del anillo) pueden seguir usando prev/mid/pipe: destruir sin esperar es UB
     if (g_emu.prev_view) vkDestroyImageView(V.dev, g_emu.prev_view, NULL);
     if (g_emu.mid_view) vkDestroyImageView(V.dev, g_emu.mid_view, NULL);
     if (g_emu.prev) vkDestroyImage(V.dev, g_emu.prev, NULL);
@@ -1876,12 +1877,14 @@ static int emu_pipe(uint32_t k, vkimg_t *im) {
     return 1;
 }
 // Graba en cb: mid = mezcla(prev, actual) si hay prev; prev = actual.
-// Devuelve 1 si mid es un frame generado presentable.
+// Devuelve 1 si mid es un frame generado presentable, 0 si solo guardo historial, -1 si no pudo.
 static int emu_record(VkCommandBuffer cb, uint32_t k, vkimg_t *im, const VkOffset3D offsets[2], int interpolate) {
-    uint32_t w = (uint32_t)(offsets[1].x - offsets[0].x), h = (uint32_t)(offsets[1].y - offsets[0].y);
     int flip = offsets[0].y > offsets[1].y;
-    if (flip) h = (uint32_t)(offsets[0].y - offsets[1].y);
-    if (!w || !h || !emu_ready(w, h, im->fmt) || !emu_pipe(k, im)) return 0;
+    int64_t dw = (int64_t)offsets[1].x - offsets[0].x, dh = flip ? (int64_t)offsets[0].y - offsets[1].y : (int64_t)offsets[1].y - offsets[0].y;
+    if (dw <= 0 || dh <= 0 || dw > im->w || dh > im->h || offsets[0].x < 0 || offsets[1].x > (int)im->w ||
+        (flip ? offsets[1].y < 0 || offsets[0].y > (int)im->h : offsets[0].y < 0 || offsets[1].y > (int)im->h)) return -1;   // un crop invalido no crea imagenes gigantes ni blits fuera de la fuente
+    uint32_t w = (uint32_t)dw, h = (uint32_t)dh;
+    if (!emu_ready(w, h, im->fmt) || !emu_pipe(k, im)) return -1;
     int gen = interpolate && g_emu.has_prev;
     VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{offsets[0].x, offsets[0].y, 0}, {offsets[1].x, offsets[1].y, 1}},
                       {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int)w, (int)h, 1}}};
@@ -1989,8 +1992,8 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
     int capture = im && wants_history && vk_lsfg_prepare((VkExtent2D){(uint32_t)cw, (uint32_t)ch}, offsets);
     int generated = mode == PRESENT_CAPTURE && capture && vk_lsfg_has_history();
     // EmuFlow propio solo sin LSFG: con Lossless presente manda el de siempre.
-    int emu = !capture && im && wants_history && emu_on() && !emu_thermal_skip() && sampled_ok(im);
-    if (!emu) emu_idle_tick();
+    int emu = !capture && im && wants_history && emu_on() && sampled_ok(im);   // con calor se salta la mezcla, no el historial: prev queda fresco para cuando baje
+    if (!emu && mode != PRESENT_AFTER_MIDPOINT) { g_emu.has_prev = 0; emu_idle_tick(); }   // cualquier present sin EmuFlow rompe la consecutividad: no mezclar con un frame viejo (pausa, LSFG, calor)
     vkResetFences(V.dev, 1, &g_pfence[k]);
     int turned = g_pre != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;   // composed into g_rot.img, then copied turned into the swapchain image
     VkImage tgt = turned ? g_rot.img : g_simg[idx]; VkImageView tview = turned ? g_rot.view : g_sview[idx];
@@ -2000,7 +2003,8 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
     if (im && im->layout == VK_IMAGE_LAYOUT_UNDEFINED) { barrier(cb, im->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL); im->layout = VK_IMAGE_LAYOUT_GENERAL; }   // an imported frame buffer, first shown (gl_android.c)
     VkImage source = im ? im->img : VK_NULL_HANDLE;
     VkImageView midpoint_view = VK_NULL_HANDLE;
-    if (emu && emu_record(cb, k, im, offsets, mode == PRESENT_CAPTURE)) {
+    int emu_hist = 0;
+    if (emu && (emu_hist = emu_record(cb, k, im, offsets, mode == PRESENT_CAPTURE && !emu_thermal_skip())) > 0) {
         generated = 1; source = g_emu.mid; midpoint_view = g_emu.mid_view;
         offsets[0] = (VkOffset3D){0, 0, 0};
         offsets[1] = (VkOffset3D){cw, ch, 1};
@@ -2208,7 +2212,8 @@ static enum present_result present_window(vkimg_t *im, const int crop[4], double
     }
     if (r < 0) return PRESENT_FAILED;
     if (generated) return PRESENT_GENERATED;
-    if (wants_history && !capture) return PRESENT_SETUP_FAILED;
+    if (wants_history && !capture && emu_hist < 0) return PRESENT_SETUP_FAILED;   // historial EmuFlow guardado (o mezcla saltada por calor): no es un fallo de setup
+    if (wants_history && !capture && !emu) return PRESENT_SETUP_FAILED;
     if (mode == PRESENT_CAPTURE) return PRESENT_NO_HISTORY;
     return PRESENT_SUBMITTED;
 }

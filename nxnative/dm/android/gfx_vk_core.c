@@ -1034,7 +1034,7 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     // (zero copy off: no lazy pools, and no uncached-read check either)
     int lazy = !whole && !zc_off() && !((a | size) & (pg - 1)) && m && (m >= 2 || (size > c ? m == 1 : zc_uncached())) && nvn_dirty_tracked(mem, size);
     for (uint64_t o = 0; o < size; o += c) pool_add_one((const uint8_t *)mem + o, size - o < c ? size - o : c, a, a + size, lazy);
-    if (size > c) VKLOG("memory pool %p +%#llx: %llu chunks of at most %#llx", mem, (unsigned long long)size, (unsigned long long)((size + c - 1) / c), c);
+    if (size > c) VKLOG("memory pool %p +%#llx: %llu chunks of at most %#llx", mem, (unsigned long long)size, (unsigned long long)((size + c - 1) / c), (unsigned long long)c);
 }
 // The pool line: pools made and dropped with their time on the calling threads and the reuse counts, at most once a second and only for a second in which
 // pools took 20 ms or more (loads): "memory pools in the last 1.0 s: 212 made (148.0 MB, 640.0 ms; 150 from kept buffers), 180 dropped (...)"; with lazy pools
@@ -1347,7 +1347,8 @@ static void vk_pools_sync_(VkCommandBuffer cb) {
 // Copied pools after a submission: merge GPU changes against their baseline, preserving independent CPU writes made after the sync. Never-synced pools are left alone.
 // A CPU-uncached pool (vk_pool_set_flags) takes back only the ranges the submission's GPU writes covered (sub_gpu_wrote):
 // copying 860 MB back after every submission held Unicorn Overlord to a few frames a second
-struct vksub; static void pools_copy_back(const struct vksub *s);
+typedef struct { uint64_t lo, hi; } gw_range;
+static void pools_copy_back(const gw_range *gw, int ngw, int readback_ranges);
 
 // ---------------- submission slots ----------------
 #define NSLOT 6
@@ -1368,7 +1369,8 @@ typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t ad
 struct vksub {
     VkCommandPool pool; VkCommandBuffer up, main; int up_used;
     VkCommandBuffer mains[MAIN_CBS]; int nmain_alloc, nmain_used, cb_err;
-    VkCommandBuffer ups[MAIN_CBS]; int nup_alloc, nup_used; int nmain_sent;   // upload command buffers in order (one per part sent early), main buffers already submitted   // the submission's main command buffers in order (vk_cmd_split); main = the one being recorded
+    VkCommandBuffer ups[MAIN_CBS]; int nup_alloc, nup_used; int nmain_sent;   // upload command buffers in order (one per part, ups[i] before mains[i]), main buffers already submitted   // the submission's main command buffers in order (vk_cmd_split); main = the one being recorded
+    int up_used_part[MAIN_CBS]; int shadow_pools;   // which parts recorded uploads (submitted interleaved at the commit); copied pools at begin (pools_copy_back, per submission)
     uint64_t fence;   // the fence this slot last committed with (0 = never)
     int ncq;          // timestamp counter queries used in this submission (g_cq)
     scratch_blk *blk; int nblk, capblk;
@@ -1376,7 +1378,7 @@ struct vksub {
     uint32_t dp_used[9], dp_sets; int dp_counted; int no_ts;   // what pool dp_cur has given out (vk_alloc_set)
     dfree_t *df; int ndf, capdf;
     post_op *post; int npost, cappost;
-    struct { uint64_t lo, hi; } gw[64]; int ngw, readback_ranges;   // GPU writes into pool memory in this submission (sub_gpu_wrote), for pools_copy_back: nearby ones merged, and once full each joins the nearest
+    gw_range gw[64]; int ngw, readback_ranges;   // GPU writes into pool memory in this submission (sub_gpu_wrote), for pools_copy_back: nearby ones merged, and once full each joins the nearest
 };
 enum { GW_SUB = 64 };
 static vksub_t g_slot[NSLOT]; static int g_cur = -1; uint64_t g_cmd_gen;   // g_cmd_gen: main command buffers begun (gfx_vk_exec.c bind cache)
@@ -1404,7 +1406,7 @@ static uint64_t pool_merge_back(vkpool_t *p, uint64_t lo, uint64_t hi) {
     if (diag) mem_diag_note(5, t, hi - lo);
     return bytes;
 }
-static void pools_copy_back(const struct vksub *s) {
+static void pools_copy_back(const gw_range *gw, int ngw, int readback_ranges) {   // the submission's own ranges, copied into its cpend: the slot may be recycled (DM_VK_X_NOPRERESET) before the completion thread merges
     int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0, bytes = 0;
     uint64_t invalidate_ns = 0, invalidate_calls = 0, invalidate_bytes = 0;
     pthread_rwlock_rdlock(&g_pool_mu);
@@ -1412,9 +1414,9 @@ static void pools_copy_back(const struct vksub *s) {
         uint64_t first = 0, last = p->hi - p->lo;
         // Mali: full invalidation took 13 ms per submission; eligible ranges cover every GPU write.
         // Other shadow bytes stay unchanged; the next sync overwrites whole dirty blocks before snapshotting them.
-        if (s->readback_ranges) {
+        if (readback_ranges) {
             first = last; last = 0;
-            for (int k = 0; k < s->ngw; k++) { uint64_t lo = s->gw[k].lo > p->lo ? s->gw[k].lo : p->lo, hi = s->gw[k].hi < p->hi ? s->gw[k].hi : p->hi;
+            for (int k = 0; k < ngw; k++) { uint64_t lo = gw[k].lo > p->lo ? gw[k].lo : p->lo, hi = gw[k].hi < p->hi ? gw[k].hi : p->hi;
                 if (lo < hi) { if (lo - p->lo < first) first = lo - p->lo; if (hi - p->lo > last) last = hi - p->lo; } }
         }
         if (first < last) {
@@ -1422,19 +1424,19 @@ static void pools_copy_back(const struct vksub *s) {
             pool_cache_sync(p, 1, first, last);
             if (diag && p->noncoherent) { invalidate_ns += mem_diag_ns() - start; invalidate_calls++; invalidate_bytes += last - first; }
         }
-        if (!(p->flags & 0x2) && !s->readback_ranges) { bytes += pool_merge_back(p, p->lo, p->hi); p->baseline_complete = 1; continue; }
+        if (!(p->flags & 0x2) && !readback_ranges) { bytes += pool_merge_back(p, p->lo, p->hi); p->baseline_complete = 1; continue; }
         // The baseline stays complete after a merge of the tracked ranges, for NVN CPU_UNCACHED pools too after a submission with an unknown writer: those pools
         // trust the tracked ranges, as before the baseline (an untracked GPU write stays in the GPU copy only and is merged with a later tracked range over it).
         // Taking a full snapshot at the next sync instead copied the whole pool before every submission: Unicorn Overlord's 860 MB CPU_UNCACHED pool, as before
         p->baseline_complete = 1;
-        for (int k = 0; k < s->ngw; k++) { uint64_t lo = s->gw[k].lo > p->lo ? s->gw[k].lo : p->lo, hi = s->gw[k].hi < p->hi ? s->gw[k].hi : p->hi;
+        for (int k = 0; k < ngw; k++) { uint64_t lo = gw[k].lo > p->lo ? gw[k].lo : p->lo, hi = gw[k].hi < p->hi ? gw[k].hi : p->hi;
             if (lo < hi) bytes += pool_merge_back(p, lo, hi); } }
     pthread_rwlock_unlock(&g_pool_mu);
     if (diag) {
         uint64_t total = mem_diag_ns() - t;
         mem_diag_note(2, t, bytes);
         mem_diag_copyback(total, invalidate_ns, invalidate_calls, invalidate_bytes);
-        static uint64_t seen, narrowed; if (s->readback_ranges) narrowed++;
+        static uint64_t seen, narrowed; if (readback_ranges) narrowed++;
         if (++seen <= 3 || seen % 600 == 0) VKLOG("[memdiag] readback coverage: %llu range submissions / %llu total (others retain full cached-pool merges)", (unsigned long long)narrowed, (unsigned long long)seen);
     }
 }
@@ -1539,40 +1541,38 @@ static void pools_readback_barrier(VkCommandBuffer cb);
 void vk_cmd_split(void) { extern int g_prof_on; extern uint64_t g_prof_ns[8]; struct timespec a, b; if (g_prof_on) clock_gettime(CLOCK_MONOTONIC, &a);
     vk_cmd_split_(); if (g_prof_on) { clock_gettime(CLOCK_MONOTONIC, &b); g_prof_ns[6] += (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)); } }
 static void vk_cmd_split_(void) {
-    vksub_t *s = cur(); if (s->nmain_used == MAIN_CBS || s->nup_used == MAIN_CBS) return;
+    vksub_t *s = cur(); if (s->nmain_used == MAIN_CBS) return;
     pools_readback_barrier(s->main);
     if (vkEndCommandBuffer(s->main) < 0) { s->cb_err = 1; static int n; if (n++ < 3) VKLOG("[RED] a part of a long submission was refused at its end (part %d)", s->nmain_used); }
+    if (s->up_used) { vk_img_barrier_all(s->up); if (vkEndCommandBuffer(s->up) < 0) s->cb_err = 1; }   // ended here even when not sent: a later part never records into an ended buffer, and the commit submits ups[i] before mains[i]
     // what is recorded so far goes to the GPU now, as a submission of its own (with its uploads first): Adreno refuses a single submission past about
     // 700 draws (NEO's handheld frames: VK_ERROR_OUT_OF_HOST_MEMORY at vkEndCommandBuffer whatever the draws were, and in one command buffer or several)
-    const char *se = getenv("DM_VK_SUBMIT_SPLIT"); int send = !(se && !atoi(se));   // on unless DM_VK_SUBMIT_SPLIT=0
+    const char *se = getenv("DM_VK_SUBMIT_SPLIT"); int send = !(se && !atoi(se));   // on unless DM_VK_SUBMIT_SPLIT=0 (the parts then go together at the commit, still interleaved)
     if (send && !s->cb_err) {
         VkCommandBuffer cbs[2]; uint32_t n = 0;
-        if (s->up_used) { vk_img_barrier_all(s->up); if (vkEndCommandBuffer(s->up) < 0) s->cb_err = 1; cbs[n++] = s->up; }
+        if (s->up_used) cbs[n++] = s->up;
         cbs[n++] = s->main;
-        if (!s->cb_err) {
-            VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, n, cbs, 0, NULL};
-            struct timespec pa, pb; clock_gettime(CLOCK_MONOTONIC, &pa); pthread_mutex_lock(&g_vk_queue_mu); VkResult r = vkQueueSubmit(V.q, 1, &si, VK_NULL_HANDLE); pthread_mutex_unlock(&g_vk_queue_mu); clock_gettime(CLOCK_MONOTONIC, &pb); g_submit_part++; g_ns_submit_part += (uint64_t)((pb.tv_sec - pa.tv_sec) * 1000000000ll + (pb.tv_nsec - pa.tv_nsec));
-            if (r) { void vk_crumbs_report(void); vk_crumbs_report(); die("[vk] vkQueueSubmit (part): %d (device lost?)", r); }
-            { static int n; if (n++ < 3) VKLOG("a long submission: part %d sent early", s->nmain_used); }
-            s->nmain_sent = s->nmain_used;
-            if (s->up_used) {   // the next part records its uploads into a fresh upload buffer
-                if (s->nup_used == s->nup_alloc) { VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, s->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
-                    VKCHK(vkAllocateCommandBuffers(V.dev, &ai, &s->ups[s->nup_alloc])); s->nup_alloc++; }
-                s->up = s->ups[s->nup_used++]; s->up_used = 0;
-            }
-        }
+        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, n, cbs, 0, NULL};
+        struct timespec pa, pb; clock_gettime(CLOCK_MONOTONIC, &pa); pthread_mutex_lock(&g_vk_queue_mu); VkResult r = vkQueueSubmit(V.q, 1, &si, VK_NULL_HANDLE); pthread_mutex_unlock(&g_vk_queue_mu); clock_gettime(CLOCK_MONOTONIC, &pb); g_submit_part++; g_ns_submit_part += (uint64_t)((pb.tv_sec - pa.tv_sec) * 1000000000ll + (pb.tv_nsec - pa.tv_nsec));
+        if (r) { void vk_crumbs_report(void); vk_crumbs_report(); die("[vk] vkQueueSubmit (part): %d (device lost?)", r); }
+        { static int n; if (n++ < 3) VKLOG("a long submission: part %d sent early", s->nmain_used); }
+        s->nmain_sent = s->nmain_used;
     }
+    // the next part gets its own upload buffer whether this part used one or not, so ups[i] always belongs to mains[i]
+    if (s->nup_used == s->nup_alloc) { VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, s->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+        VKCHK(vkAllocateCommandBuffers(V.dev, &ai, &s->ups[s->nup_alloc])); s->nup_alloc++; }
+    s->up = s->ups[s->nup_used++]; s->up_used = 0;
     if (s->nmain_used == s->nmain_alloc) { VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, s->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
         VKCHK(vkAllocateCommandBuffers(V.dev, &ai, &s->mains[s->nmain_alloc])); s->nmain_alloc++; }
     s->main = s->mains[s->nmain_used++];
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT}; VKCHK(vkBeginCommandBuffer(s->main, &bi)); g_cmd_gen++;
 }   // outside a submission nothing may be recorded (present, a pool finalized between frames)
 VkCommandBuffer vk_cmd(void) { return cur()->main; }
-int vk_cmd_parts_left(void) { vksub_t *s = cur(); return MAIN_CBS - (s->nmain_used > s->nup_used ? s->nmain_used : s->nup_used); }   // parts vk_cmd_split can still begin (gfx_vk_exec.c pass splits)
+int vk_cmd_parts_left(void) { vksub_t *s = cur(); return MAIN_CBS - s->nmain_used; }   // parts vk_cmd_split can still begin (gfx_vk_exec.c pass splits)
 uint64_t g_up_gen;   // upload command buffers begun (gfx_vk_tex.c lin_copy: once per upload buffer)
 VkCommandBuffer vk_upload_cmd(void) {
     vksub_t *s = cur();
-    if (!s->up_used) { VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT}; VKCHK(vkBeginCommandBuffer(s->up, &bi)); s->up_used = 1; g_up_gen++; }
+    if (!s->up_used) { VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT}; VKCHK(vkBeginCommandBuffer(s->up, &bi)); s->up_used = 1; s->up_used_part[s->nup_used - 1] = 1; g_up_gen++; }
     return s->up;
 }
 void *vk_scratch(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSize *off) {
@@ -1732,21 +1732,23 @@ VkDescriptorSet vk_alloc_set_persistent(VkDescriptorSetLayout l) {
 static scratch_blk *g_pblk; static int g_npblk, g_cappblk; static VkDeviceSize g_pscratch_used;
 void *vk_persist_scratch(VkDeviceSize n, VkDeviceSize align, VkBuffer *buf, VkDeviceSize *off) {
     if (!align) align = 16;
-    if (n > PSCRATCH_MAX || g_pscratch_used + n + align > PSCRATCH_MAX) return NULL;
-    for (int i = 0; i < g_npblk; i++) {
+    if (n > PSCRATCH_MAX) return NULL;
+    for (int i = 0; i < g_npblk; i++) {   // inside an allocated block: already counted against the cap
         scratch_blk *b = &g_pblk[i]; VkDeviceSize o = (b->used + align - 1) & ~(align - 1);
-        if (o + n <= b->size) { g_pscratch_used += o + n - b->used; b->used = o + n; *buf = b->b; *off = o; return b->p + o; }
+        if (o + n <= b->size) { b->used = o + n; *buf = b->b; *off = o; return b->p + o; }
     }
+    if (g_pscratch_used + n > PSCRATCH_MAX) return NULL;
     if (g_npblk == g_cappblk) { g_cappblk = g_cappblk ? 2 * g_cappblk : 4; g_pblk = realloc(g_pblk, g_cappblk * sizeof *g_pblk); if (!g_pblk) die("[vk] persistent scratch block table allocation failed"); }
     scratch_blk *b = &g_pblk[g_npblk++]; memset(b, 0, sizeof *b);
     b->size = n > SCRATCH_BLOCK ? (n + 0xffff) & ~0xffffull : SCRATCH_BLOCK;
+    if (b->size > PSCRATCH_MAX - g_pscratch_used) b->size = PSCRATCH_MAX - g_pscratch_used > n ? PSCRATCH_MAX - g_pscratch_used : n;   // the cap counts allocated blocks, not only the bytes handed out
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, b->size, POOL_USAGE, VK_SHARING_MODE_EXCLUSIVE};
     VKCHK(vkCreateBuffer(V.dev, &bi, NULL, &b->b));
     VkMemoryRequirements req; vkGetBufferMemoryRequirements(V.dev, b->b, &req);
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, vk_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0)};
     VKCHK(vkAllocateMemory(V.dev, &ai, NULL, &b->m)); VKCHK(vkBindBufferMemory(V.dev, b->b, b->m, 0));
     void *m; VKCHK(vkMapMemory(V.dev, b->m, 0, VK_WHOLE_SIZE, 0, &m)); b->p = m;
-    b->used = n; g_pscratch_used += n; *buf = b->b; *off = 0; return b->p;
+    b->used = n; g_pscratch_used += b->size; *buf = b->b; *off = 0; return b->p;
 }
 
 // ---------------- submissions: begin, CPU-visible effects, commit ----------------
@@ -1769,12 +1771,12 @@ static void begin_segment(int continuing) {
     s->npost = 0; s->up_used = 0; s->ngw = 0;
     { const char *e = getenv("DM_VK_POOL_READBACK_RANGES"); s->readback_ranges = e && atoi(e); }
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    s->main = s->mains[0]; s->nmain_used = 1; s->cb_err = 0; s->up = s->ups[0]; s->nup_used = 1; s->nmain_sent = 0;
+    s->main = s->mains[0]; s->nmain_used = 1; s->cb_err = 0; s->up = s->ups[0]; s->nup_used = 1; s->nmain_sent = 0; memset(s->up_used_part, 0, sizeof s->up_used_part);
     VKCHK(vkBeginCommandBuffer(s->main, &bi)); g_cmd_gen++;
     // copied pools: what the game wrote before submitting goes into the GPU copy before any part of the submission can reach the GPU (DM_VK_CB_DRAWS sends
     // parts early; synced at the commit, those parts read the copy as the last submission left it), and only once no earlier submission still reads it
     pthread_rwlock_rdlock(&g_pool_mu); int shadow = 0; for (int i = 0; i < g_npool; i++) shadow |= g_pool[i].shadow != NULL; pthread_rwlock_unlock(&g_pool_mu);
-    g_shadow_pools = shadow;
+    g_shadow_pools = shadow; s->shadow_pools = shadow;
     if (shadow) {
         int diag = mem_diag_on(); uint64_t t = diag ? mem_diag_ns() : 0;
         mtl_wait(g_fence, ~0ull); if (diag) mem_diag_note(0, t, 0);
@@ -1795,10 +1797,6 @@ void mtl_sub_counter(uint64_t addr, uint32_t type) {
     vksub_t *s = cur(); int q = -1;
     if (g_cq && (type == 0 || type == 0x10) && s->ncq < CQ) { q = g_cur * CQ + s->ncq++; vkCmdWriteTimestamp(vk_cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_cq, (uint32_t)q); }
     post((post_op){2, NULL, 0, 0, addr, type, q});
-}
-static VkMemoryBarrier2 full_barrier(void) {
-    return (VkMemoryBarrier2){VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
-                              VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
 }
 uint64_t g_bar_all, g_bar_narrow, g_submit_part, g_ns_submit_part, g_submit_n;
 static int bar_narrow_on(void) {
@@ -1823,7 +1821,7 @@ void vk_img_barrier_all(VkCommandBuffer cb) {
                      | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
                      | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
                      | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-    if (V.has_xfb) { src |= VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT;
+    if (V.has_xfb) { src |= VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT; dst |= VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT;   // the counter access bits below need their stage in dst too
                      sa |= VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT | VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT;
                      da |= VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_READ_BIT_EXT | VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT; }
     VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, sa, da};
@@ -2100,7 +2098,7 @@ void mtl_sub_index(const uint64_t *h, int n) { (void)h; (void)n; }
 void mtl_exec_rest(const uint64_t *h, int n) { (void)h; (void)n; }
 
 // completion: a queue of committed submissions, each with its CPU-visible effects
-typedef struct cpend { uint64_t fence, frame; post_op *ops; int n; int slot, rslot; int npass; pass_meta pmeta[PASSQ]; struct cpend *next; } cpend;
+typedef struct cpend { uint64_t fence, frame; post_op *ops; int n; int slot, rslot; int npass; pass_meta pmeta[PASSQ]; gw_range gw[64]; int ngw, readback_ranges, shadow_pools; struct cpend *next; } cpend;   // gw/shadow: the submission's own, not the slot's (it may be recycled first)
 static cpend *g_ch, *g_ct; static pthread_mutex_t g_cmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_ccv = PTHREAD_COND_INITIALIZER;
 uint64_t guest_ns(void);
 static uint64_t gpu_ticks(void) { uint64_t g = guest_ns(); if (!g) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); g = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; } return g * DM_GAME_GPU_TICK_NUM / 625; }   // profile gpu_tick_rate: 19.2 MHz (12 per 625 ns) or 614.4 MHz (384)
@@ -2137,7 +2135,7 @@ static void *completion_main(void *a) {
         while (!g_ch) pthread_cond_wait(&g_ccv, &g_cmu);
         cpend *c = g_ch; pthread_mutex_unlock(&g_cmu);
         if (V.has_timeline) wait_fence(c->fence); else { VkResult r = vkWaitForFences(V.dev, 1, &g_fring[c->fence % NFRING], VK_TRUE, UINT64_MAX); if (r != VK_SUCCESS) die("[vk] GPU fence wait did not complete: %d", r); }
-        if (g_shadow_pools && c->rslot >= 0) pools_copy_back(&g_slot[c->rslot]);
+        if (c->shadow_pools) pools_copy_back(c->gw, c->ngw, c->readback_ranges);
         if (g_tsq && c->slot >= 0) { uint64_t t[2]; if (vkGetQueryPoolResults(V.dev, g_tsq, 2 * (uint32_t)c->slot, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0])
             { uint64_t ns = (uint64_t)((double)(t[1] - t[0]) * V.props.limits.timestampPeriod); g_gpu_ns += ns; int k = (int)(c->frame % 64);
               if (g_frame_gpu_of[k] != c->frame + 1) { g_frame_gpu[k] = 0; g_frame_gpu_of[k] = c->frame + 1; } g_frame_gpu[k] += ns; } }
@@ -2222,7 +2220,7 @@ uint64_t mtl_sub_commit(void) {
         } else {
             vkResetCommandPool(V.dev, s->pool, 0); VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
             s->main = s->mains[0]; s->nmain_used = 1; s->cb_err = 0; s->no_ts = 1;   // no timestamps: the slot's queries still hold an older submission's
-            if (s->nup_used > 1) { s->up = s->ups[0]; s->nup_used = 1; }
+            s->up = s->ups[0]; s->nup_used = 1; memset(s->up_used_part, 0, sizeof s->up_used_part);
             VKCHK(vkBeginCommandBuffer(s->main, &bi)); g_cmd_gen++; s->up_used = 0; vk_ubd_land_drop();
             pools_readback_barrier(s->main);
             VKCHK(vkEndCommandBuffer(s->main));
@@ -2232,7 +2230,7 @@ uint64_t mtl_sub_commit(void) {
     { extern uint32_t g_sub_ops[64]; memset(g_sub_ops, 0, sizeof g_sub_ops); }
     if (s->up_used) { vk_img_barrier_all(s->up); VKCHK(vkEndCommandBuffer(s->up)); }
     uint64_t f = ++g_fence;
-    VkCommandBuffer cbs[1 + MAIN_CBS]; uint32_t ncb = 0; if (s->up_used) cbs[ncb++] = s->up; for (int i = s->nmain_sent; i < s->nmain_used; i++) cbs[ncb++] = s->mains[i];
+    VkCommandBuffer cbs[2 * MAIN_CBS]; uint32_t ncb = 0; for (int i = s->nmain_sent; i < s->nmain_used; i++) { if (s->up_used_part[i]) cbs[ncb++] = s->ups[i]; cbs[ncb++] = s->mains[i]; }   // interleaved: part i's uploads run after part i-1's draws (DM_VK_SUBMIT_SPLIT=0 too)
     VkTimelineSemaphoreSubmitInfo ts = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, NULL, 0, NULL, 1, &f};
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, &ts, 0, NULL, NULL, ncb, cbs, 1, &g_timeline};
     VkFence fe = VK_NULL_HANDLE;
@@ -2244,6 +2242,7 @@ uint64_t mtl_sub_commit(void) {
     if (r) { void vk_crumbs_report(void); vk_crumbs_report(); die("[vk] vkQueueSubmit: %d (device lost?)", r); }
     s->fence = f;
     cpend *c = calloc(1, sizeof *c); c->fence = f; c->frame = __atomic_load_n(&g_cur_frame, __ATOMIC_RELAXED); c->n = s->npost; c->rslot = g_cur; c->slot = s->no_ts ? -1 : g_cur; s->no_ts = 0;
+    c->ngw = s->ngw; c->readback_ranges = s->readback_ranges; c->shadow_pools = s->shadow_pools; memcpy(c->gw, s->gw, sizeof c->gw);
     c->npass = g_npass[g_cur]; memcpy(c->pmeta, g_pmeta[g_cur], sizeof(pass_meta) * (size_t)c->npass);
     if (s->npost) { c->ops = malloc(s->npost * sizeof *c->ops); memcpy(c->ops, s->post, s->npost * sizeof *c->ops); }
     pthread_mutex_lock(&g_cmu); if (g_ct) g_ct->next = c; else g_ch = c; g_ct = c; pthread_cond_signal(&g_ccv); pthread_mutex_unlock(&g_cmu);

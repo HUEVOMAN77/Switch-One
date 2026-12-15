@@ -214,6 +214,67 @@ def test_repack_when_raw_still_present():
         print(f"repack ok: resumed={stats['resumed']} of {stats['files']}")
 
 
+def _small_case():
+    """Archivos chicos (ruta raw): no necesita zstd de verdad, solo que el
+    módulo exista; el packer lo exige antes de tocar nada."""
+    stream_pack.zstd_mod = lambda: object()
+    root = Path(tempfile.mkdtemp(prefix='stream_pack_small_'))
+    src, dst = root / 'src', root / 'dst'
+    src.mkdir()
+    (src / 'a.txt').write_bytes(b'a' * 10)
+    (src / 'b.txt').write_bytes(b'b' * 10)
+    return root, src, dst
+
+
+def test_missing_source_never_completes_a_subset():
+    root, src, dst = _small_case()
+    try:
+        def kill(done, total, done_raw, total_raw, rel):
+            if done == 1:
+                raise RuntimeError('kill')
+        try:
+            stream_pack.pack_stream_tree(src, dst, delete_raw=True, progress=kill)
+        except RuntimeError:
+            pass
+        # El árbol a medias no verifica como listo...
+        try:
+            stream_pack.verify_tree(dst)
+            raise AssertionError('un árbol incompleto verificó como listo')
+        except stream_pack.StreamPackError as e:
+            assert 'incomplete' in str(e), e
+        # ...y si el crudo que faltaba desaparece, reanudar es un error con
+        # el motivo, nunca un manifiesto complete con un subconjunto.
+        (src / 'b.txt').unlink()
+        try:
+            stream_pack.pack_stream_tree(src, dst, delete_raw=True)
+            raise AssertionError('completó un subconjunto sin b.txt')
+        except stream_pack.StreamPackError as e:
+            assert 'b.txt' in str(e), e
+        assert stream_pack.load_manifest(dst)['state'] == 'in_progress'
+        # Con el crudo de vuelta, reanuda y completa entero.
+        (src / 'b.txt').write_bytes(b'b' * 10)
+        stats = stream_pack.pack_stream_tree(src, dst, delete_raw=True)
+        assert stats['files'] == 2, stats
+        assert stream_pack.verify_tree(dst) is True
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_empty_and_nested_trees_are_refused():
+    root, src, dst = _small_case()
+    try:
+        empty = root / 'empty'
+        empty.mkdir()
+        for args in ((empty, root / 'dst2'), (src, src / 'inside'), (src / 'inside', src)):
+            try:
+                stream_pack.pack_stream_tree(*args)
+                raise AssertionError(f'aceptó {args}')
+            except stream_pack.StreamPackError:
+                pass
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 if __name__ == '__main__':
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith('test_') and callable(f)]

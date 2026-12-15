@@ -32,6 +32,7 @@ ap.add_argument('--zstd', type=int, default=dmsv.LEVEL, help=f'zstd level of the
 ap.add_argument('--xlate', help="the translator (dmsh_xlate.dll) to run (default: the iOS chain's dm/gfx/tools/dmsh_xlate_bin; the porter builds one from the in-repo source)")
 ap.add_argument('--spirv-tools', help="the folder of spirv-dis, spirv-as and spirv-val (the NDK's shader-tools/<host>), for the profile's SPIR-V patches that work on the text; a patch that works on the SPIR-V words needs none")
 ap.add_argument('--checkpoint', help='a folder keeping each finished batch\'s outputs, so a killed run resumes where it stopped (one folder per set of inputs)')
+ap.add_argument('--checkpoint-salt', default='', help='what the jobs do not carry but the translation depends on (the translator build fingerprint): checkpoint stems hash it, so an updated translator never reuses the old one\'s outputs from the stable folder')
 ap.add_argument('--shared-checkpoint', help='a checkpoint folder shared between games (one per translator build): a shader another game already translated under the same job is reused, and this run\'s outputs are left there for the next game')
 ap.add_argument('--batch', type=int, default=shader_products.BATCH_SHADERS, help='shaders per translation process (the porter sizes it from the free memory; bounded)')
 ap.add_argument('--initial-jobs', type=int, default=0, help='translation processes, fixed for the whole stage (0: --jobs); never grown, shrunk only if a batch dies')
@@ -574,7 +575,8 @@ def main():
         # area: a pass that changed the job (integer inputs, fetch1d, the geometry mask) hashes
         # differently, so it never reuses the earlier pass's output for the same key
         code = Path(jobs[k]['code']).read_bytes()
-        return (shader_products.checkpoint_stem(k, jobs[k], code),
+        return (shader_products.checkpoint_stem(k, jobs[k], code,
+                                                salt=getattr(a, 'checkpoint_salt', '')),
                 shader_products.job_fingerprint(jobs[k], code))
     def translate(selected, step):
         """Translate the shaders in bounded batches at a fixed worker count (--initial-jobs, the
@@ -767,7 +769,13 @@ def main():
         print(f'progress: compressing {total:,} shaders: {done}/{total} shaders ({now - t0:.0f}s)', flush=True)
     ver, raw, stored = dmsv.write(a.out, entries, level=a.zstd, jobs=a.jobs, progress=compressed)
     if a.report:
-        with open(a.report, 'w', encoding='utf-8') as f: json.dump(dict(schema=1, expected=expected, failed=failed), f)
+        # Whole or not at all: a kill mid-report must not leave a truncated
+        # inventory beside a whole bundle for the porter to misread.
+        tmp_report = a.report + f'.part{os.getpid()}'
+        with open(tmp_report, 'w', encoding='utf-8') as f:
+            json.dump(dict(schema=1, expected=expected, failed=failed), f)
+            f.flush(); os.fsync(f.fileno())
+        os.replace(tmp_report, a.report)
     print(f'{len(entries)} of {len(keys)} shaders → {a.out} ({os.path.getsize(a.out) / 2**20:.1f} MB, version {ver}: SPIR-V {raw / 2**20:.1f} MB'
           f'{f", {stored / 2**20:.1f} MB compressed" if ver > 1 else ""}); failed: {dict(fails)}; binding kinds: {dict(kinds_all)}')
     for e, n in errs.most_common(8): print(f'  translator: {n:5d}  {e}')

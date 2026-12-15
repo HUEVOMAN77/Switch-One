@@ -51,9 +51,23 @@ class BundleRecovery(unittest.TestCase):
         self.assertTrue((self.aw / 'shaders.dmsv.report.json').is_file())
 
     def test_whole_swapped_bundle_is_used(self):
+        # El bundle ya cambiado entra solo si su recibo dice que es de las
+        # entradas de hoy (la clave que _shaders_translated calculó).
         self.write('shaders.dmsv')
+        self.p._shader_input_key = 'clave-de-hoy'
+        phone_port.product_cache.stamp(
+            self.aw / 'shaders.dmsv.key', 'clave-de-hoy', self.aw / 'shaders.dmsv',
+            '10 of 10 shaders', complete=True,
+            companions=(self.aw / 'shaders.dmsv.report.json',))
         self.assertTrue(self.recover(10, 10, True))
         self.assertEqual(self.p.dmsv, self.aw / 'shaders.dmsv')
+
+    def test_stale_swapped_bundle_is_not_linked_as_ready(self):
+        # Sin recibo de las entradas de hoy, el bundle de una preparación
+        # anterior no se enlaza como listo: best-effort sigue su camino.
+        self.write('shaders.dmsv')
+        self.assertFalse(self.recover(10, 10, True))
+        self.assertIsNone(self.p.dmsv)
 
     def test_incomplete_bundle_fails_preparation_in_spanish(self):
         self.write('shaders.dmsv.partial')
