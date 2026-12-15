@@ -66,4 +66,4 @@ jobs:
               --notes "Compilado en GitHub Actions (run 49591208324, artefacto kyvren-ba6af6f9 id 16904189109). APK firmado CN=KYVREN huella 89f617d4f13f482448007f56740f639ce2a14e0ae796b527e2cfb9d9918ae8b3; entorno verificado byte por byte contra environment.json del APK." \
               --latest
           fi
-          gh release view "$TAG" --repo "${{ github.repository }}" --json tagName,name,url,isLatest,assets
+          gh release view "$TAG" --repo "${{ github.repository }}" --json tagName,name,url,assets
