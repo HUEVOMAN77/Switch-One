@@ -53,7 +53,7 @@ jobs:
           echo "$KYVREN_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/kyvren.keystore"
           echo "KYVREN_KEYSTORE=$RUNNER_TEMP/kyvren.keystore" >> "$GITHUB_ENV"
       - name: Modelo de busqueda
-        run: python devtools/fetch_memory_model.py
+        run: python devtools/fetch_memory_model.py --version v2026.11.25
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Compilar KYVREN
