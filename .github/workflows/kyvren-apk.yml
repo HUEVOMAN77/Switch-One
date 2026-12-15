@@ -1,5 +1,8 @@
 name: KYVREN APK
 on:
+  push:
+    branches: [kyvren]
+    paths: ['.github/workflows/kyvren-apk.yml']
   workflow_dispatch:
     inputs:
       ref:
@@ -15,9 +18,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ inputs.ref || 'ba6af6f9f860c6d85277f7179c0749051a1ae5a9' }}
       - name: Verificar head exacto
-        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref }}"
+        run: test "$(git rev-parse HEAD)" = "${{ inputs.ref || 'ba6af6f9f860c6d85277f7179c0749051a1ae5a9' }}"
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
@@ -69,7 +72,7 @@ jobs:
           sha256sum kyvren-release.apk packaging/android-apk/.cache/env-dist/environment-{rootfs,tool,agent}.pkg packaging/android-apk/.cache/profiles/*.zip
       - uses: actions/upload-artifact@v7
         with:
-          name: kyvren-${{ inputs.ref }}
+          name: kyvren-ba6af6f9
           path: |
             kyvren-release.apk
             packaging/android-apk/.cache/env-dist/environment-rootfs.pkg
