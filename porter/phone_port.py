@@ -994,18 +994,23 @@ class PhonePort(pipeline.Port):
                 PROG.plan(1 + len(self.versions) + bool(self.fam['dlc']) + bool(o.firmware and self.ap.sysdata) + bool(o.fps60 or o.universal) + (5 if o.app else 6) + bool(o.install))   # nx_extract, the versions, the DLC, the system data, 60 fps, rewrite / split / Vulkan shaders / host / data (the app's mode makes no APK), install (unpack adds its own)
                 self.extract()
             finally: self.drop_unpacked()   # a failed run leaves no decompressed dumps behind either
+            self.cool_checkpoint('check_graphics (sonda Unreal)')
             self.check_graphics()
             self.fps_unlock()
             self.check_env_early()   # now with the 60 fps rows and the BC texture request (the graphics check has run), still before the rewrite
             self.guard_check()
+            self.cool_checkpoint('rewrite')
             self.rewrite()
             # captures are pulled whatever --install says: the app reads its own files folder, a PC pulls them over adb
             self.pull_captures()
             self.guard_check()
+            self.cool_checkpoint('shaders (decode/split/traducción)')
             self.shaders()
             self.guard_check()
+            self.cool_checkpoint('host')
             self.host()
             self.apk()
+            self.cool_checkpoint('data (contenedor)')
             self.data()
             if o.install: self.install()
             nsp.rmtree(self.work / 'tmp')
@@ -1900,11 +1905,21 @@ class PhonePort(pipeline.Port):
 
     def ue_progress(self, step, done, total):
         """Progreso de la sonda/decode UE en la etapa: sin esto, revisar un .ucas de varios GB
-        se veía como un congelamiento al ~50% (Kimetsu 2026-12-15)."""
+        se veía como un congelamiento al ~50% (Kimetsu 2026-12-15).
+        También es el punto cooperativo de enfriamiento de la sonda: cada
+        ~10 s se mira el SoC y, si está caliente, la sonda espera a que
+        baje en vez de seguir a máxima carga hasta el reinicio del equipo."""
         try:
             PROG.set(step=step, done=done, total=total)
         except Exception:
             pass   # el progreso nunca debe tumbar la preparación
+        if getattr(self.o, 'app', False):
+            now = time.monotonic()
+            if now - getattr(self, '_ue_cool_checked', 0.0) >= 10.0:
+                self._ue_cool_checked = now
+                prep_guard.cool_pause(
+                    say_fn=say,
+                    progress_fn=lambda s: PROG.set(step=s))
 
     def device_ue(self):
         """Unreal Engine keeps its shaders in shader code archives that only the game's own Oodle decodes: in its paks (version 11; each shader Oodle-compressed, Octopath Traveler 0), or
@@ -2068,12 +2083,41 @@ class PhonePort(pipeline.Port):
             prep_guard.stop_descendants()
         self._disk_guard = prep_guard.DiskWatchdog(self.work, breach)
         self._disk_guard.start()
+        # Ritmo térmico: «Ignorar y seguir» ya no deja la etapa pesada a
+        # máxima carga hasta que el teléfono se reinicia solo (Kimetsu
+        # 2026-12-15). El pacer frena/reanuda a los hijos según el calor;
+        # nunca cancela la preparación.
+        if getattr(self, '_thermal_pacer', None) is None:
+            self._thermal_pacer = prep_guard.ThermalPacer(say_fn=say)
+            self._thermal_pacer.start()
 
     def stop_disk_guard(self):
         guard = getattr(self, '_disk_guard', None)
         if guard is not None:
             guard.stop()
             self._disk_guard = None
+        pacer = getattr(self, '_thermal_pacer', None)
+        if pacer is not None:
+            pacer.stop()   # reanuda cualquier hijo frenado, siempre
+            self._thermal_pacer = None
+
+    def cool_checkpoint(self, stage):
+        """Entre etapas pesadas: marcador de etapa en disco (el próximo log
+        dice exactamente dónde murió la preparación, no solo la última
+        etapa que dejó log) y pausa de enfriamiento si el SoC está
+        caliente. Solo en el teléfono; nunca cancela."""
+        try:
+            logs = getattr(self, 'logs', None)
+            if logs is not None:
+                Path(logs).mkdir(parents=True, exist_ok=True)
+                (Path(logs) / 'etapa-actual.txt').write_text(
+                    f'{stage}\n', encoding='utf-8')
+        except OSError:
+            pass   # el marcador nunca debe tumbar la preparación
+        if getattr(self.o, 'app', False):
+            prep_guard.cool_pause(
+                say_fn=say,
+                progress_fn=lambda step: PROG.set(step=step))
 
     def guard_check(self):
         """Entre etapas: si el vigilante frenó la preparación, el error que sale es el suyo
