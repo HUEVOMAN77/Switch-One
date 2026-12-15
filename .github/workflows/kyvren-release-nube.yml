@@ -3,6 +3,7 @@ on:
   push:
     branches: [kyvren]
     paths: ['.github/workflows/kyvren-release-nube.yml']
+  workflow_dispatch:
 permissions:
   contents: write
   actions: read
