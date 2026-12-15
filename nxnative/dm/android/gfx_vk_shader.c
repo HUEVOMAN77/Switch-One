@@ -17,6 +17,15 @@
 // spv_size: 0 = the SPIR-V is stored as it is (spv_len bytes; every version 1 entry), else a zstd frame of spv_len bytes that decompresses to spv_size (version 2)
 typedef struct __attribute__((packed)) { uint64_t key; uint32_t stage, spv_off, spv_len, refl_off, refl_len, spv_size; } bent;
 static const uint8_t *g_bundle; static uint32_t g_nent; static const bent *g_ent;
+// Shaders al vuelo (KYVREN, 2026-12-15): el bundle crece mientras se juega
+// (la preparación ligera traduce las capturas nuevas a la caché compartida y
+// reescribe shaders.dmsv). El host lo recarga cuando el archivo cambia, sin
+// reiniciar el juego. Las mappings viejas nunca se desmapean: los
+// vkshader_t ya creados apuntan su reflexión dentro de ellas; son pocos MB
+// por recarga y el número de recargas está acotado.
+static char g_bundle_path[1024]; static int64_t g_bundle_mtime; static uint64_t g_bundle_size; static int g_bundle_reloads;
+static void bundle_maybe_reload(void);   // tras g_shaders, abajo
+static pthread_mutex_t g_sh_mu = PTHREAD_MUTEX_INITIALIZER;   // protege bundle (recarga al vuelo) y g_shaders
 // Validate only the index before publishing pointers into the mapping. Payloads
 // and reflection headers stay untouched until their shader is requested.
 void vk_shaders_open(const char *path) {
@@ -37,6 +46,8 @@ void vk_shaders_open(const char *path) {
         raw += e->spv_size ? e->spv_size : e->spv_len; stored += e->spv_len; nz += e->spv_size != 0; }
     if (bad) { VKLOG("[RED] %s: invalid shader index (%u bad records, %u shaders, %llu bytes): nothing will be drawn", path, bad, n, (unsigned long long)sz); munmap((void *)b, (size_t)sz); return; }
     g_bundle = b; g_nent = n; g_ent = t;
+    snprintf(g_bundle_path, sizeof g_bundle_path, "%s", path);
+    g_bundle_mtime = (int64_t)st.st_mtime; g_bundle_size = sz;
     VKLOG("shader bundle %s: version %u, %u shaders (%u zstd-compressed), %.1f MB; SPIR-V %.1f MB stored, %.1f MB decompressed", path, ver, n, nz, sz / 1048576.0, stored / 1048576.0, raw / 1048576.0);
 }
 static void bundle_open_once(void) {
@@ -49,7 +60,9 @@ static void bundle_open_once(void) {
 static void bundle_auto(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, bundle_open_once); }
 int vk_shader_keys(uint32_t stage, uint64_t *out, int max) {   // the bundle's shaders of one stage (gfx_vk_exec.c compute_warm)
     bundle_auto(); int n = 0;
+    pthread_mutex_lock(&g_sh_mu);
     for (uint32_t i = 0; i < g_nent && n < max; i++) { uint32_t st; memcpy(&st, &g_ent[i].stage, 4); if (st == stage) memcpy(&out[n++], &g_ent[i].key, 8); }
+    pthread_mutex_unlock(&g_sh_mu);
     return n;
 }
 static const bent *find(uint64_t key) {
@@ -58,20 +71,20 @@ static const bent *find(uint64_t key) {
     if (lo < g_nent) { uint64_t k; memcpy(&k, &g_ent[lo].key, 8); if (k == key) return &g_ent[lo]; }
     return NULL;
 }
-int vk_shader_stage(uint64_t key) { bundle_auto(); const bent *e = g_bundle ? find(key) : NULL; return e ? (int)e->stage : -1; }   // the NVN stage the bundle has this shader as
+int vk_shader_stage(uint64_t key) { bundle_auto(); pthread_mutex_lock(&g_sh_mu); const bent *e = g_bundle ? find(key) : NULL; int st = e ? (int)e->stage : -1; pthread_mutex_unlock(&g_sh_mu); return st; }   // the NVN stage the bundle has this shader as
 // A shader's SPIR-V as the host's own copy (patched at module creation, then kept for the variants: vkshader_t spv), copied out of the mapping or decompressed from its zstd
 // frame. Called outside g_sh_mu: the replay thread looks its shaders up under that lock while the prewarm threads make theirs. Decompression contexts (94 KB each) are kept
 // for the next shader, one per thread decompressing at once. NULL, logged, when the module is not SPIR-V of its entry's length
 static ZSTD_DCtx *g_dctx[8]; static int g_ndctx; static pthread_mutex_t g_dctx_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_unz_n, g_unz_bytes, g_unz_ns;   // modules decompressed, their bytes, the time it took (the log line at 64, 128, 256 ...)
-static uint32_t *bundle_spv(const bent *e, uint32_t *nw) {
+static uint32_t *bundle_spv(const uint8_t *base, const bent *e, uint32_t *nw) {
     uint32_t n = e->spv_size ? e->spv_size : e->spv_len, *w = n >= 20 && !(n & 3) ? malloc(n) : NULL; size_t r = n; char why[96] = "";
-    if (w && !e->spv_size) memcpy(w, g_bundle + e->spv_off, n);
+    if (w && !e->spv_size) memcpy(w, base + e->spv_off, n);
     else if (w) {
         struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
         ZSTD_DCtx *dc = NULL; pthread_mutex_lock(&g_dctx_mu); if (g_ndctx) dc = g_dctx[--g_ndctx]; pthread_mutex_unlock(&g_dctx_mu);
         if (!dc) dc = ZSTD_createDCtx();
-        r = dc ? ZSTD_decompressDCtx(dc, w, n, g_bundle + e->spv_off, e->spv_len) : 0;   // checks the frame's checksum too
+        r = dc ? ZSTD_decompressDCtx(dc, w, n, base + e->spv_off, e->spv_len) : 0;   // checks the frame's checksum too
         pthread_mutex_lock(&g_dctx_mu); if (dc && g_ndctx < 8) { g_dctx[g_ndctx++] = dc; dc = NULL; } pthread_mutex_unlock(&g_dctx_mu); ZSTD_freeDCtx(dc);
         clock_gettime(CLOCK_MONOTONIC, &b);
         uint64_t k = __atomic_add_fetch(&g_unz_n, 1, __ATOMIC_RELAXED), by = __atomic_add_fetch(&g_unz_bytes, n, __ATOMIC_RELAXED),
@@ -236,7 +249,6 @@ static uint32_t *spv_add_outputs(const uint32_t *w, uint32_t nw, uint32_t mask, 
     o[3] = bound; *onw = no; return o;
 }
 static nvn_hmap g_shaders = {.klen = 16};   // {key, stage} → vkshader_t*
-static pthread_mutex_t g_sh_mu = PTHREAD_MUTEX_INITIALIZER;
 // Shared layouts keep pipeline layouts and descriptor bindings reusable across shaders; g_sh_mu protects this cache too.
 static VkDescriptorSetLayout shader_layout(const VkDescriptorSetLayoutBinding *b, uint32_t n) {
     struct { uint32_t n, b[96][4]; } k = {.n = n};
@@ -276,6 +288,39 @@ vkshader_t *vk_shader_gs_topo(vkshader_t *gs, VkPrimitiveTopology topo) {
     v->xfb = gs->xfb; memcpy(v->xfb_stride, gs->xfb_stride, sizeof v->xfb_stride);
     return v;
 }
+// Recarga al vuelo: si shaders.dmsv cambió en disco (creció con capturas
+// traducidas), se remapea y se olvidan los negativos cacheados para que el
+// próximo draw encuentre los shaders nuevos sin reiniciar. Con throttle de
+// 2 s y tope de recargas; cualquier fallo deja el bundle anterior intacto.
+static void bundle_maybe_reload(void) {
+    static int64_t last_check;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t now = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    if (!g_bundle_path[0] || g_bundle_reloads >= 128 || now - last_check < 2000) return;
+    last_check = now;
+    struct stat st;
+    if (stat(g_bundle_path, &st)) return;
+    if ((int64_t)st.st_mtime == g_bundle_mtime && (uint64_t)st.st_size == g_bundle_size) return;
+    char path[1024]; snprintf(path, sizeof path, "%s", g_bundle_path);
+    pthread_mutex_lock(&g_sh_mu);
+    const uint8_t *old_b = g_bundle; uint32_t old_n = g_nent; const bent *old_e = g_ent;
+    vk_shaders_open(path);
+    if (g_bundle == old_b) { g_bundle = old_b; g_nent = old_n; g_ent = old_e; pthread_mutex_unlock(&g_sh_mu); return; }   // no abrió: sigue el anterior
+    g_bundle_reloads++;
+    // Olvidar solo los negativos (void*)1; los shaders creados quedan.
+    for (uint32_t i = 0; i < g_shaders.cap; i++)
+        if (g_shaders.vals[i] == (void *)1) { g_shaders.vals[i] = NULL; g_shaders.n--; }
+    // Rehash: borrar en open-addressing sin backward-shift rompe cadenas de
+    // sondeo; reconstruir la tabla con los positivos es lo seguro.
+    {
+        nvn_hmap fresh = {.klen = g_shaders.klen};
+        for (uint32_t i = 0; i < g_shaders.cap; i++)
+            if (g_shaders.vals[i]) nvn_hm_put(&fresh, g_shaders.keys + (size_t)i * g_shaders.klen, g_shaders.vals[i]);
+        free(g_shaders.keys); free(g_shaders.vals); g_shaders = fresh;
+    }
+    pthread_mutex_unlock(&g_sh_mu);
+    VKLOG("shaders al vuelo: bundle recargado, %u shaders ahora (recarga %d)", g_nent, g_bundle_reloads);
+}
 static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     bundle_auto();
     struct { uint64_t key; uint64_t stage; } hk = {key, (uint64_t)stage};
@@ -283,15 +328,21 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     vkshader_t *s = nvn_hm_get(&g_shaders, &hk);
     if (s) { pthread_mutex_unlock(&g_sh_mu); return s == (void *)1 ? NULL : s; }
     const bent *e = g_bundle ? find(key) : NULL;
+    if (!e) { pthread_mutex_unlock(&g_sh_mu); bundle_maybe_reload();   // al vuelo: ¿creció el bundle?
+              pthread_mutex_lock(&g_sh_mu);
+              s = nvn_hm_get(&g_shaders, &hk);
+              if (s) { pthread_mutex_unlock(&g_sh_mu); return s == (void *)1 ? NULL : s; }
+              e = g_bundle ? find(key) : NULL; }
     if (!e) { nvn_hm_put(&g_shaders, &hk, (void *)1); pthread_mutex_unlock(&g_sh_mu);
               static int n; if (!quiet && n++ < 16) VKLOG("[RED] shader %016llx (stage %d) is not in the bundle", (unsigned long long)key, stage); return NULL; }
+    const uint8_t *base = g_bundle;   // la recarga al vuelo puede cambiar g_bundle; esta entrada vive en base
     pthread_mutex_unlock(&g_sh_mu);
-    uint32_t nw = 0, *w = bundle_spv(e, &nw);   // copied or decompressed outside the lock
+    uint32_t nw = 0, *w = bundle_spv(base, e, &nw);   // copied or decompressed outside the lock
     pthread_mutex_lock(&g_sh_mu);
     if ((s = nvn_hm_get(&g_shaders, &hk))) { pthread_mutex_unlock(&g_sh_mu); free(w); return s == (void *)1 ? NULL : s; }   // another thread made it meanwhile
     if (!w) { nvn_hm_put(&g_shaders, &hk, (void *)1); pthread_mutex_unlock(&g_sh_mu); return NULL; }
     // reflection
-    const uint8_t *r = g_bundle + e->refl_off; uint32_t hdr[5]; memcpy(hdr, r, 20);
+    const uint8_t *r = base + e->refl_off; uint32_t hdr[5]; memcpy(hdr, r, 20);
     // Counts must fit this record, not merely the mapped file; widen before multiplying.
     if (20 + 20ull * hdr[0] + hdr[1] > e->refl_len) {
         VKLOG("[RED] shader %016llx: reflection exceeds its record: left out as if missing", (unsigned long long)key);

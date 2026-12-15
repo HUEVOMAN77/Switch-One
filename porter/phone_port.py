@@ -30,7 +30,10 @@ SHADER_PROGRESS_RX = re.compile(r'^progress: (.+): (\d+)/(\d+) shaders(?: \((.*)
 def kyvren_switch(name):
     """A KYVREN porter switch from the environment, on unless turned off by name (0/off/no): the rollback for
     an additive step, without touching a profile. KYVREN_UE_UNIVERSAL (the universal UE decode that needs no
-    game decoder) and KYVREN_CAPTURE_BUNDLE (the captures-only bundle when discovery found nothing)."""
+    game decoder), KYVREN_CAPTURE_BUNDLE (the captures-only bundle when discovery found nothing) and
+    KYVREN_SHADER_ONTHEFLY (the principal shader method since 2026-12-15: only the shaders a game
+    actually asked for are translated, from run-time captures and the shared cache; the old
+    discover-and-translate-everything preparation is the rollback, KYVREN_SHADER_ONTHEFLY=0)."""
     return os.environ.get(name, '1').strip().lower() not in ('0', 'off', 'no', 'false')
 
 
@@ -2257,6 +2260,20 @@ class PhonePort(pipeline.Port):
             say("[RED] the online SDK's NRO is kept from the next universal pack on (this pack already rewrote the modules)")
 
     def shaders(self):
+        if self.o.universal and not getattr(self, 'gl', False) and not getattr(self, 'vk_passthrough', False) \
+                and kyvren_switch('KYVREN_SHADER_ONTHEFLY'):
+            # Método principal (Edward, 2026-12-15): shaders al vuelo. La
+            # preparación ya NO descubre ni traduce el juego entero (la etapa
+            # que saturaba y congelaba el teléfono): solo entran los shaders
+            # que el juego ya pidió jugando (capturas, con la caché compartida
+            # y el checkpoint incremental de _capture_only_bundle). Los que
+            # falten se capturan en su primer uso, el host recarga el bundle
+            # cuando crece (gfx_vk_shader.c) y la próxima preparación ligera
+            # traduce solo los nuevos. El método viejo queda de respaldo con
+            # KYVREN_SHADER_ONTHEFLY=0. Un bundle completo de una preparación
+            # anterior nunca se destruye: se reutiliza tal cual.
+            self._shaders_on_the_fly()
+            return
         if self.o.universal and not getattr(self, 'gl', False) and not getattr(self, 'vk_passthrough', False):
             # Fase 3: no profile table. The split's general readers discover the shaders in the game's own files
             # (the tables they write live only in the scratch profile, as an experimental port's provisional tables
@@ -2285,6 +2302,79 @@ class PhonePort(pipeline.Port):
                 say(f'[RED] shaders: none translated for this universal pack ({type(e).__name__}: {e}); the game still loads, each shader it asks for is captured at its first use, and making the universal pack again translates the captures')
             return
         self._shaders_translated()
+
+    def _shaders_on_the_fly(self):
+        """Shaders al vuelo: bundle de solo capturas/caché compartida, sin traducir el juego entero.
+
+        Sin capturas todavía, el bundle nace vacío pero válido (DMSV v2, 0
+        entradas) con su reporte marcado on_the_fly: el host lo abre, captura
+        cada shader en su primer uso y recarga el bundle cuando la
+        preparación ligera lo hace crecer. Nunca se pisa un bundle con
+        shaders ya traducidos por un vacío."""
+        aw = getattr(self, 'aw', None)
+        if aw is None:
+            self.dmsv = None
+            PROG.end('none: shaders al vuelo, sin carpeta de paquete')
+            return
+        dest = aw / 'shaders.dmsv'
+        report = Path(str(dest) + '.report.json')
+        # Bundle anterior con shaders: se conserva (probado o de capturas);
+        # solo se suman capturas nuevas si las hay.
+        have = 0
+        try:
+            if dest.is_file() and dest.stat().st_size >= 12:
+                head = dest.read_bytes()[:12]
+                if head[:4] == b'DMSV':
+                    have = struct.unpack_from('<I', head, 8)[0]
+        except OSError:
+            have = 0
+        # Bundle completo de una preparación anterior (sin marca al vuelo y
+        # sin fallados): jamás se pisa con uno de solo capturas.
+        if have:
+            try:
+                rep = json.loads(report.read_text(encoding='utf-8'))
+                if not rep.get('on_the_fly') and not rep.get('failed') \
+                        and len(rep.get('expected') or []) == have:
+                    self.dmsv = dest
+                    say(f'[RED] shaders: método al vuelo; bundle completo anterior conservado '
+                        f'({have:,} shader(s)), no se re-traduce nada')
+                    PROG.end(f'{have:,} shaders (al vuelo, bundle completo conservado)')
+                    return
+            except (OSError, ValueError):
+                pass
+        if self._capture_only_bundle(ValueError('método al vuelo: solo capturas')):
+            # Marcar el reporte: incompleto a propósito, no es un fallo.
+            try:
+                rep = json.loads(report.read_text(encoding='utf-8'))
+                rep['on_the_fly'] = True
+                report.write_text(json.dumps(rep), encoding='utf-8')
+            except (OSError, ValueError):
+                pass
+            say('[RED] shaders: método al vuelo activo; los que falten se capturan jugando '
+                'y entran solos en la próxima preparación ligera, sin traducir el juego entero')
+            return
+        if have:
+            self.dmsv = dest
+            say(f'[RED] shaders: método al vuelo; se conserva el bundle anterior ({have:,} shader(s)) '
+                'y los nuevos se capturan jugando')
+            PROG.end(f'{have:,} shaders (al vuelo, bundle conservado)')
+            return
+        # Primera vez, sin capturas: bundle vacío válido + reporte al vuelo.
+        try:
+            aw.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name('shaders.dmsv.onthefly-partial')
+            tmp.write_bytes(b'DMSV' + struct.pack('<II', 2, 0))
+            nsp.swap_in(tmp, dest)
+            report.write_text(json.dumps(
+                {'schema': 1, 'expected': [], 'failed': [], 'on_the_fly': True}), encoding='utf-8')
+            nsp.rmtree(aw / 'shaders.dmsv.key')
+            self.dmsv = dest
+            say('[RED] shaders: método al vuelo; todavía ninguno capturado, el juego arranca ya '
+                'y cada shader se captura en su primer uso para traducirse solo')
+            PROG.end('0 shaders (al vuelo: se capturan jugando)')
+        except OSError as e:
+            self.dmsv = None
+            say(f'[RED] shaders: no pude crear el bundle al vuelo ({e}); el juego carga igual y captura')
 
     def _recover_shader_bundle(self, cause):
         """A finished bundle beside a failed stage step: link it into the pack.

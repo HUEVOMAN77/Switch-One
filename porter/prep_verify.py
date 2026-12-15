@@ -213,6 +213,13 @@ def verify_pack(pack, adjustments=(), bundle_report=None, prev_verdict=None):
                     or not set(failed_keys) <= set(expected_keys):
                 problems.append('el reporte del bundle no tiene el inventario esperado: '
                                 'no se marca listo a ciegas')
+            elif isinstance(report, dict) and report.get('on_the_fly'):
+                # Método al vuelo (2026-12-15): el bundle crece con las
+                # capturas de juego; vacío o parcial es el diseño, no una
+                # preparación a medias. Se anota honesto y no bloquea.
+                notes.append(f'shaders: método al vuelo, {len(expected_keys) - len(failed_keys)} '
+                             f'de {len(expected_keys)} capturado(s) traducido(s); los demás se '
+                             'capturan jugando y entran solos')
             elif not expected_keys:
                 # Un bundle de cero shaders no es un bundle completo: es la
                 # preparación que no encontró/tradujo nada (Ori a medias).

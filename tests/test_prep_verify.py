@@ -160,6 +160,19 @@ class VerificacionFinal(unittest.TestCase):
                 problems, _ = prep_verify.verify_pack(self.pack(t), bundle_report=report)
                 self.assertTrue(problems, report)
 
+    def test_bundle_al_vuelo_vacio_o_parcial_lista_con_nota(self):
+        # Método principal 2026-12-15: el bundle crece con capturas de
+        # juego; vacío o parcial marcado on_the_fly es el diseño, no una
+        # preparación a medias. Sin la marca, vacío sigue sin listar
+        # (test_bundle_vacio_o_con_fallados_ajenos_no_lista).
+        with tempfile.TemporaryDirectory() as t:
+            for report in ({'schema': 1, 'expected': [], 'failed': [], 'on_the_fly': True},
+                           {'schema': 1, 'expected': [['a' * 16, 0], ['b' * 16, 1]],
+                            'failed': [['b' * 16, 'boom']], 'on_the_fly': True}):
+                problems, notes = prep_verify.verify_pack(self.pack(t), bundle_report=report)
+                self.assertEqual(problems, [], report)
+                self.assertTrue(any('al vuelo' in n for n in notes), notes)
+
     def test_cfg_se_compara_por_linea_entera_no_substring(self):
         with tempfile.TemporaryDirectory() as t:
             pack = self.pack(t, cfg='# tex_flush_upload=on\nfps_target=300\n')
