@@ -16,13 +16,13 @@ jobs:
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: kyvren-v1.0-beta-e639b914-nube
-      TARGET: e639b9142c6c56b5ec2d6034ea6d1ce12e0f62e6
+      TAG: kyvren-v1.0-beta-5d5bcb46-nube
+      TARGET: 5d5bcb4629c7a713fb76993adcca2a613942ce6d
     steps:
-      - name: Descargar artefacto kyvren-e639b914
+      - name: Descargar artefacto kyvren-5d5bcb46
         run: |
-          gh api "repos/${{ github.repository }}/actions/artifacts/16922447530/zip" > artifact.zip
-          echo "7590dbe46a520711aecf48f5f696955d0d5cf1cbdd190549ace89e4c37a53e4a  artifact.zip" | sha256sum -c -
+          gh api "repos/${{ github.repository }}/actions/artifacts/16927883437/zip" > artifact.zip
+          echo "c7d35cda75605284d539e74ef8637bee6f70918556c987aba15a393e889a6645  artifact.zip" | sha256sum -c -
           mkdir -p files
           python3 - <<'PY'
           import zipfile, os
@@ -66,8 +66,8 @@ jobs:
               files/nx2arm-profiles-r1-bf1e4edd.zip \
               --repo "${{ github.repository }}" \
               --target "$TARGET" \
-              --title "KYVREN 1.0-beta (e639b914 nube)" \
-              --notes "Ritmo termico en preparacion. Compilado en GitHub Actions (run 49629767098, artefacto kyvren-e639b914 id 16922447530). APK firmado CN=KYVREN huella 89f617d4f13f482448007f56740f639ce2a14e0ae796b527e2cfb9d9918ae8b3; entorno verificado byte por byte contra environment.json del APK." \
+              --title "KYVREN 1.0-beta (5d5bcb46 montaje directo)" \
+              --notes "Ritmo termico en preparacion. Compilado en GitHub Actions (run 49642286731, artefacto kyvren-5d5bcb46 id 16927883437). APK firmado CN=KYVREN huella 89f617d4f13f482448007f56740f639ce2a14e0ae796b527e2cfb9d9918ae8b3; entorno verificado byte por byte contra environment.json del APK." \
               --latest
           fi
           gh release view "$TAG" --repo "${{ github.repository }}" --json tagName,name,url,assets
