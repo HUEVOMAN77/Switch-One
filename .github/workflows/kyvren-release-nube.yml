@@ -16,13 +16,13 @@ jobs:
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: kyvren-v1.0-beta-5d5bcb46-nube
-      TARGET: 5d5bcb4629c7a713fb76993adcca2a613942ce6d
+      TAG: kyvren-v1.0-beta-23bea31e-nube
+      TARGET: 23bea31efc7fe89ccbd4f781e57b00b80e9668fd
     steps:
-      - name: Descargar artefacto kyvren-5d5bcb46
+      - name: Descargar artefacto kyvren-23bea31e
         run: |
-          gh api "repos/${{ github.repository }}/actions/artifacts/16927883437/zip" > artifact.zip
-          echo "c7d35cda75605284d539e74ef8637bee6f70918556c987aba15a393e889a6645  artifact.zip" | sha256sum -c -
+          gh api "repos/${{ github.repository }}/actions/artifacts/16933193178/zip" > artifact.zip
+          echo "5c6554f1b750e1d240f916d1804aa0822f57804d9374aa8ac5d687a54601fc17  artifact.zip" | sha256sum -c -
           mkdir -p files
           python3 - <<'PY'
           import zipfile, os
@@ -55,19 +55,5 @@ jobs:
           sha256sum files/*
       - name: Publicar release
         run: |
-          gh release upload "$TAG" files/kyvren-release.apk files/environment-rootfs.pkg files/environment-tool.pkg files/environment-agent.pkg files/nx2arm-profiles-r1-bf1e4edd.zip --repo "${{ github.repository }}" --clobber; if false; then
-            echo "release ya existe"
-          else
-            gh release create "$TAG" \
-              files/kyvren-release.apk \
-              files/environment-rootfs.pkg \
-              files/environment-tool.pkg \
-              files/environment-agent.pkg \
-              files/nx2arm-profiles-r1-bf1e4edd.zip \
-              --repo "${{ github.repository }}" \
-              --target "$TARGET" \
-              --title "KYVREN 1.0-beta (5d5bcb46 montaje directo)" \
-              --notes "Ritmo termico en preparacion. Compilado en GitHub Actions (run 49642286731, artefacto kyvren-5d5bcb46 id 16927883437). APK firmado CN=KYVREN huella 89f617d4f13f482448007f56740f639ce2a14e0ae796b527e2cfb9d9918ae8b3; entorno verificado byte por byte contra environment.json del APK." \
-              --latest
-          fi
-          gh release view "$TAG" --repo "${{ github.repository }}" --json tagName,name,url,assets
+          gh release upload "$TAG" files/kyvren-release.apk files/environment-rootfs.pkg files/environment-tool.pkg files/environment-agent.pkg files/nx2arm-profiles-r1-bf1e4edd.zip --repo "${{ github.repository }}" --clobber
+          gh release view "$TAG" --repo "${{ github.repository }}" --json tagName,name,url,assets,isDraft
