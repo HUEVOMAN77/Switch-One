@@ -118,6 +118,11 @@ class PrefsStore @Inject constructor(@ApplicationContext ctx: Context) {
         // Default prendido; vuelta atras por juego con vk11.off.<title>.
         const val VK11_FAST = "vk11.fast"
         fun vk11OffKey(titleId: String) = "vk11.off." + titleId.uppercase()
+        // Cache de descriptor sets entre submissions para todos:
+        // menos CPU por frame. Default prendido; vuelta atras por
+        // juego con xsetcache.off.<title>.
+        const val XSETCACHE = "xsetcache.enabled"
+        fun xsetcacheOffKey(titleId: String) = "xsetcache.off." + titleId.uppercase()
     }
 
     val prefs: SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)

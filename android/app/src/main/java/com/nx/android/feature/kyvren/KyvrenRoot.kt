@@ -3510,6 +3510,32 @@ private fun KyvrenSettings(
             }
         }
 
+        // Cache de descriptor sets entre submissions universal: el
+        // cuello de CPU medido por frame. Cada juego puede volver
+        // atras en su detalle si un titulo falla.
+        var xset by remember {
+            mutableStateOf(prefs.bool(PrefsStore.XSETCACHE, true))
+        }
+        KyvrenSettingCard(
+            icon = Icons.Filled.PlayArrow,
+            title = "Descriptor cache para todos",
+            desc = "Reusa descriptor sets identicos entre frames en " +
+                "todos los juegos: menos CPU, FPS mas estables y " +
+                "menos calor, misma calidad. Si un juego falla, en " +
+                "su detalle podes apagarlo solo para ese juego.",
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KyvrenChip("Activado", xset) {
+                    xset = true
+                    prefs.put(PrefsStore.XSETCACHE, true)
+                }
+                KyvrenChip("Desactivado", !xset) {
+                    xset = false
+                    prefs.put(PrefsStore.XSETCACHE, false)
+                }
+            }
+        }
+
         // Driver universal: el de Configuración manda en todos los
         // juegos, salvo el que tenga driver propio elegido en su
         // detalle. Sin universal elegido, todo como hoy (automático).
@@ -4608,6 +4634,24 @@ private fun KyvrenDriverSection(entry: GameEntry, onToast: (String) -> Unit) {
             vk11Off = true
             vk11Prefs.put(PrefsStore.vk11OffKey(entry.titleId), true)
             onToast("Vulkan 1.1 rápido apagado solo en este juego. Se aplica al próximo arranque")
+        }
+    }
+    var xsetOff by remember {
+        mutableStateOf(vk11Prefs.bool(PrefsStore.xsetcacheOffKey(entry.titleId), false))
+    }
+    Spacer(Modifier.height(10.dp))
+    Text("Descriptor cache en este juego", color = KyvWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(6.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        KyvrenChip("Activado", !xsetOff) {
+            xsetOff = false
+            vk11Prefs.put(PrefsStore.xsetcacheOffKey(entry.titleId), false)
+            onToast("Descriptor cache activado en este juego. Se aplica al próximo arranque")
+        }
+        KyvrenChip("Apagado solo aquí", xsetOff) {
+            xsetOff = true
+            vk11Prefs.put(PrefsStore.xsetcacheOffKey(entry.titleId), true)
+            onToast("Descriptor cache apagado solo en este juego. Se aplica al próximo arranque")
         }
     }
     if (fallbackReason.isNotBlank()) {

@@ -789,6 +789,8 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             g_set_key_used += nk;
         } else if (cacheable) g_set_key_bypass++;
         g_ns_set_new += tick() - tb2; } }
+    if (g_x_setcache) { uint64_t ev = g_pset_hit + g_pset_new + g_pset_poisoned;
+        if (ev && !(ev % 100000)) VKLOG("xsetcache: hit %llu new %llu poisoned %llu", (unsigned long long)g_pset_hit, (unsigned long long)g_pset_new, (unsigned long long)g_pset_poisoned); }
     // verify: the same content (hash), integer-texel bindings and dynamic offsets as the memo gave. A lone difference in dofs alone can be a driver segment
     // copied again after its g_drvc entry was taken by another (the memo's copy is as good); anything repeated is a dependency the memo misses
     uint64_t h2 = g_x_setverify && (verify || memo) ? slot_desc_hash(w, nw) : 0;   // (only with DM_VK_X_SETVERIFY)
