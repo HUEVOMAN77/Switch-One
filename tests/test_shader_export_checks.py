@@ -39,10 +39,17 @@ class ExportChecks(unittest.TestCase):
         self.jobs = 1; self.bad_key = None; self.log = io.StringIO(); self.bindings = []
         self.shader_count = 0; self.extra_spv = b''; self.spv_override = None
         self.zstd = 0
+        self.batch = 256; self.initial_jobs = 0; self.margin = 0
+        self.checkpoint = None; self.timeouts = []
         (self.root / 'pkg').mkdir()
 
     def translate(self, argv, **kwargs):
-        self.calls += 1; jobs = json.loads(Path(argv[2]).read_text()); dest = Path(argv[3])
+        self.calls += 1; self.timeouts.append(kwargs.get('timeout'))
+        jobs = json.loads(Path(argv[2]).read_text()); dest = Path(argv[3])
+        if self.behavior == 'oom-first' and self.calls == 1:
+            return subprocess.CompletedProcess(argv, 17, '', 'System.OutOfMemoryException')
+        if self.behavior == 'oom-twice' and self.calls <= 2:
+            return subprocess.CompletedProcess(argv, 17, '', 'Cannot allocate memory')
         affected = self.bad_key is None or any(job['key'] == self.bad_key for job in jobs)
         if affected and self.behavior == 'launch-failed': raise OSError('translator unavailable')
         if self.behavior == 'crash-once' and len(jobs) > 1 and self.calls == 1:
@@ -88,8 +95,11 @@ class ExportChecks(unittest.TestCase):
                    spirv_patches=lambda: {},   # the profile's SPIR-V patches: none in this fixture
                    a=SimpleNamespace(pkg=str(self.root/'pkg'), out=str(self.out), capture=None, keys='',
                                      jobs=self.jobs, dotnet='dotnet', zstd=self.zstd, report=str(self.report),
-                                     spirv_tools=None, checkpoint=None, shared_checkpoint=None,
-                                     batch=256, initial_jobs=0, reserve_mb=800),
+                                     spirv_tools=None,
+                                     checkpoint=str(self.checkpoint) if self.checkpoint else None,
+                                     shared_checkpoint=None,
+                                     batch=self.batch, initial_jobs=self.initial_jobs,
+                                     batch_timeout_margin=self.margin, reserve_mb=800),
                    STAGES={'vs': 0, 'cs': 5}, kinds_all=collections.Counter(),
                    captured=lambda _: {}, records=lambda _: [b'fixture'],
                    job_for=self.job_for,
@@ -350,6 +360,68 @@ void main(){d.smallest=min(d.a.x,d.a.y);d.packed=packHalf2x16(d.a);}
             self.assertIsNotNone(parsed, line)
             self.assertEqual(parsed[0], 'compressing 2 shaders'); self.assertEqual(parsed[2], 2)
         self.assertTrue(any(l.endswith('/2 shaders (0s)') for l in lines), lines)
+
+    def test_oom_stderr_is_a_death_and_backs_off(self):
+        # Exit 17 with OutOfMemory on stderr used to read as an ordinary failed
+        # batch: no backoff, the next refill saturated the phone again.
+        self.shader_count = 8; self.batch = 64; self.jobs = 4; self.initial_jobs = 4
+        self.behavior = 'oom-first'
+        self.run_export()
+        report = json.loads(self.report.read_text())
+        self.assertEqual(report['failed'], [])
+        log = self.log.getvalue()
+        self.assertIn('deaths so far: 1', log)
+        self.assertIn('concurrency down to 3', log)
+        self.assertTrue(any(l.startswith('shaders-stage:') and 'workers=' in l
+                            and 'batch=64' in l and 'MemAvailable=' in l
+                            and 'temp=' in l and 'progress=' in l
+                            for l in log.splitlines()), log)
+
+    def test_two_deaths_limit_one_and_recut_pending_to_128(self):
+        self.shader_count = 600; self.batch = 256; self.jobs = 1
+        self.behavior = 'oom-twice'
+        self.run_export()
+        report = json.loads(self.report.read_text())
+        self.assertEqual(report['failed'], [])
+        log = self.log.getvalue()
+        self.assertIn('deaths so far: 2', log)
+        self.assertIn('pending batches re-cut to at most 128', log)
+        self.assertTrue(any(l.startswith('translating 600 shaders: 4 batches of at most 128,')
+                            for l in log.splitlines()), log[-2000:])
+
+    def test_batch_timeout_carries_the_pacer_margin(self):
+        self.margin = 120; self.shader_count = 256
+        self.run_export()
+        self.assertEqual(self.timeouts, [128 + 120])
+
+    def test_checkpoint_store_is_bounded_per_batch(self):
+        self.shader_count = 8; self.batch = 64; self.jobs = 2
+        self.checkpoint = self.root / 'checkpoint'
+        self.run_export()
+        self.assertEqual(len(list(self.checkpoint.glob('*.ok'))), 8)
+        pending = [int(m.group(1)) for m in
+                   re.finditer(r'store_pending=(\d+)', self.log.getvalue())]
+        self.assertTrue(pending)
+        self.assertLessEqual(max(pending), 2)
+
+    def test_secondary_pools_are_bounded_and_worker_cap_matches_prep_guard(self):
+        source = (TOOLS / 'shader_vk.py').read_text()
+        self.assertNotIn('ThreadPoolExecutor(8)', source)
+        self.assertNotIn('ThreadPoolExecutor(4)', source)
+        self.assertIn('secondary = min(2, limit)', source)
+        tree = ast.parse(source)
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.FunctionDef) and n.name == 'worker_cap')
+        env = {}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), 'shader_vk.py', 'exec'), env)
+        sys.path.insert(0, str(ROOT))
+        from porter import prep_guard
+        for requested in (1, 2, 3, 4, 8):
+            for avail in (None, 800, 1599, 1600, 4000):
+                for temp in (None, 50, 62, 68, 75, 90):
+                    self.assertEqual(env['worker_cap'](requested, avail, temp),
+                                     prep_guard.worker_cap(requested, avail, temp),
+                                     (requested, avail, temp))
 
 
 class ProductValidation(unittest.TestCase):

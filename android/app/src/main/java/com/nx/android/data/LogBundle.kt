@@ -93,7 +93,9 @@ object LogBundle {
         name: String,
     ): File? {
         val files = logs
-            .filter { it.second.isFile && it.second.length() > 0 }
+            // Un stage log vacío también viaja: prueba que la etapa arrancó
+            // (GameLog.SHADER_STAGE_LOGS); el resto vacío sigue fuera.
+            .filter { it.second.isFile && (it.second.length() > 0 || it.first.startsWith("stage-logs/")) }
             .distinctBy { it.first }
             .map { Triple(it.first, it.second, MAIN_LIMIT) }
         return pack(
@@ -244,7 +246,9 @@ object LogBundle {
         for (folder in folders) {
             val logs = File(folder, "logs")
             if (!logs.isDirectory) continue
-            val files = logs.listFiles()?.filter { it.isFile && it.length() > 0 }?.sortedBy { it.name } ?: continue
+            val files = logs.listFiles()
+                ?.filter { it.isFile && (it.length() > 0 || it.name in GameLog.SHADER_STAGE_LOGS) }
+                ?.sortedBy { it.name } ?: continue
             for (f in files) out.add("stage-logs/${folder.name}/${f.name}" to f)
         }
         return out

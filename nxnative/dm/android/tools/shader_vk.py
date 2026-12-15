@@ -35,8 +35,9 @@ ap.add_argument('--checkpoint', help='a folder keeping each finished batch\'s ou
 ap.add_argument('--checkpoint-salt', default='', help='what the jobs do not carry but the translation depends on (the translator build fingerprint): checkpoint stems hash it, so an updated translator never reuses the old one\'s outputs from the stable folder')
 ap.add_argument('--shared-checkpoint', help='a checkpoint folder shared between games (one per translator build): a shader another game already translated under the same job is reused, and this run\'s outputs are left there for the next game')
 ap.add_argument('--batch', type=int, default=shader_products.BATCH_SHADERS, help='shaders per translation process (the porter sizes it from the free memory; bounded)')
-ap.add_argument('--initial-jobs', type=int, default=0, help='translation processes, fixed for the whole stage (0: --jobs); never grown, shrunk only if a batch dies')
+ap.add_argument('--initial-jobs', type=int, default=0, help='translation processes at the start (0: --jobs); never grown, shrunk by the refill gate (memory/heat) or a batch death')
 ap.add_argument('--reserve-mb', type=int, default=800, help='kept for compatibility; the worker count is fixed by --initial-jobs')
+ap.add_argument('--batch-timeout-margin', type=int, default=0, help='extra seconds on each batch timeout (the phone app passes 120: its thermal pacer can SIGSTOP a batch for that long, and the timeout counts wall time)')
 a = ap.parse_args()
 
 GAME = dmsh_chain.load_game()
@@ -525,12 +526,80 @@ def main():
     job_seq = [0]
     import threading
     job_lock = threading.Lock()
+    # Saturation guard (Edward's Nova 10, 2026-12-15: the shader stage feels like it saturates the
+    # phone; no OOM is proven in the logs, so this only ever backs off, it never speeds up).
+    # A translator death is shared the moment it happens -- not when its batch's retries finish --
+    # so the scheduler stops refilling at the old concurrency while the dead batch retries smaller.
+    # The count lives for the whole export: later passes inherit the reduced limit.
+    death_lock = threading.Lock()
+    deaths = [0]
+    def note_death(why):
+        with death_lock:
+            deaths[0] += 1
+            n = deaths[0]
+        print(f'[RED] shader translator died ({why}); deaths so far: {n}', flush=True)
+        return n
+    def mem_available_mb():
+        try:
+            for ln in Path('/proc/meminfo').read_text(errors='replace').splitlines():
+                if ln.startswith('MemAvailable:'):
+                    return int(ln.split()[1]) / 1024
+        except (OSError, ValueError, IndexError):
+            pass
+        return None
+    def thermal_c():
+        # The hottest plausible non-battery zone, as porter/prep_guard.thermal_celsius reads it
+        best = None
+        try:
+            zones = sorted(os.listdir('/sys/class/thermal'))
+        except OSError:
+            return None
+        for zone in zones:
+            if not zone.startswith('thermal_zone'):
+                continue
+            try:
+                kind = Path('/sys/class/thermal', zone, 'type').read_text(errors='replace').strip().lower()
+                if 'battery' in kind or 'batt' in kind:
+                    continue
+                raw = float(Path('/sys/class/thermal', zone, 'temp').read_text(errors='replace').strip())
+            except (OSError, ValueError):
+                continue
+            celsius = raw / 1000.0 if raw > 200 else raw
+            if 0 < celsius <= 120 and (best is None or celsius > best):
+                best = celsius
+        return best
+    def worker_cap(requested, avail_mb, temp_c):
+        # porter/prep_guard.worker_cap's thresholds, kept in step by test: heat and low memory
+        # only ever lower the count, and never to zero (one worker with a checkpoint advances)
+        cap = max(1, int(requested))
+        if temp_c is not None:
+            if temp_c >= 75:
+                cap = min(cap, 1)
+            elif temp_c >= 68:
+                cap = min(cap, 2)
+            elif temp_c >= 62:
+                cap = min(cap, 3)
+        if avail_mb is not None and avail_mb < 1600:
+            cap = min(cap, 2)
+        return max(1, cap)
+    def stage_line(step, workers, batch, done, total, avail_mb, temp_c, extra=''):
+        # One greppable line per gate/progress in android_shaders.log: the next shared log says
+        # what the stage was actually running at, instead of leaving the saturation to guesswork
+        mem = f'{avail_mb:.0f}MB' if avail_mb is not None else 'unknown'
+        temp = f'{temp_c:.0f}C' if temp_c is not None else 'unknown'
+        print(f'shaders-stage: {step}: workers={workers} batch={batch} MemAvailable={mem} '
+              f'temp={temp} progress={done}/{total} deaths={deaths[0]}{extra}', flush=True)
     def next_job():
         with job_lock:
             job_seq[0] += 1; return job_seq[0]
     def valid_output(k):
         try: return shader_products.output(w, k, STAGES[stages[k]]) is not None
         except Exception: return False
+    def _oom(text):
+        # The translator (.NET) and the C library name memory exhaustion on stderr; the exit
+        # code alone (1, like an ordinary failed batch) never told the scheduler to back off
+        low = (text or '').lower()
+        return 'outofmemory' in low or 'cannot allocate memory' in low or 'out of memory' in low
     def xl(ch, depth=0):
         """One batch through the translator. A batch that does not complete (the process died --
         Ori 2026-12-13: 3,931 shaders lost that way, in whole remainders of batches, with no
@@ -546,14 +615,27 @@ def main():
             # A hung translator must not freeze the preparation for good: a batch gets a generous
             # bound (Ori's averaged ~45 s for 256 at the proven worker count; 128 s is generous)
             # and a timeout retries smaller instead of holding a worker slot for minutes.
+            # The margin is the app's thermal pacer: it can SIGSTOP this process for up to
+            # 120 s while it cools, and the timeout counts that stopped wall time -- without
+            # the margin a paced batch is killed as if hung, and its retry heats the phone again
+            margin = max(0, getattr(a, 'batch_timeout_margin', 0) or 0)
             result = subprocess.run([a.dotnet, XLATE_DLL, jp, w], capture_output=True, text=True, errors='replace',
-                                    timeout=max(60, len(ch) // 2))
+                                    timeout=max(60, len(ch) // 2) + margin)
             shader_products.check_batch(result, len(ch))
-            return [result], None, False
+            # A batch that completed its summary but named memory exhaustion on stderr is a
+            # saturation signal all the same: the scheduler backs off before the next refill
+            died = result.returncode < 0 or _oom(result.stderr)
+            if died:
+                note_death(f'batch of {len(ch)}, exit {result.returncode}, memory exhaustion on stderr')
+            return [result], None, died
         except (FileNotFoundError, PermissionError) as e:
             return [], str(e), False   # the translator cannot start at all: smaller batches cannot fix that
         except Exception as e:
-            died = isinstance(e, subprocess.TimeoutExpired) or (result is not None and result.returncode < 0)
+            died = (isinstance(e, subprocess.TimeoutExpired)
+                    or (result is not None and (result.returncode < 0 or _oom(result.stderr)))
+                    or _oom(str(e)))
+            if died:
+                note_death(f'batch of {len(ch)}: {e}')
             missing = [k for k in ch if not valid_output(k)]
             if not missing:
                 return ([result] if result is not None else []), None, died
@@ -579,30 +661,47 @@ def main():
                                                 salt=getattr(a, 'checkpoint_salt', '')),
                 shader_products.job_fingerprint(jobs[k], code))
     def translate(selected, step):
-        """Translate the shaders in bounded batches at a fixed worker count (--initial-jobs, the
-        count the free memory affords; porter/memory.py plan). The count never grows: growing
+        """Translate the shaders in bounded batches at a worker count that starts at
+        --initial-jobs (the count the free memory affords; porter/memory.py plan) and only
+        ever shrinks -- the refill gate re-reads free memory and temperature every ~10 s,
+        and a translator death (shared at once, OOM on stderr included) backs it off,
+        to 1 with pending batches re-cut to 128 after two deaths. The count never grows: growing
         toward one per core overshot on Edward's Nova 10 (2026-12-13 night: over an hour, frozen,
         closed by the system, against 39 min finished at 4 fixed workers that afternoon) because
         the growth check read free memory between batches and a finished child's peak. A killed
-        batch shrinks the count. Checkpoint entries are stored by a side pool, local folder only,
-        so the scheduler refills a finished worker at once instead of serially hashing and
-        linking 256 outputs (twice, with the shared folder) while workers idle; the shared
-        folder is restore-only here (the finished bundle already travels through the shared
-        bundle cache). Restore is parallel for the same reason. Identical jobs translate once.
+        batch shrinks the count. Checkpoint entries are stored by a bounded side pool
+        (1-2 threads, at most 2 batches pending), local folder only, so the scheduler
+        refills a finished worker at once instead of serially hashing and linking 256
+        outputs while workers idle, without the store itself saturating the phone; the
+        shared folder is restore-only here (the finished bundle already travels through
+        the shared bundle cache). Stem and restore pools are bounded the same way
+        (min(2, limit)). Identical jobs translate once.
         The step is the name of the pass (the porter shows it)"""
         total, t0 = len(selected), time.time()
         checkpoint = getattr(a, 'checkpoint', None)
         shared = getattr(a, 'shared_checkpoint', None)
+        cap = max(1, a.jobs)
+        limit = min(cap, getattr(a, 'initial_jobs', 0) or cap)
+        # Deaths from an earlier pass of this export already earned their backoff
+        if deaths[0] >= 2:
+            limit = 1
+        elif deaths[0] == 1:
+            limit = max(1, limit - 1)
+        applied_deaths = deaths[0]
+        # The side pools (checkpoint stems, restore, store) share the phone with the translator
+        # processes: at 8 threads beside 4 .NET workers they were part of the saturation, not
+        # help. They run at most 2 wide, and never wider than the worker limit itself.
+        secondary = min(2, limit)
         stems, fps = {}, {}
         if checkpoint or shared:
-            with cf.ThreadPoolExecutor(8) as pool:
+            with cf.ThreadPoolExecutor(secondary) as pool:
                 for k, (stem, fp) in zip(selected, pool.map(stem_fp, selected)):
                     stems[k], fps[k] = stem, fp
             def restore(k):
                 if checkpoint and shader_products.checkpoint_restore(checkpoint, w, k, STAGES[stages[k]], stems[k]): return True
                 if shared and shader_products.checkpoint_restore(shared, w, k, STAGES[stages[k]], stems[k]): return True
                 return False
-            with cf.ThreadPoolExecutor(8) as pool:
+            with cf.ThreadPoolExecutor(secondary) as pool:
                 restored = list(pool.map(restore, selected))
             todo = [k for k, ok in zip(selected, restored) if not ok]
         else:
@@ -612,74 +711,144 @@ def main():
         # Deduplicate identical jobs: one representative translates, the rest copy its outputs.
         reps, dup_of = [], {}
         if len(todo) > 1:
+            if any(k not in fps for k in todo):
+                with cf.ThreadPoolExecutor(secondary) as pool:
+                    for k, fp in zip(todo, pool.map(lambda k: stem_fp(k)[1], todo)):
+                        fps.setdefault(k, fp)
             seen = {}
             for k in todo:
-                fp = fps.get(k) or stem_fp(k)[1]
+                fp = fps[k]
                 if fp in seen: dup_of[k] = seen[fp]
                 else: seen[fp] = k; reps.append(k)
             if dup_of: print(f'{step}: {len(dup_of):,} shaders are identical to another job and are not translated twice', flush=True)
         else:
             reps = list(todo)
-        chunks = shader_products.batches(reps, size=batch_n)
+        # After two deaths the pending work re-cuts to batches of 128 (half the held work per
+        # process); the proven 256 stands until then, and in-flight batches are never touched
+        eff_batch = 128 if deaths[0] >= 2 else batch_n
+        chunks = shader_products.batches(reps, size=eff_batch)
+        chunks_total = len(chunks)
         print(f'progress: {step}: {done}/{total} shaders', flush=True)
         slowest = 0.0
         if chunks:
-            cap = max(1, a.jobs)
-            limit = min(cap, getattr(a, 'initial_jobs', 0) or cap)
-            pending = list(enumerate(chunks))
-            store_pool = cf.ThreadPoolExecutor(4)
-            store_futs = []
-            def store(k):
-                if not checkpoint: return
-                def one():
-                    try: shader_products.checkpoint_store(checkpoint, w, k, stems[k])
-                    except OSError as e: print(f'[RED] checkpoint: {k} not stored ({e}); a retry retranslates it', flush=True)
-                store_futs.append(store_pool.submit(one))
+            pending = list(chunks)
+            # Checkpoint store: 1-2 threads, one task per finished batch, at most 2 batches
+            # pending -- the old pool took one future per shader (256 per batch, unbounded),
+            # hashing and linking beside the translators with no backpressure at all. When
+            # the store lags two batches behind, the scheduler waits for the oldest instead
+            # of queueing a third: that wait is the bound working, not a stall to hide.
+            store_pool = cf.ThreadPoolExecutor(min(2, limit)) if checkpoint else None
+            store_pending = []
+            def store_batch(keys):
+                if store_pool is None or not keys:
+                    return
+                store_pending[:] = [f for f in store_pending if not f.done()]
+                while len(store_pending) >= 2:
+                    store_pending.pop(0).result()
+                    store_pending[:] = [f for f in store_pending if not f.done()]
+                def one(keys=list(keys)):
+                    for k in keys:
+                        try: shader_products.checkpoint_store(checkpoint, w, k, stems[k])
+                        except Exception as e: print(f'[RED] checkpoint: {k} not stored ({e}); a retry retranslates it', flush=True)
+                store_pending.append(store_pool.submit(one))
+            # The refill gate: every ~10 s the free memory and the temperature are read again
+            # and the worker limit only moves down (never to zero, never killing a batch in
+            # flight -- a lower limit simply refills less). A death applies at once, without
+            # waiting for the gate's clock or for the dead batch's retries to finish.
+            gate = {'at': 0.0, 'avail': None, 'temp': None}
+            def apply_backoff(reason):
+                nonlocal limit, applied_deaths, pending, chunks_total, eff_batch
+                d = deaths[0]
+                capped = limit
+                if d >= 2:
+                    capped = 1
+                    if eff_batch > 128 and any(len(ch) > 128 for ch in pending):
+                        recut = [piece for ch in pending
+                                 for piece in shader_products.batches(ch, size=128)]
+                        chunks_total += len(recut) - len(pending)
+                        pending = recut
+                        eff_batch = 128
+                        print(f'{step}: {d} translator deaths; pending batches re-cut to at most 128', flush=True)
+                elif d > applied_deaths:
+                    capped = max(1, limit - (d - applied_deaths))
+                applied_deaths = max(applied_deaths, d)
+                if capped < limit:
+                    limit = capped
+                    print(f'{step}: concurrency down to {limit} ({reason})', flush=True)
+            def refill_gate():
+                nonlocal limit
+                now = time.time()
+                if now - gate['at'] >= 10:
+                    gate['at'] = now
+                    gate['avail'] = mem_available_mb()
+                    gate['temp'] = thermal_c()
+                    capped = worker_cap(limit, gate['avail'], gate['temp'])
+                    if capped < limit:
+                        mem = f"{gate['avail']:.0f} MB free" if gate['avail'] is not None else 'memory unknown'
+                        temp = f"{gate['temp']:.0f} C" if gate['temp'] is not None else 'temperature unknown'
+                        print(f'{step}: refill gate: {mem}, {temp}; concurrency down to {capped}', flush=True)
+                        limit = capped
+                    stage_line(step, limit, eff_batch, done, total, gate['avail'], gate['temp'],
+                               extra=f' in_flight={len(in_flight)} pending_batches={len(pending)}'
+                                     f' store_pending={len(store_pending)}')
+                apply_backoff('a translator process died')
             with cf.ThreadPoolExecutor(cap) as ex:
                 in_flight = {}
                 finished = 0
+                refill_gate()
                 while pending or in_flight:
                     while pending and len(in_flight) < limit:
-                        n, ch = pending.pop(0)
+                        ch = pending.pop(0)
                         in_flight[ex.submit(xl, ch)] = (ch, time.time())
-                    fut = next(cf.as_completed(list(in_flight)))
-                    ch, started = in_flight.pop(fut)
-                    results, error, died = fut.result()
-                    rs.extend(results)
-                    slowest = max(slowest, time.time() - started)
-                    # A failed process may have written valid products before it stopped; xl
-                    # already retried the missing ones smaller. Keep its diagnostic for keys
-                    # with no output, and validate each product at the end.
-                    batch_errors.update(dict.fromkeys(ch, error))
-                    for k in ch: store(k)
-                    # The duplicates of this batch copy the representative's outputs (the
-                    # reflection names its own key), or inherit its failure.
-                    for k, rep in list(dup_of.items()):
-                        if rep not in ch: continue
-                        del dup_of[k]
-                        if valid_output(rep):
-                            import shutil
-                            shutil.copyfile(os.path.join(w, rep + '.spv'), os.path.join(w, k + '.spv'))
-                            res = json.loads(Path(w, rep + '.res.json').read_text(encoding='utf-8')); res['key'] = k
-                            Path(w, k + '.res.json').write_text(json.dumps(res), encoding='utf-8')
-                            batch_errors[k] = None
-                            store(k)
-                        else:
-                            batch_errors[k] = batch_errors.get(rep)
-                        done += 1
-                    done += len(ch); finished += 1
-                    if died and limit > 1:
-                        limit -= 1
-                        print(f'{step}: a translator process died; concurrency down to {limit}', flush=True)
-                    now = time.time()
-                    eta = shader_products.format_eta(shader_products.eta_seconds(done, total, now - t0))
-                    print(f'progress: {step}: {done}/{total} shaders ({finished} of {len(chunks)} batches, {now - t0:.0f}s'
-                          f'{", " + eta if eta else ""})', flush=True)
+                    if not in_flight:
+                        refill_gate()
+                        continue
+                    done_futs, _ = cf.wait(list(in_flight), timeout=10,
+                                           return_when=cf.FIRST_COMPLETED)
+                    if not done_futs:
+                        refill_gate()   # ~10 s with no batch done: re-read memory/heat anyway
+                        continue
+                    for fut in done_futs:
+                        ch, started = in_flight.pop(fut)
+                        results, error, died = fut.result()
+                        rs.extend(results)
+                        slowest = max(slowest, time.time() - started)
+                        # A failed process may have written valid products before it stopped; xl
+                        # already retried the missing ones smaller. Keep its diagnostic for keys
+                        # with no output, and validate each product at the end.
+                        batch_errors.update(dict.fromkeys(ch, error))
+                        to_store = list(ch)
+                        # The duplicates of this batch copy the representative's outputs (the
+                        # reflection names its own key), or inherit its failure.
+                        for k, rep in list(dup_of.items()):
+                            if rep not in ch: continue
+                            del dup_of[k]
+                            if valid_output(rep):
+                                import shutil
+                                shutil.copyfile(os.path.join(w, rep + '.spv'), os.path.join(w, k + '.spv'))
+                                res = json.loads(Path(w, rep + '.res.json').read_text(encoding='utf-8')); res['key'] = k
+                                Path(w, k + '.res.json').write_text(json.dumps(res), encoding='utf-8')
+                                batch_errors[k] = None
+                                to_store.append(k)
+                            else:
+                                batch_errors[k] = batch_errors.get(rep)
+                            done += 1
+                        store_batch(to_store)
+                        done += len(ch); finished += 1
+                        now = time.time()
+                        eta = shader_products.format_eta(shader_products.eta_seconds(done, total, now - t0))
+                        print(f'progress: {step}: {done}/{total} shaders ({finished} of {chunks_total} batches, {now - t0:.0f}s'
+                              f'{", " + eta if eta else ""})', flush=True)
+                        stage_line(step, limit, eff_batch, done, total, gate['avail'], gate['temp'],
+                                   extra=f' in_flight={len(in_flight)} pending_batches={len(pending)}'
+                                         f' store_pending={len(store_pending)}')
+                    refill_gate()
             # The checkpoint must be whole before the pass counts as done: a kill after this
             # point resumes from every entry, not from whatever the side pool had reached.
-            for f in store_futs: f.result()
-            store_pool.shutdown()
-        print(f'{step}: {len(chunks)} batches of at most {batch_n}, {time.time() - t0:.0f} s'
+            if store_pool is not None:
+                for f in store_pending: f.result()
+                store_pool.shutdown()
+        print(f'{step}: {chunks_total} batches of at most {eff_batch}, {time.time() - t0:.0f} s'
               f' (the slowest batch {slowest:.0f} s)', flush=True)
     print(f'translating {len(keys)} shaders in batches of at most {batch_n}, {min(max(1, a.jobs), getattr(a, "initial_jobs", 0) or max(1, a.jobs))} at a time ...', flush=True)
     translate(keys, f'translating {len(keys):,} shaders')

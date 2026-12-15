@@ -35,6 +35,12 @@ object GameLog {
     /** the log of the last runtime rebuild, or null when this pack never needed one */
     fun rebuildInPack(pack: File): File? = File(pack, REBUILD_FILE).takeIf { it.isFile }
 
+    /** the shader stage's logs: shared even when empty (see [stageLogs]) */
+    val SHADER_STAGE_LOGS = setOf(
+        "shader_split.log", "android_shaders.log", "android_shaders_capture.log",
+        "shaders-etapa.log", "etapa-actual.txt",
+    )
+
     /** the name the shared bundle carries: the game's own name, safe in a file name */
     fun shareName(game: String): String = "${SaveBackup.sanitize(game).ifEmpty { "game" }}-log.zip"
 
@@ -74,8 +80,12 @@ object GameLog {
         val out = mutableListOf<Pair<String, File>>()
         for (folder in folders) {
             val logs = File(folder, "logs")
+            // Los logs de la etapa de shaders viajan aunque estén vacíos: un
+            // android_shaders.log de 0 bytes prueba que la etapa arrancó y
+            // murió antes de su primera línea, y sin el archivo el registro
+            // compartido no decía ni eso (2026-12-15).
             val files = logs.listFiles()
-                ?.filter { it.isFile && it.length() > 0 }
+                ?.filter { it.isFile && (it.length() > 0 || it.name in SHADER_STAGE_LOGS) }
                 ?.sortedBy { it.name } ?: continue
             for (f in files) out.add("stage-logs/${folder.name}/${f.name}" to f)
         }

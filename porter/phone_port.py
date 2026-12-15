@@ -178,6 +178,31 @@ def shader_death_reason(error):
     return None
 
 
+def shader_stage_log(logs, phase, workers=None, batch=None):
+    """La línea de etapa de shaders en logs/shaders-etapa.log, escrita y
+    sincronizada ANTES de que la etapa pesada arranque: si el sistema mata
+    la preparación en el split o en la traducción, el registro compartido
+    lleva igual qué fase corría, con cuántos workers, qué lote, cuánta
+    memoria libre y qué temperatura -- la etapa reciente que no dejó log
+    (2026-12-15) no se repite por falta de archivo. Best effort: el
+    marcador nunca tumba la preparación."""
+    try:
+        logs = Path(logs)
+        logs.mkdir(parents=True, exist_ok=True)
+        avail = memory.available_mb()
+        temp = prep_guard.thermal_celsius()
+        mem = f'{avail:.0f}MB' if avail is not None else 'unknown'
+        tmp = f'{temp:.0f}C' if temp is not None else 'unknown'
+        line = (f'shaders-stage: phase={phase} workers={workers if workers is not None else "unknown"} '
+                f'batch={batch if batch is not None else "unknown"} MemAvailable={mem} temp={tmp}\n')
+        with open(logs / 'shaders-etapa.log', 'a', encoding='utf-8') as f:
+            f.write(line)
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError:
+        pass
+
+
 class ShaderIncomplete(BuildError):
     """The translation finished with shaders missing. The pack is NOT ready and must not be
     marked so (Ori 2026-12-13: 48,751 of 52,682 shaders were swapped in, stamped and the
@@ -2358,6 +2383,7 @@ class PhonePort(pipeline.Port):
             checkpoint = shader_checkpoint(self.work / 'shader')
             cmd = [PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(cap_workers),
                    '--initial-jobs', str(start), '--batch', str(batch),
+                   '--batch-timeout-margin', str(120 if getattr(self.o, 'app', False) else 0),
                    '--reserve-mb', str(memory.RESERVE_MB), '--dotnet', self.tools['dotnet'],
                    '--xlate', xlate, '--capture', cap, '--keys', ','.join(keys),
                    '--report', report, '--checkpoint', checkpoint,
@@ -2372,6 +2398,7 @@ class PhonePort(pipeline.Port):
                     say(s)
             say(f'[RED] shaders: el descubrimiento no encontró ninguno ({type(cause).__name__}: {cause}), '
                 f'pero hay {len(keys):,} capturado(s) jugando: se traducen solo esos, sin re-portear entero')
+            shader_stage_log(self.logs, 'capture-translate', workers=start, batch=batch)
             nsp.run(cmd, self.logs / 'android_shaders_capture.log', env=self.env, on_line=line)
             count, expected, complete = shader_products.check_bundle(
                 tmp, json.loads(report.read_text(encoding='utf-8')))
@@ -2399,6 +2426,7 @@ class PhonePort(pipeline.Port):
             for st in ('shader split', 'Vulkan shaders'): PROG.stage(st); PROG.end(why)
             return
         self.translation_workers()   # no room to translate: say so now, not after the long split
+        shader_stage_log(self.logs, 'split')
         sv = self.versions
         pkg = self.work / 'shader' / 'pkg'
         try:
@@ -2488,8 +2516,11 @@ class PhonePort(pipeline.Port):
         # and heat: slower than four, and the system closed it). --jobs still caps the ceiling.
         start, cap, batch = self.shader_plan(avail)
         free = 'the device reports no memory' if avail is None else f'{avail:.0f} MB free'
+        temp = prep_guard.thermal_celsius()
         say(f'shader translation: {start} worker(s), batches of {batch} '
-            f'({memory.basis(avail, self.o.low_mem)}; {free})')
+            f'({memory.basis(avail, self.o.low_mem)}; {free}'
+            f'{"; SoC " + format(temp, ".0f") + " °C" if temp is not None else ""})')
+        shader_stage_log(self.logs, 'translate', workers=start, batch=batch)
         # The checkpoint: one stable folder, entries keyed by their job's stem, so a system kill
         # loses only the batches in flight, a retry resumes, and an app update never throws the
         # paid-for entries away. The bundle itself is still only swapped in whole below -- a kill
@@ -2507,7 +2538,13 @@ class PhonePort(pipeline.Port):
             if getattr(self, 'work_root', None) is not None:
                 shared_ckpt = universal.shared_cache_dir(self.work_root) / 'shaders' / xkey[:16]
             cmd = [PY, DM / 'android/tools/shader_vk.py', pkg, tmp, '--jobs', str(cap), '--initial-jobs', str(start),
-                   '--batch', str(batch), '--reserve-mb', str(memory.RESERVE_MB),
+                   '--batch', str(batch),
+                   # El pacer térmico de la app puede SIGSTOPear un lote hasta 120 s
+                   # (prep_guard.COOL_MAX_WAIT_S) y el timeout del lote cuenta ese
+                   # tiempo detenido: sin el margen, un lote pausado por calor se
+                   # mata como colgado y su reintento calienta de nuevo.
+                   '--batch-timeout-margin', str(120 if getattr(self.o, 'app', False) else 0),
+                   '--reserve-mb', str(memory.RESERVE_MB),
                    '--dotnet', self.tools['dotnet'], '--xlate', xlate, '--capture', cap, '--report', report,
                    '--checkpoint', checkpoint,
                    '--checkpoint-salt', shader_checkpoint_salt(checkpoint, xkey)]

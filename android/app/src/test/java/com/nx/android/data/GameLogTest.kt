@@ -184,6 +184,36 @@ class GameLogTest {
     }
 
     @Test
+    fun emptyShaderStageLogsStillTravelInTheFailureBundle() {
+        // La etapa de shaders murió antes de su primera línea: el archivo
+        // vacío es la única prueba de que arrancó, y tiene que viajar.
+        val work = tmp()
+        val logs = File(File(work, "0100309016E7A000_build"), "logs")
+        logs.mkdirs()
+        File(logs, "android_shaders.log").writeText("")
+        File(logs, "shader_split.log").writeText("")
+        File(logs, "shaders-etapa.log")
+            .writeText("shaders-stage: phase=translate workers=4 batch=256 MemAvailable=3000MB temp=63C\n")
+        val dest = tmp()
+        val zip = GameLog.failureBundle(
+            "device: test\n", "Kimetsu", GameLog.facts("Kimetsu", "0100309016E7A000", "", ""),
+            "Se detuvo en: shaders.\n",
+            null, work, "0100309016E7A000", dest,
+        )
+        assertNotNull(zip)
+        val in_ = entries(zip!!)
+        assertTrue(
+            "empty shader logs travel: ${in_.keys}",
+            in_.containsKey("stage-logs/0100309016E7A000_build/android_shaders.log"),
+        )
+        assertTrue(in_.containsKey("stage-logs/0100309016E7A000_build/shader_split.log"))
+        assertTrue(
+            in_["stage-logs/0100309016E7A000_build/shaders-etapa.log"]!!
+                .contains("workers=4"),
+        )
+    }
+
+    @Test
     fun theGamesFactsSayWhoItIs() {
         val facts = GameLog.facts("歧路旅人0", "01001300232F4000", "1.0.5", "playable")
         assertTrue(facts.contains("game: 歧路旅人0"))
