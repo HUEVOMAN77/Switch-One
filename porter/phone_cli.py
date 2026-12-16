@@ -289,7 +289,12 @@ def cmd_port(a):
     try: install.romfs_target(a.romfs_at)   # a folder the app cannot read fails now, not after the shaders
     except BuildError as e: print(e, file=sys.stderr); return 2
     opts = Options.from_args(a, vercode_offset=offset)   # every other field from the argument of its name
-    return _with_progress(a.progress, lambda: pipeline.emit_result(PhonePort(opts).run()))
+    from porter import prep_guard
+    lock = prep_guard.exclusive_port_lock(say_fn=lambda m: print(m, flush=True))
+    try:
+        return _with_progress(a.progress, lambda: pipeline.emit_result(PhonePort(opts).run()))
+    finally:
+        if lock is not None: lock.close()
 
 
 def cmd_rebuild_runtime(a):
