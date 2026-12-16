@@ -297,3 +297,37 @@ class ThermalPacer(threading.Thread):
                 self._resume()
                 if self.say_fn:
                     self.say_fn(f'preparación reanudada (SoC a {temp:.0f} °C)')
+
+
+def exclusive_port_lock(say_fn=None):
+    """Candado exclusivo de preparación (Kimetsu 2026-12-15 18:30).
+
+    La cola de la app es secuencial, pero un porter huérfano de una
+    sesión anterior (app cerrada/reiniciada) seguía preparando FighterZ
+    mientras Kimetsu entraba a la sonda Unreal: dos preparaciones a la
+    vez saturaron la memoria y el sistema mató Kimetsu con señal 9 en
+    check_graphics, con la extracción ya completa. El candado vive en
+    el porter mismo: el segundo espera (con aviso) hasta que el
+    primero termina, venga de donde venga. Wonder no se toca: su
+    preparación ya era la única cuando compiló bien.
+    """
+    import fcntl
+    import tempfile
+    base = Path(os.environ.get('KYVREN_FILES') or tempfile.gettempdir())
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        fh = open(base / '.kyvren-port.lock', 'a+')
+    except OSError:
+        return None
+    waited = False
+    while True:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if not waited and say_fn:
+                say_fn('Otra preparación sigue corriendo en el teléfono: '
+                       'espero a que termine para no saturar la memoria')
+            waited = True
+            time.sleep(2.0)
+    return fh
