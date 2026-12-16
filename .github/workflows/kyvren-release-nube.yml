@@ -16,13 +16,13 @@ jobs:
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: kyvren-v1.0-beta-872b1c51-nube
-      TARGET: 872b1c51b4961e5a1debead7f1657c2bd894a02e
+      TAG: kyvren-v1.0-beta-236df402-nube
+      TARGET: 236df4024bae71dad7cafc1195f60b2bd0fbef0f
     steps:
-      - name: Descargar artefacto kyvren-872b1c51
+      - name: Descargar artefacto kyvren-236df402
         run: |
-          gh api "repos/${{ github.repository }}/actions/artifacts/16945165239/zip" > artifact.zip
-          echo "fcf496a51777a9638e8be744c16993e1e45fe68505fdafb2be682a274f455da1  artifact.zip" | sha256sum -c -
+          gh api "repos/${{ github.repository }}/actions/artifacts/16949570876/zip" > artifact.zip
+          echo "e3770c6bc5759069be2fa4d3bd8e1bc8dec94f03299edc53676261ba49c176bf  artifact.zip" | sha256sum -c -
           mkdir -p files
           python3 - <<'PY'
           import zipfile, os
